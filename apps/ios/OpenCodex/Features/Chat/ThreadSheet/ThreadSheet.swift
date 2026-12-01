@@ -190,8 +190,9 @@ struct ThreadSheet: View {
         actions.fork(target)
       }
       ThreadSheetAction(
-        "Export", icon: "square.and.arrow.up", busy: actions.isBusy(id, "export"), id: "sheet.export",
+        "Share", icon: "square.and.arrow.up", busy: actions.isBusy(id, "export"), id: "sheet.export",
         menu: {
+          Button("Copy link", systemImage: "link") { ThreadLink.copy(id) }
           Button("Export as Markdown", systemImage: "doc.text") { actions.export(target, .markdown) }
           Button("Export as JSON", systemImage: "curlybraces") { actions.export(target, .json) }
         })

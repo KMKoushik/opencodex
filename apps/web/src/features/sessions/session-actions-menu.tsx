@@ -1,5 +1,6 @@
-import { useEffect, useImperativeHandle, useRef, type Ref, type RefObject } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
+import { sessionLink } from '@opencodex/contracts';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { useThreadFocus } from '../threads/use-thread-focus';
@@ -77,8 +78,18 @@ export function SessionActionsMenu({
     onSuccess: () => dismiss(),
   });
   const focus = useThreadFocus(sessionID);
+  // "Link copied" shows briefly before the menu closes.
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string>();
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const unlisten = useRef<() => void>(undefined);
-  useEffect(() => () => unlisten.current?.(), []);
+  useEffect(
+    () => () => {
+      unlisten.current?.();
+      clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
   function close() {
     unlisten.current?.();
     if (menu.current?.matches(':popover-open')) menu.current.hidePopover();
@@ -154,7 +165,12 @@ export function SessionActionsMenu({
       onToggle={(event) => {
         if (event.target !== event.currentTarget) return;
         const open = event.newState === 'open';
-        if (!open) unlisten.current?.();
+        if (!open) {
+          unlisten.current?.();
+          clearTimeout(copiedTimer.current);
+          setCopied(false);
+          setCopyError(undefined);
+        }
         onOpenChange(open);
         if (open) menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
       }}
@@ -246,6 +262,22 @@ export function SessionActionsMenu({
           <button
             type="button"
             role="menuitem"
+            onClick={() =>
+              void navigator.clipboard.writeText(sessionLink(sessionID)).then(
+                () => {
+                  setCopied(true);
+                  copiedTimer.current = setTimeout(dismiss, 600);
+                },
+                (error: unknown) =>
+                  setCopyError(error instanceof Error ? error.message : String(error)),
+              )
+            }
+          >
+            {copied ? 'Link copied' : 'Copy link'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
             disabled={!connected || exporting.isPending}
             onClick={() => exporting.mutate('markdown')}
           >
@@ -283,6 +315,11 @@ export function SessionActionsMenu({
           {mute.isError && (
             <p className="session-actions-error" role="alert">
               Could not change this thread's notifications. {mute.error.message}
+            </p>
+          )}
+          {copyError && (
+            <p className="session-actions-error" role="alert">
+              Could not copy the link. {copyError}
             </p>
           )}
           {exporting.isError && (

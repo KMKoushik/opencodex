@@ -571,3 +571,10 @@ export const sessionActionSchema = z.discriminatedUnion('action', [
 export const formReplySchema = z.object({
   answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
 });
+
+/**
+ * A link to a thread, for people and agents: OpenCodex opens it (desktop chats, iPhone), and
+ * the `read_thread` tool OpenCodex adds to OpenCode reads it.
+ */
+export const sessionLink = (sessionID: string) => `opencodex://session/${sessionID}`;
+export const SESSION_LINK = /^opencodex:\/\/session\/([A-Za-z0-9_-]{1,128})\/?$/;

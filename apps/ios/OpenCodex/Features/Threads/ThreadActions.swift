@@ -154,6 +154,13 @@ final class ThreadActions {
   }
 }
 
+/// A link to a thread, like the desktop's Copy link: the app opens it, and agents read it with
+/// OpenCodex's `read_thread` tool.
+enum ThreadLink {
+  static func url(_ id: String) -> String { "opencodex://session/\(id)" }
+  static func copy(_ id: String) { UIPasteboard.general.string = url(id) }
+}
+
 /// The menu items, in the desktop's order and wording. Use inside `.contextMenu` or `Menu`.
 struct ThreadActionsMenu: View {
   let actions: ThreadActions
@@ -206,6 +213,7 @@ struct ThreadActionsMenu: View {
       }
     }
     Section {
+      Button("Copy link", systemImage: "link") { ThreadLink.copy(id) }
       Button("Export as Markdown", systemImage: "doc.text") { actions.export(target, .markdown) }
         .disabled(actions.isBusy(id, "export"))
       Button("Export as JSON", systemImage: "curlybraces") { actions.export(target, .json) }

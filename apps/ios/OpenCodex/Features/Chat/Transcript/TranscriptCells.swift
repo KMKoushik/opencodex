@@ -95,7 +95,8 @@ final class ProseTextView: UITextView, UITextViewDelegate {
   ) -> UIAction? {
     guard case .link(let url) = textItem.content else { return defaultAction }
     let scheme = url.scheme?.lowercased()
-    if scheme == "http" || scheme == "https" || scheme == "mailto" {
+    // `opencodex://session/<id>` thread links come back to the app's `onOpenURL`.
+    if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "opencodex" {
       return UIAction { _ in UIApplication.shared.open(url) }
     }
     // `canvas:<id>` links open the canvas, like the desktop's `CanvasLink`.

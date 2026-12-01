@@ -3,7 +3,10 @@ import { createContext } from 'react';
 /** Opens a canvas full-size in the workbench; absent outside a chat. */
 export const CanvasOpenContext = createContext<((id: string) => void) | null>(null);
 
-/** Opens a chat by session id, for canvases that link the sessions their server started. */
+/**
+ * Opens a chat by session id: sessions a canvas's server started, and `opencodex://session/`
+ * thread links in replies.
+ */
 export const CanvasSessionContext = createContext<((sessionID: string) => void) | null>(null);
 
 export const appsKey = ['apps'] as const;

@@ -882,7 +882,7 @@ final class TranscriptViewController: UIViewController, UICollectionViewDelegate
   /// A link from a drawn table, routed like the text views' links.
   private func openLink(_ url: URL) {
     switch url.scheme?.lowercased() {
-    case "http", "https", "mailto": UIApplication.shared.open(url)
+    case "http", "https", "mailto", "opencodex": UIApplication.shared.open(url)
     case nil, "file": openFile(url.absoluteString)
     default: break
     }
