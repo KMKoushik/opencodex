@@ -38,7 +38,14 @@ export function MarkdownFile({
   source: ReactNode;
   toolbarElement?: HTMLElement | null;
 }) {
-  const [mode, setMode] = useState<'preview' | 'source'>('source');
+  const drafts = useEditorDrafts();
+  // Documents open rendered. Source first only when there's nothing to render well (too large)
+  // or the file has unsaved edits, so returning to a tab you were editing keeps you editing.
+  const [mode, setMode] = useState<'preview' | 'source'>(() =>
+    file.text.length > previewLimit || drafts.getState().edits[editorKey(directory, path)]
+      ? 'source'
+      : 'preview',
+  );
   const saving = useIsMutating({ mutationKey: ['file-save', directory, path] }) > 0;
   const selection = useRef<TextSelectionHandle>(null);
   const controls = (

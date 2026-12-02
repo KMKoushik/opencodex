@@ -78,17 +78,16 @@ nonisolated final class WorkspaceTests: XCTestCase {
     Panels.shot("workspace-code")
     back(app)
 
-    // Markdown: source, then preview, then source again.
+    // Markdown: opens rendered, then source, then rendered again.
     app.buttons["tree-\(tag)/notes-\(tag).md"].tap()
-    XCTAssertTrue(
-      app.descendants(matching: .any)["Line 1: # Notes \(tag)"].waitForExistence(timeout: 15))
-    app.buttons["Preview Markdown"].tap()
-    XCTAssertTrue(app.descendants(matching: .any)["markdown-preview"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["markdown-preview"].waitForExistence(timeout: 15))
     XCTAssertFalse(app.descendants(matching: .any)["Line 1: # Notes \(tag)"].exists)
     Panels.shot("workspace-markdown")
     app.buttons["Show source"].tap()
     XCTAssertTrue(
       app.descendants(matching: .any)["Line 1: # Notes \(tag)"].waitForExistence(timeout: 5))
+    app.buttons["Preview Markdown"].tap()
+    XCTAssertTrue(app.descendants(matching: .any)["markdown-preview"].waitForExistence(timeout: 5))
     back(app)
 
     // A document over the rendered preview limit offers its source instead.

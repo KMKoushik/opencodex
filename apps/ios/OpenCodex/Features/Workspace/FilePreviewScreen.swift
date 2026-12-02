@@ -11,7 +11,8 @@ struct FilePreviewScreen: View {
   let path: String
 
   @State private var phase: Phase = .loading
-  @State private var markdownPreview = false
+  /// Markdown opens rendered too; the switch shows its source.
+  @State private var markdownPreview = true
   /// HTML opens rendered, like a local page link on the desktop.
   @State private var htmlPreview = true
   @Environment(\.palette) private var palette
@@ -126,6 +127,11 @@ struct FilePreviewScreen: View {
       var document: CodeDocument?
       if case .text(let text, _, _) = file { document = await Self.lines(text) }
       guard !Task.isCancelled else { return }
+      // A document too large to render opens as source, like the desktop; only on first load,
+      // so a refresh keeps the reader's choice.
+      if case .loading = phase, case .text(let text, _, _) = file, text.count > MarkdownPreview.limit {
+        markdownPreview = false
+      }
       phase = .loaded(file, document)
     } catch is CancellationError {
     } catch let error as GatewayError where error.status == 413 {
