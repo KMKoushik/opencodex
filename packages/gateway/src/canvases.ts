@@ -1,3 +1,4 @@
+import { designNotes } from './canvas-design';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -137,15 +138,10 @@ const STARTER = (title: string) => `<!doctype html>
 <head>
 <meta charset="utf-8">
 <title>${escapeHtml(title)}</title>
-<style>
-  /* Replace this page with the canvas. */
-  h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
-  p { margin: 0; color: var(--text-secondary); }
-</style>
 </head>
 <body>
 <h1>${escapeHtml(title)}</h1>
-<p>Replace this with the canvas.</p>
+<p class="oc-lede">Replace this with the canvas.</p>
 </body>
 </html>
 `;
@@ -481,6 +477,11 @@ export async function checkCanvas(
     sections.push(
       'The page wasn’t rendered: previews need the OpenCodex desktop app (or Chrome in development).',
     );
+  const notes = page.html ? designNotes(page.html) : [];
+  if (notes.length)
+    sections.push(
+      `Design notes (suggestions, not errors; follow them unless the content needs otherwise):\n${notes.map((line) => `- ${line}`).join('\n')}`,
+    );
   if (loaded && !loaded.error)
     sections.push(
       `${SERVER} loaded. Functions: ${loaded.functions.join(', ') || 'none'}.${
@@ -588,7 +589,7 @@ async function previewPage(
   }
   if (errors.size) failed = true;
   const sections = [
-    `Previews, rendered as OpenCodex shows the page when it is opened. Read every screenshot (they are PNG files) and fix anything broken, cramped, misaligned, generic or hard to read before you show the canvas:\n${lines.join('\n')}`,
+    `Previews, rendered as OpenCodex shows the page when it is opened. Read every screenshot (they are PNG files) and fix anything broken, cramped, misaligned or hard to read before you show the canvas:\n${lines.join('\n')}`,
   ];
   if (errors.size)
     sections.push(`Page errors:\n${[...errors].map((line) => `- ${line}`).join('\n')}`);

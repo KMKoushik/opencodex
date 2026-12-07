@@ -24,6 +24,8 @@ import { defineTaskElement } from './tasks-element';
 
 const CHANNEL = 'opencodex-canvas';
 const HOST_STYLE = 'opencodex-canvas-host';
+/** `kit.css`, minified to one line by the build. */
+declare const __KIT_CSS__: string;
 type Outgoing = FrameMessage extends infer M
   ? M extends unknown
     ? Omit<M, 'channel'>
@@ -174,7 +176,7 @@ function receiveTasks(next: CanvasTasks) {
   if ('tasks' in tasks) emit('tasks', tasks.tasks);
 }
 
-/** Theme variables, palette aliases, and a minimal base the page's own CSS overrides. */
+/** Theme variables, palette aliases, and the kit (`kit.css`), which the page's CSS overrides. */
 function hostCss() {
   const vars = Object.entries(theme.vars)
     .map(([name, value]) => `${name}:${value}`)
@@ -198,11 +200,7 @@ function hostCss() {
     '--chart-6:var(--yellow)',
   ].join(';');
   // One line, so line numbers in the page's error messages match index.html.
-  return (
-    `:root{${vars};${colors};color-scheme:${theme.scheme}}` +
-    `html{background:var(--surface);color:var(--text);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}` +
-    `body{margin:0;padding:24px 28px}code,kbd,pre,samp{font-family:var(--font-mono)}`
-  );
+  return `:root{${vars};${colors};color-scheme:${theme.scheme}}` + __KIT_CSS__;
 }
 
 /** The page with the host stylesheet first in its head, in standards mode. */

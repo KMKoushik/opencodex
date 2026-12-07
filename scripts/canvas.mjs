@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import ts from 'typescript';
 
 // Builds what the gateway serves and runs canvases with: the bridge the sandboxed frame
@@ -14,8 +14,20 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const sdk = join(root, 'packages/canvas');
 const output = join(root, 'packages/gateway/src');
 
+/** The canvas kit stylesheet, minified to one line so page line numbers stay true. */
+const kitCss = (
+  await transform(readFileSync(join(sdk, 'src/kit.css'), 'utf8'), {
+    loader: 'css',
+    minify: true,
+    target: ['chrome120', 'safari17'],
+  })
+).code
+  .replace(/\n/g, '')
+  .trim();
+
 async function bundle(entry, platform = 'browser') {
   const result = await build({
+    define: { __KIT_CSS__: JSON.stringify(kitCss) },
     entryPoints: [join(sdk, 'src', entry)],
     bundle: true,
     write: false,

@@ -75,18 +75,18 @@ tools. Prefer a canvas over a long markdown table or an ASCII diagram.
 1. \`canvas_create({ title })\` makes a folder with a starter \`index.html\` and returns its
    path and id.
 2. Write the page in \`index.html\` with your normal file tools: one self-contained HTML
-   document with its own \`<style>\` and \`<script>\`. You have full control of the design.
-   Make it look like a polished product page made by a great designer, not an admin
-   template.
+   document with its own \`<style>\` and \`<script>\`. Build it from plain HTML and the kit (see
+   Design), and write your own CSS for whatever the kit doesn't cover.
 3. Put the data the page shows in \`data/<key>.json\` (one JSON value per file) and read it
    from \`canvas.data.<key>\`. Don't paste data into the page: the user and the app update
    values, and the page follows them.
 4. \`canvas_check({ id })\` checks the canvas and renders the page the way OpenCodex shows it:
    a 728px side panel and a 390px iPhone in dark mode, the 728px panel in light, and the
    first screen of a full-width app page at 1280px. It
-   saves screenshots and reports the page's height, sideways overflow, and console errors.
-   Read every screenshot, fix anything broken, cramped, misaligned, generic or hard to read,
-   and check again until it passes and looks right.
+   saves screenshots and reports the page's height, sideways overflow, console errors, and
+   design notes on patterns that make pages look generated. Read every screenshot, fix
+   anything broken, cramped, misaligned or hard to read, and check again until it passes
+   and looks right.
 5. Put the link it gives you, \`[Title](canvas:<id>)\`, on its own line in your final reply.
    It shows as a card the user clicks to open the page. Say in a sentence or two what the
    page shows and the main finding, but don't restate its contents.
@@ -104,8 +104,7 @@ it again. Open views update live.
   \`--error\`, \`--code-bg\`, \`--font-sans\`, \`--font-mono\`, and the palette \`--blue\`, \`--green\`,
   \`--orange\`, \`--purple\`, \`--pink\`, \`--yellow\`, \`--red\`, \`--gray\`, with \`--chart-1\` to
   \`--chart-6\` for series. \`prefers-color-scheme\` matches too.
-- The base stylesheet only sets the background, the text color, the font at 14px, and
-  \`body { margin: 0 }\`. Everything else is yours.
+- OpenCodex also injects the kit stylesheet (see Design). Any rule you write wins over it.
 - Scripts, styles and fonts load from public CDNs: cdn.jsdelivr.net, unpkg.com,
   cdnjs.cloudflare.com, esm.sh, and Google Fonts. Use a chart or diagram library when it
   helps (Chart.js, D3, Mermaid). Nothing else is reachable: no requests to other hosts, no
@@ -116,28 +115,106 @@ it again. Open views update live.
 ## Layout
 
 - The page fills its frame: a side panel (about 500 to 900px wide), an app's own page (often
-  1100 to 1600px), or an iPhone screen (390px). The frame adds padding around the body and
+  1100 to 1600px), or an iPhone screen (390px). The body already has padding, and the frame
   scrolls the page. Leave html, body and the outermost element without a background, and add
   no outer card, border, or banner title: the panel already shows the title.
 - Use a fluid width with no horizontal padding on the outermost element. Fill the width:
   don't cap or center the whole page. On wide frames use the room for side-by-side sections,
-  and cap only the line length of paragraphs (about 75 characters). A box with its own
-  background gets at least 16px of padding and rounded corners.
+  and keep paragraphs to about 75 characters a line (the kit caps \`p\`).
 - Let content set the height. Give charts fixed pixel heights. Never use \`100vh\` or
   \`height: 100%\` on html or body. Put what matters first.
 
 ## Design
 
+Aim for a calm, flat page that feels like part of OpenCodex: content first, hierarchy from
+type and space, very little chrome. Write it like a good memo with good visuals, not a
+dashboard template.
+
+### The kit
+
+OpenCodex styles plain HTML: headings (h1 24px, h2 19px, h3 16px), paragraphs, lists,
+links, \`code\`, \`pre\`, \`hr\`, unclassed \`table\` (row dividers, no frame), \`button\`, \`input\`,
+\`select\`, \`details\`. Use its tokens in your own CSS so everything matches: \`--space-1\` to
+\`--space-7\` (4, 8, 12, 16, 24, 32, 48px), \`--text-xs\` to \`--text-2xl\` (12, 13, 14, 16, 19,
+24px), \`--radius-sm\` (6px) and \`--radius\` (10px).
+
+Classes for the parts most pages need:
+
+- Layout: \`oc-stack\` (vertical; gap from \`--gap\`), \`oc-row\` (wrapping row), \`oc-spread\`
+  (two ends apart), \`oc-grid\` (columns at least \`--min\` wide, default 260px), \`oc-section\`
+  (space between sections), \`oc-scroll\` (sideways scroll for a wide table).
+- Text: \`oc-lede\` (the sentence under the title), \`oc-muted\`, \`oc-faint\`, \`oc-small\`,
+  \`oc-num\` (aligned digits; right-aligned in tables), \`oc-path\` (a file path or id: small,
+  monospace, faint).
+- Status: \`data-tone="info|good|warn|bad|accent"\` colors \`oc-status\` (a dot and a word, the
+  quiet way to mark status or severity), \`oc-badge\` (a small label, for status only), stat
+  values, \`oc-callout\` and \`oc-meter\`.
+- Numbers: \`oc-stats\` holding \`oc-stat\`s:
+  \`<div class="oc-stat"><b>12</b><span>checks run</span></div>\`, optionally with
+  \`<small data-tone="good">+3 today</small>\`.
+- Rows: \`oc-list\` on a \`ul\`, \`ol\` or \`div\` separates its items with hairlines, for findings,
+  events, people, files. An item holds an \`h3\` title, a line of status and location, and a
+  short paragraph.
+- Facts: \`<dl class="oc-kv">\` for labels and values.
+- Surfaces: \`oc-card\` (the one card; a card inside a card loses its chrome) and
+  \`oc-callout\` (a tinted note; one or two a page at most).
+- Progress and order: \`oc-meter\` (\`style="--value: 0.42"\`), \`oc-steps\` (numbered steps on an
+  \`ol\`).
+- Controls: \`oc-button\` (\`data-variant="primary"\` or \`"ghost"\`), \`oc-segmented\` (a group of
+  buttons; mark the chosen one \`aria-pressed="true"\`), \`oc-input\`, and \`oc-empty\` (a quiet
+  "nothing here" line).
+
+Use them where they fit and adjust them with your own CSS where needed. Build anything else
+(charts, diagrams, timelines, custom visuals) yourself with the same tokens.
+
+### Principles
+
 - Decide what the page is for before choosing its form: a verdict to read, a status to scan,
-  decisions to make, or a tool to use. Lead with the answer, in words and numbers.
-- Give each screen one most important thing. Numbers carry a sentence that says what they
-  mean. Color means something (good, watch, bad), not decoration.
-- Use readable type: body text at least 14px, real headings, comfortable line length and
-  spacing. Don't nest boxes inside boxes.
-- Keep long lists usable: important rows first, the rest grouped or collapsed, and search or
-  filters only when they help.
+  decisions to make, or a tool to use. Lead with the answer: a short title (a phrase of at
+  most about 12 words, not a paragraph) and one \`oc-lede\` sentence.
+- One thing stands out per screen. Get hierarchy from size, weight and space rather than
+  boxes and colors.
+- Separate things with the lightest means that works: space, then a hairline (\`oc-list\`,
+  \`hr\`), then a surface. Most sections need no box. Never put a box inside a box.
+- Color carries meaning: status, severity, a series in a chart. Mark it once per item (an
+  \`oc-status\` dot or a colored number) and keep the rest neutral.
+- Text is at least 13px (12px only for chart labels and fine print), body 14px, in two
+  weights (regular and semibold) and sentence case.
+- Write content as prose and short lists, with headings naming the sections. Show real data
+  only: leave out sections, numbers and filters that have nothing to say.
+- Keep long lists usable: important rows first, the rest grouped or collapsed.
 - Turn raw errors and ids into plain words. Show when the data was last refreshed.
 - It must work at 390px as well as 728px and wider, in light and dark.
+
+### Avoid
+
+These make a page look generated. Don't use them unless the content really calls for it:
+
+- A colored stripe down one side of a card, row or callout (\`border-left: 3px solid ...\`).
+- Cards inside cards, a card around every section, grids of identical cards.
+- Pills and badges for metadata, counts, file names or tags. Badges are for status.
+- Paragraphs that open with bold labels ("**Impact:** ...", "**Fix:** ..."). Write a title and
+  plain sentences, or use \`oc-kv\`.
+- Monospace outside code, commands, paths and ids; rows of path chips.
+- ALL-CAPS labels, small labels above headings, gradients, glows, drop shadows, emoji icons.
+- Sentences inside stat tiles; numbers invented to fill a row.
+- The same fact shown several ways at once (a stripe, a pill and a colored node for one
+  severity).
+
+### By kind of page
+
+- Report or explainer: title and lede, \`oc-stats\` when numbers matter, then sections with
+  h2 headings, prose, \`oc-steps\` or a diagram, tables.
+- Code review or audit: a summary line and counts by severity, then an \`oc-list\` of
+  findings. Each has an \`oc-status\` severity and \`oc-path\` location on one line, an \`h3\`
+  title, and two or three sentences on what happens, why it matters and what to do; add a
+  checkbox if the user tracks them.
+- Dashboard or app: an \`oc-spread\` header with the status and last refresh on one side and
+  actions on the other, then \`oc-stats\`, then what needs the user's decision, then the lists
+  and charts that matter.
+- Diagram: label every box and arrow at 12px or more, draw with theme variables
+  (\`currentColor\`, \`var(--border-heavy)\`), and give the SVG a \`viewBox\` so it scales down to
+  390px. For a plain sequence, \`oc-steps\` reads better than a drawing.
 
 ## window.canvas
 
@@ -254,25 +331,15 @@ export async function refresh() {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<style>
-  h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.2; letter-spacing: -0.015em; }
-  .sub { margin: 0 0 20px; color: var(--text-secondary); font-size: 15px; }
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px;
-    overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--border); }
-  .stat { padding: 14px 16px; background: var(--surface); }
-  .stat b { display: block; font-size: 26px; letter-spacing: -0.02em; }
-  .stat span { color: var(--text-secondary); font-size: 13px; }
-  .bad b { color: var(--red); }
-  ul { margin: 24px 0 0; padding: 0; list-style: none; }
-  li { padding: 12px 0 12px 14px; border-top: 1px solid var(--border); border-left: 3px solid var(--red); }
-  li small { display: block; color: var(--text-tertiary); }
-</style>
 </head>
 <body>
 <h1 id="lead"></h1>
-<p class="sub" id="sub"></p>
-<div class="stats" id="stats"></div>
-<ul id="failures"></ul>
+<p class="oc-lede" id="sub"></p>
+<div class="oc-stats" id="stats"></div>
+<section class="oc-section">
+  <h2>Failing suites</h2>
+  <ul class="oc-list" id="failures"></ul>
+</section>
 <script>
   const suites = canvas.get('suites', []);
   const failed = suites.filter((suite) => suite.failed > 0);
@@ -280,24 +347,34 @@ export async function refresh() {
   document.getElementById('lead').textContent = failed.length
     ? \`\${failed.length} of \${suites.length} suites are failing\`
     : \`All \${suites.length} suites pass\`;
-  document.getElementById('sub').textContent = \`\${tests.toLocaleString()} tests in the last CI run.\`;
-  const stat = (value, label, bad) => {
-    const cell = document.createElement('div');
-    cell.className = bad ? 'stat bad' : 'stat';
-    cell.append(Object.assign(document.createElement('b'), { textContent: value }));
-    cell.append(Object.assign(document.createElement('span'), { textContent: label }));
+  document.getElementById('sub').textContent =
+    \`\${tests.toLocaleString()} tests in the last CI run.\`;
+  const element = (tag, props) => Object.assign(document.createElement(tag), props);
+  const stat = (value, label, tone) => {
+    const cell = element('div', { className: 'oc-stat' });
+    const number = element('b', { textContent: value });
+    if (tone) number.dataset.tone = tone;
+    cell.append(number, element('span', { textContent: label }));
     return cell;
   };
   document.getElementById('stats').append(
-    stat(failed.reduce((sum, suite) => sum + suite.failed, 0), 'failing tests', failed.length > 0),
+    stat(failed.reduce((sum, suite) => sum + suite.failed, 0), 'failing tests', failed.length ? 'bad' : ''),
     stat(\`\${Math.max(0, ...suites.map((suite) => suite.seconds))}s\`, 'slowest suite'),
   );
   for (const suite of failed) {
-    const item = document.createElement('li');
-    item.textContent = suite.name;
-    item.append(Object.assign(document.createElement('small'), { textContent: suite.firstError }));
+    const item = element('li');
+    const status = element('span', { className: 'oc-status', textContent: \`\${suite.failed} failing\` });
+    status.dataset.tone = 'bad';
+    item.append(
+      element('div', { className: 'oc-row' }),
+      element('h3', { textContent: suite.name }),
+      element('p', { className: 'oc-muted', textContent: suite.firstError }),
+    );
+    item.firstChild.append(status, element('span', { className: 'oc-path', textContent: suite.file }));
     document.getElementById('failures').append(item);
   }
+  if (!failed.length)
+    document.getElementById('failures').append(element('li', { className: 'oc-empty', textContent: 'Nothing is failing.' }));
 </script>
 </body>
 </html>
