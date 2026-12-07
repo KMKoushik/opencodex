@@ -126,9 +126,10 @@ it again. Open views update live.
 
 ## Design
 
-Aim for a calm, flat page that feels like part of OpenCodex: content first, hierarchy from
-type and space, very little chrome. Write it like a good memo with good visuals, not a
-dashboard template.
+A canvas is for seeing, not reading: the user should get the picture in about ten seconds
+from the title, a few numbers and a visual, then open the details they care about. Keep it
+calm and flat so it feels like part of OpenCodex: hierarchy from type and space, little
+chrome, and color only where it means something.
 
 ### The kit
 
@@ -158,8 +159,11 @@ Classes for the parts most pages need:
 - Facts: \`<dl class="oc-kv">\` for labels and values.
 - Surfaces: \`oc-card\` (the one card; a card inside a card loses its chrome) and
   \`oc-callout\` (a tinted note; one or two a page at most).
-- Progress and order: \`oc-meter\` (\`style="--value: 0.42"\`), \`oc-steps\` (numbered steps on an
-  \`ol\`).
+- Progress, shares and order: \`oc-meter\` (\`style="--value: 0.42"\`), \`oc-bar\` (shares of a
+  whole side by side: children with \`style="--value: 3"\` and a \`data-tone\`, with an
+  \`oc-legend\` line under it), \`oc-steps\` (numbered steps on an \`ol\`).
+- Detail on demand: \`<details class="oc-details"><summary>one line</summary>...</details>\`
+  shows a chevron and indents the detail.
 - Controls: \`oc-button\` (\`data-variant="primary"\` or \`"ghost"\`), \`oc-segmented\` (a group of
   buttons; mark the chosen one \`aria-pressed="true"\`), \`oc-input\`, and \`oc-empty\` (a quiet
   "nothing here" line).
@@ -171,7 +175,14 @@ Use them where they fit and adjust them with your own CSS where needed. Build an
 
 - Decide what the page is for before choosing its form: a verdict to read, a status to scan,
   decisions to make, or a tool to use. Lead with the answer: a short title (a phrase of at
-  most about 12 words, not a paragraph) and one \`oc-lede\` sentence.
+  most about 12 words, not a paragraph) and one \`oc-lede\` sentence of one or two lines.
+- Make it scannable. Show each item as one line (status, title, where) and put its long
+  explanation behind \`oc-details\` or a click. Rewrite long source text into short
+  sentences; never print every long field in full.
+- Draw what has shape: a diagram for flows and architecture (clicking a part can filter the
+  list below), bars or a chart for quantities over time or by category, \`oc-bar\` for a
+  breakdown, a table for comparisons. A page of only paragraphs and lists is a document,
+  not a canvas.
 - One thing stands out per screen. Get hierarchy from size, weight and space rather than
   boxes and colors.
 - Separate things with the lightest means that works: space, then a hairline (\`oc-list\`,
@@ -180,8 +191,8 @@ Use them where they fit and adjust them with your own CSS where needed. Build an
   \`oc-status\` dot or a colored number) and keep the rest neutral.
 - Text is at least 13px (12px only for chart labels and fine print), body 14px, in two
   weights (regular and semibold) and sentence case.
-- Write content as prose and short lists, with headings naming the sections. Show real data
-  only: leave out sections, numbers and filters that have nothing to say.
+- Headings name the sections; text is short. Show real data only: leave out sections,
+  numbers and filters that have nothing to say.
 - Keep long lists usable: important rows first, the rest grouped or collapsed.
 - Turn raw errors and ids into plain words. Show when the data was last refreshed.
 - It must work at 390px as well as 728px and wider, in light and dark.
@@ -190,6 +201,7 @@ Use them where they fit and adjust them with your own CSS where needed. Build an
 
 These make a page look generated. Don't use them unless the content really calls for it:
 
+- Walls of text: long paragraphs one after another, every field of every item spelled out.
 - A colored stripe down one side of a card, row or callout (\`border-left: 3px solid ...\`).
 - Cards inside cards, a card around every section, grids of identical cards.
 - Pills and badges for metadata, counts, file names or tags. Badges are for status.
@@ -205,10 +217,10 @@ These make a page look generated. Don't use them unless the content really calls
 
 - Report or explainer: title and lede, \`oc-stats\` when numbers matter, then sections with
   h2 headings, prose, \`oc-steps\` or a diagram, tables.
-- Code review or audit: a summary line and counts by severity, then an \`oc-list\` of
-  findings. Each has an \`oc-status\` severity and \`oc-path\` location on one line, an \`h3\`
-  title, and two or three sentences on what happens, why it matters and what to do; add a
-  checkbox if the user tracks them.
+- Code review or audit: the verdict, an \`oc-bar\` of findings by severity, a diagram of the
+  system with each part marked by status (when there is one), then an \`oc-list\` of findings
+  as one-line \`oc-details\`: severity, title and location in the summary; what happens, the
+  impact and the fix inside, a sentence or two each. Add a checkbox if the user tracks them.
 - Dashboard or app: an \`oc-spread\` header with the status and last refresh on one side and
   actions on the other, then \`oc-stats\`, then what needs the user's decision, then the lists
   and charts that matter.

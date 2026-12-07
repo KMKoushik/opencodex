@@ -176,6 +176,15 @@ function receiveTasks(next: CanvasTasks) {
   if ('tasks' in tasks) emit('tasks', tasks.tasks);
 }
 
+/**
+ * The base pages written before the kit get, unchanged, so they keep their look; a page that
+ * uses any `oc-` class gets the kit instead.
+ */
+const LEGACY_BASE =
+  `html{background:var(--surface);color:var(--text);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}` +
+  `body{margin:0;padding:24px 28px}code,kbd,pre,samp{font-family:var(--font-mono)}`;
+const USES_KIT = /\boc-[a-z]/;
+
 /** Theme variables, palette aliases, and the kit (`kit.css`), which the page's CSS overrides. */
 function hostCss() {
   const vars = Object.entries(theme.vars)
@@ -200,7 +209,10 @@ function hostCss() {
     '--chart-6:var(--yellow)',
   ].join(';');
   // One line, so line numbers in the page's error messages match index.html.
-  return `:root{${vars};${colors};color-scheme:${theme.scheme}}` + __KIT_CSS__;
+  return (
+    `:root{${vars};${colors};color-scheme:${theme.scheme}}` +
+    (USES_KIT.test(html) ? __KIT_CSS__ : LEGACY_BASE)
+  );
 }
 
 /** The page with the host stylesheet first in its head, in standards mode. */
