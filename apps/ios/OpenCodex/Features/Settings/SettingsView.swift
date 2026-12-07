@@ -103,8 +103,8 @@ struct SettingsView: View {
   }
 }
 
-/// Settings → General: OpenCode on the computer, live updates, notifications, and this phone's
-/// pairing.
+/// Settings → General: instructions for all chats, OpenCode on the computer, live updates,
+/// notifications, and this phone's pairing.
 struct GeneralSettings: View {
   let client: GatewayClient
   @Environment(ConnectionStore.self) private var connection
@@ -112,9 +112,33 @@ struct GeneralSettings: View {
   @State private var info: Result<Connection, Error>?
   @State private var checking = false
   @State private var confirmForget = false
+  @State private var editingInstructions = false
+  /// The first line of the instructions for all chats; nil until loaded.
+  @State private var instructions: Result<String, Error>?
 
   var body: some View {
     SettingsForm {
+      Section {
+        Button {
+          editingInstructions = true
+        } label: {
+          LabeledContent {
+            Image(systemName: "chevron.right")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(palette.color("text-tertiary"))
+          } label: {
+            Text("All chats").foregroundStyle(palette.color("text"))
+            Text(instructionsSummary)
+              .lineLimit(1)
+              .foregroundStyle(palette.color(instructionsFailed ? "error" : "text-secondary"))
+          }
+        }
+        .accessibilityIdentifier("global-instructions")
+      } header: {
+        SettingsHeader("Instructions")
+      }
+      .settingsRows()
+
       Section {
         LabeledContent {
           if checking {
@@ -174,6 +198,42 @@ struct GeneralSettings: View {
       )
     }
     .task { await load(connect: false) }
+    .task(id: editingInstructions) {
+      if !editingInstructions { await loadInstructions() }
+    }
+    .sheet(isPresented: $editingInstructions) {
+      InstructionsSheet(
+        title: "Instructions for all chats",
+        description:
+          "Sent with every chat in every project, including subagents and apps. They're saved in OpenCode's global AGENTS.md on your computer; project instructions and a repo's AGENTS.md add to them.",
+        label: "Instructions for all chats",
+        identifier: "global-instructions",
+        load: { [client] in try await client.globalInstructions().text },
+        save: { [client] text in _ = try await client.saveGlobalInstructions(text) })
+    }
+  }
+
+  private var instructionsSummary: String {
+    switch instructions {
+    case nil: "Loading…"
+    case .failure(let error): error.localizedDescription
+    case .success(let text):
+      text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "None yet."
+    }
+  }
+
+  private var instructionsFailed: Bool {
+    if case .failure = instructions { return true }
+    return false
+  }
+
+  private func loadInstructions() async {
+    do {
+      instructions = .success(try await client.globalInstructions().text)
+    } catch {
+      if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+      instructions = .failure(error)
+    }
   }
 
   private var connected: Bool {

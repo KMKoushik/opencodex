@@ -629,12 +629,12 @@
     {
       "x": 8,
       "y": 32,
-      "value": "Opt-in side-chat, tasks + canvas plugin files"
+      "value": "Opt-in plugin files + global AGENTS.md"
     },
     {
       "x": 8,
       "y": 47,
-      "value": "Loads side-chat, tasks + canvas plugins; task KV"
+      "value": "Loads plugins + global AGENTS.md; task KV"
     },
     {
       "x": 92,

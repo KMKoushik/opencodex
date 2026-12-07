@@ -49,12 +49,13 @@ export const projectUpdateSchema = z.object({
     .optional(),
 });
 export type ProjectUpdate = z.infer<typeof projectUpdateSchema>;
-/** A project's own instructions, sent with every chat in it (see project-instructions.ts). */
-export const PROJECT_INSTRUCTIONS_MAX = 50_000;
-export const projectInstructionsSchema = z.object({
-  text: z
-    .string()
-    .max(PROJECT_INSTRUCTIONS_MAX, 'Keep project instructions under 50,000 characters.'),
+/**
+ * Instructions the user writes in OpenCodex: a project's own (project-instructions.ts) or the
+ * global ones in OpenCode's global AGENTS.md (global-instructions.ts).
+ */
+export const INSTRUCTIONS_MAX = 50_000;
+export const instructionsSchema = z.object({
+  text: z.string().max(INSTRUCTIONS_MAX, 'Keep instructions under 50,000 characters.'),
 });
 
 export const sessionWorktreeSchema = z.object({

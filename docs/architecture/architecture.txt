@@ -30,7 +30,7 @@
      │  Bounded previews/logs; version-checked file writes           │                   │  Updater; browser profile│
    ┌▶│  Native APIs; binary file handoff; ticketed PTY relay         │                   └──────────────────────────┘
    │ │  Host files: video/PDF ranges, reveal targets, canvases       │
-   │ │  Opt-in side-chat, tasks + canvas plugin files                ├──────────┐
+   │ │  Opt-in plugin files + global AGENTS.md                       ├──────────┐
    │ │  Canvas app servers: child processes, runs + triggers         │          │
    │ └─────────────────┬─────────────────────────────────┬───────────┘          │
    │   HTTP + WS       │                               ▲ │Events + WS;          │
@@ -45,7 +45,7 @@
    │ │  Providers, tools, worktrees, VCS + filesystem                │      │   │        │                          │
    │ │  Project copies: .opencode/opencodex-attachments              │      │   │        └──────────────────────────┘
    │ │  Durable sessions; native agent shells + PTY replay           │      │   │
-   │ │  Loads side-chat, tasks + canvas plugins; task KV             │      │   │        Code, not a service
+   │ │  Loads plugins + global AGENTS.md; task KV                    │      │   │        Code, not a service
    │ └───────────────────────────────────────────────────────────────┘      │   │
    │                                                                        │   │
    │                                                                        │   │

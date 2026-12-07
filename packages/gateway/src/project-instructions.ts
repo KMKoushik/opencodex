@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { OpenCodeClient } from '@opencode/client';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { projectInstructionsSchema } from '@opencodex/contracts';
+import { instructionsSchema } from '@opencodex/contracts';
 import { GatewayError } from './errors';
 
 /**
@@ -91,7 +91,7 @@ export function projectInstructionRoutes() {
     c.json({ text: (await readProjectInstructions(c.req.param('id'))) ?? '' }),
   );
   app.put('/:id/instructions', bodyLimit({ maxSize: 400_000 }), async (c) => {
-    const input = projectInstructionsSchema.safeParse(await c.req.json().catch(() => null));
+    const input = instructionsSchema.safeParse(await c.req.json().catch(() => null));
     if (!input.success)
       return c.json({ message: input.error.issues[0]?.message ?? 'Invalid instructions.' }, 400);
     const text = input.data.text.trim();

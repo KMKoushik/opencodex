@@ -6,6 +6,7 @@ import { UpdateSettings } from '../updates/update-settings';
 import { SideChatPluginSettings } from '../side-chat/side-chat-plugin-settings';
 import { CanvasPluginSettings } from '../canvas/canvas-plugin-settings';
 import { NotificationSettings } from '../notifications/notification-settings';
+import { GlobalInstructionsSettings } from '../instructions/global-instructions-settings';
 
 export function GeneralSettings({
   live,
@@ -26,6 +27,7 @@ export function GeneralSettings({
   return (
     <>
       <UpdateSettings />
+      <GlobalInstructionsSettings />
       <SettingsGroup title="OpenCode">
         <SettingsRow
           label="Service"

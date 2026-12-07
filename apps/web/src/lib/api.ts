@@ -229,6 +229,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ text }),
     }),
+  /** OpenCode's global AGENTS.md, sent with every chat. */
+  globalInstructions: (signal: AbortSignal) =>
+    nativeRequest<{ text: string; path: string }>('/instructions', { signal }),
+  saveGlobalInstructions: (text: string) =>
+    nativeRequest<{ text: string; path: string }>('/instructions', {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
   createSession: (directory: string, model?: ModelRef) =>
     nativeRequest<SessionInfo>('/sessions', post({ directory, model })),
   worktrees: (projectID: string, signal: AbortSignal) =>

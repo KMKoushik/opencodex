@@ -39,6 +39,7 @@ import { searchSessions } from './session-search';
 import { formatTranscript } from './transcript';
 import { createReplyFormat } from './reply-format';
 import { createProjectInstructions, projectInstructionRoutes } from './project-instructions';
+import { globalInstructionRoutes } from './global-instructions';
 import { CANVAS_ROOT, canvasRoutes, canvasRuntimeRoutes, createCanvasWatcher } from './canvases';
 import { canvasPluginRoutes } from './canvas-plugin';
 import { Apps } from './apps';
@@ -202,6 +203,7 @@ export function createApp(
     );
   });
   app.route('/api/projects', projectInstructionRoutes());
+  app.route('/api/instructions', globalInstructionRoutes(backend));
   app.route('/api/host', hostUpdateRoutes(options.updates));
   app.use('/api/projects/:id', bodyLimit({ maxSize: 2_100_000 }));
   app.patch('/api/projects/:id', async (c) => {
