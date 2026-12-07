@@ -18,8 +18,12 @@ nonisolated enum WorkspaceFile: Decodable, Sendable, Equatable {
   case pdf(bytes: Int)
   case docx(data: String, version: String, bytes: Int)
   case binary(bytes: Int)
+  /// A chat link can't tell a folder from a file: a folder opens as its listing.
+  case directory(entries: [WorkspaceEntry], truncated: Bool)
 
-  private enum Keys: String, CodingKey { case kind, text, version, bytes, uri, mime, data }
+  private enum Keys: String, CodingKey {
+    case kind, text, version, bytes, uri, mime, data, entries, truncated
+  }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
@@ -37,6 +41,10 @@ nonisolated enum WorkspaceFile: Decodable, Sendable, Equatable {
       self = .docx(
         data: try c.decode(String.self, forKey: .data),
         version: try c.decodeIfPresent(String.self, forKey: .version) ?? "", bytes: bytes)
+    case "directory":
+      self = .directory(
+        entries: try c.decode([WorkspaceEntry].self, forKey: .entries),
+        truncated: try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false)
     default: self = .binary(bytes: bytes)
     }
   }
@@ -47,6 +55,7 @@ nonisolated enum WorkspaceFile: Decodable, Sendable, Equatable {
     case .text(_, let version, _), .docx(_, let version, _): version
     case .image(let uri, let bytes): "\(bytes):\(uri.count):\(uri.suffix(32))"
     case .video(_, let bytes), .pdf(let bytes), .binary(let bytes): "\(bytes)"
+    case .directory(let entries, _): entries.map(\.path).joined(separator: "\n")
     }
   }
 }

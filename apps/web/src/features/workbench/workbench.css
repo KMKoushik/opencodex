@@ -551,3 +551,69 @@
     max-width: calc(100% - 52px);
   }
 }
+.wb-folder {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 16px 24px;
+}
+.wb-folder-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0 8px;
+  color: var(--text-tertiary);
+}
+.wb-folder-header h3 {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-folder-header span {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.wb-folder-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wb-folder-list button {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.wb-folder-list button:hover {
+  background: var(--hover);
+}
+.wb-folder-list button:focus-visible {
+  outline: 2px solid var(--border-heavy);
+  outline-offset: -2px;
+}
+.wb-folder-list svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.wb-folder-list span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

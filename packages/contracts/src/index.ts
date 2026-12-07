@@ -179,7 +179,14 @@ export type WorkspaceFile =
   | { kind: 'video'; mime: string; bytes: number }
   | { kind: 'pdf'; bytes: number }
   | { kind: 'docx'; data: string; version: string; bytes: number }
-  | { kind: 'binary'; bytes: number };
+  | { kind: 'binary'; bytes: number }
+  /** A chat link can't tell a folder from a file: a folder opens as its listing. */
+  | {
+      kind: 'directory';
+      entries: { path: string; type: 'file' | 'directory' }[];
+      /** More entries than the listing shows. */
+      truncated: boolean;
+    };
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 export const workspaceFileInputSchema = projectInputSchema.extend({
   path: z

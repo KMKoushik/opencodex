@@ -11,7 +11,8 @@ export function resolveFileLink(href: string, directory: string): FileTarget | u
     const url = new URL(href, base);
     if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return;
     const decoded = decodeURIComponent(url.pathname);
-    if (decoded.includes('\0') || decoded.includes('\\') || decoded.endsWith('/')) return;
+    // A trailing slash marks a folder; it opens as its listing.
+    if (decoded.includes('\0') || decoded.includes('\\')) return;
     // Encoded path segments can contain dots/slashes too; normalize after decoding.
     const segments: string[] = [];
     for (const segment of decoded.split('/')) {

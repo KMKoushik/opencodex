@@ -27,7 +27,8 @@ nonisolated struct FileLinkTarget: Hashable, Identifiable, Sendable {
     // The URL's path only: drop any query or fragment.
     if let end = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) { rest = String(rest[..<end]) }
     guard let decoded = rest.removingPercentEncoding ?? Optional(rest),
-      !decoded.contains("\0"), !decoded.contains("\\"), !decoded.hasSuffix("/"), !decoded.isEmpty
+      // A trailing slash marks a folder; it opens as its listing.
+      !decoded.contains("\0"), !decoded.contains("\\"), !decoded.isEmpty
     else { return nil }
     let root = directory.hasSuffix("/") ? String(directory.dropLast()) : directory
     let joined = decoded.hasPrefix("/") ? decoded : root + "/" + decoded

@@ -116,6 +116,8 @@ struct FilePreviewScreen: View {
           symbol: "doc.zipper", title: "Binary file",
           message: "\(bytes.formatted()) bytes. Text preview is unavailable.")
           .accessibilityIdentifier("binary-file")
+      case .directory(let entries, let truncated):
+        FolderListing(model: model, entries: entries, truncated: truncated)
       }
     }
   }
@@ -143,6 +145,65 @@ struct FilePreviewScreen: View {
 
   @concurrent private static func lines(_ text: String) async -> CodeDocument {
     DiffParser.code(text)
+  }
+}
+
+// MARK: - Folders
+
+/// A folder a chat link pointed at: its entries, each pushing its own preview. Port of the
+/// desktop's `folder-listing.tsx`.
+private struct FolderListing: View {
+  let model: WorkspaceModel
+  let entries: [WorkspaceEntry]
+  let truncated: Bool
+  @Environment(\.palette) private var palette
+
+  private var sorted: [WorkspaceEntry] {
+    entries.sorted { a, b in
+      a.isFolder != b.isFolder
+        ? a.isFolder
+        : name(a).localizedStandardCompare(name(b)) == .orderedAscending
+    }
+  }
+
+  private func name(_ entry: WorkspaceEntry) -> String {
+    (entry.trimmed as NSString).lastPathComponent
+  }
+
+  private func symbol(_ entry: WorkspaceEntry) -> String {
+    if entry.isFolder { return "folder" }
+    let images = ["png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "svg", "bmp"]
+    return images.contains((entry.trimmed as NSString).pathExtension.lowercased())
+      ? "photo" : "doc"
+  }
+
+  var body: some View {
+    if entries.isEmpty {
+      WorkspaceEmpty(symbol: "folder", title: "Empty folder", message: "This folder has no files.")
+    } else {
+      List {
+        Section {
+          ForEach(sorted, id: \.path) { entry in
+            NavigationLink {
+              FilePreviewScreen(model: model, path: entry.trimmed)
+            } label: {
+              Label {
+                Text(name(entry)).lineLimit(1).truncationMode(.middle)
+              } icon: {
+                Image(systemName: symbol(entry)).foregroundStyle(palette.color("text-tertiary"))
+              }
+            }
+            .listRowBackground(palette.color("surface"))
+          }
+        } footer: {
+          if truncated { Text("Showing the first 1,000 entries.") }
+        }
+      }
+      .listStyle(.plain)
+      .scrollContentBackground(.hidden)
+      .foregroundStyle(palette.color("text"))
+      .accessibilityIdentifier("folder-listing")
+    }
   }
 }
 

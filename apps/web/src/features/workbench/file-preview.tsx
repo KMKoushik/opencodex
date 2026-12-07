@@ -7,6 +7,7 @@ import { ImageViewer } from './image-viewer';
 import { FileLinkContext } from './file-link-context';
 import { VideoViewer } from './video-viewer';
 import { PdfViewer } from './pdf-viewer';
+import { FolderListing } from './folder-listing';
 const MarkdownFile = lazy(() =>
   import('./markdown-file').then((module) => ({ default: module.MarkdownFile })),
 );
@@ -96,6 +97,9 @@ export function FilePreview({
           Binary file · {new Intl.NumberFormat().format(query.data.bytes)} bytes. Text preview is
           unavailable.
         </p>
+      )}
+      {query.data?.kind === 'directory' && (
+        <FolderListing directory={directory} path={path} folder={query.data} onOpen={onOpenFile} />
       )}
       {query.data?.kind === 'docx' && (
         <Suspense

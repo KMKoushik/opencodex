@@ -16,6 +16,8 @@ import { imageMime } from './images';
 import { mediaMime } from './media';
 import { localFile } from './local-files';
 
+/** A folder opened from a link lists at most this many entries. */
+const MAX_FOLDER_ENTRIES = 1000;
 const version = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const browseInput = projectInputSchema.extend({
   path: workspaceFileInputSchema.shape.path.optional(),
@@ -71,9 +73,28 @@ export function workspaceRoutes(backend: OpenCodeBackend) {
           : { kind: 'video', mime: media, bytes: info.size }) satisfies WorkspaceFile,
       );
     }
-    const bytes = await backend.request(c.req.raw.signal, (client, options) =>
-      client.file.read({ location: { directory }, path }, options),
-    );
+    let bytes: Uint8Array;
+    try {
+      bytes = await backend.request(c.req.raw.signal, (client, options) =>
+        client.file.read({ location: { directory }, path }, options),
+      );
+    } catch (error) {
+      // Only after a failed read, so files cost no extra request: a folder lists instead.
+      const entries = await backend
+        .request(c.req.raw.signal, (client, options) =>
+          client.file.list({ location: { directory }, path }, options),
+        )
+        .then((result) => result.data)
+        .catch(() => undefined);
+      if (!entries) throw error;
+      return c.json({
+        kind: 'directory',
+        entries: entries
+          .slice(0, MAX_FOLDER_ENTRIES)
+          .map((entry) => ({ path: entry.path, type: entry.type })),
+        truncated: entries.length > MAX_FOLDER_ENTRIES,
+      } satisfies WorkspaceFile);
+    }
     const mime = imageMime(bytes);
     if (mime)
       return c.json({
