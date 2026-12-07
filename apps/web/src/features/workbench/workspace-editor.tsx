@@ -23,6 +23,7 @@ import { resolveFileLink, type FileRequest } from './file-link';
 import { useWorkbenchStore, workbenchKey } from './workbench-context';
 import { defaultWorkspaceState, type WorkspaceTab } from './workbench-store';
 import { useTabCloser } from './tab-close';
+import { FolderStepper, MEDIA } from './folder-stepper';
 
 const DiffPreview = lazy(() =>
   import('./diff-preview').then((module) => ({ default: module.DiffPreview })),
@@ -118,8 +119,35 @@ export function WorkspaceEditor({
     if ((tree.current?.parentElement?.clientWidth ?? Infinity) <= 560) setTreeVisible(false);
     selectFile(path, kind, pinned, fileDirectory);
   }
+  const tabID = (fileDirectory: string, kind: Tab['kind'], path: string) =>
+    JSON.stringify([fileDirectory, kind, kind === 'diff' ? mode : '', path]);
+  /** A file from a folder listing, marked so it can step through the folder. */
+  function browse(path: string, fileDirectory: string) {
+    const id = tabID(fileDirectory, 'file', path);
+    setTabs((previous) =>
+      previous.some((tab) => tab.id === id)
+        ? previous.map((tab) => (tab.id === id ? { ...tab, browse: true } : tab))
+        : [
+            ...previous,
+            { id, kind: 'file', path, directory: fileDirectory, mode, pinned: true, browse: true },
+          ],
+    );
+    setSelected(id);
+  }
+  /** The previous or next file replaces the current tab, unless it has unsaved edits. */
+  function step(from: Tab, path: string) {
+    const id = tabID(from.directory, 'file', path);
+    const keep = dirty.has(editorKey(from.directory, from.path));
+    setTabs((previous) => {
+      if (previous.some((tab) => tab.id === id))
+        return keep ? previous : previous.filter((tab) => tab.id !== from.id);
+      const tab: Tab = { ...from, id, path, browse: true };
+      return keep ? [...previous, tab] : previous.map((item) => (item.id === from.id ? tab : item));
+    });
+    setSelected(id);
+  }
   function selectFile(path: string, kind: Tab['kind'], pinned: boolean, fileDirectory: string) {
-    const id = JSON.stringify([fileDirectory, kind, kind === 'diff' ? mode : '', path]);
+    const id = tabID(fileDirectory, kind, path);
     setTabs((previous) => {
       const existing = previous.find((tab) => tab.id === id);
       if (existing)
@@ -256,6 +284,14 @@ export function WorkspaceEditor({
                 ))}
               </nav>
             )}
+            {active && current?.kind === 'file' && (current.browse || MEDIA.test(current.path)) && (
+              <FolderStepper
+                directory={current.directory}
+                path={current.path}
+                active={active}
+                onStep={(path) => step(current, path)}
+              />
+            )}
             <div className="wb-toolbar-slot" ref={setToolbarSlot} />
             {current && (
               <FileReveal key={current.id} directory={current.directory} path={current.path} />
@@ -297,6 +333,7 @@ export function WorkspaceEditor({
                     open(target.path, 'file', true, target.directory);
                     return true;
                   }}
+                  onBrowse={(path) => browse(path, current.directory)}
                 />
               )}
               {active && current?.kind === 'diff' && (

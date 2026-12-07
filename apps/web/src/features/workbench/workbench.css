@@ -617,3 +617,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.wb-stepper {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wb-stepper > span {
+  min-width: 52px;
+  text-align: center;
+}

@@ -24,6 +24,7 @@ export function FilePreview({
   live,
   toolbarElement,
   onOpenFile,
+  onBrowse,
 }: {
   directory: string;
   path: string;
@@ -31,6 +32,8 @@ export function FilePreview({
   live: boolean;
   toolbarElement?: HTMLElement | null;
   onOpenFile: (href: string) => boolean;
+  /** Opens an entry of a folder listing, by its path in `directory`. */
+  onBrowse?: (path: string) => void;
 }) {
   const [annotation, setAnnotation] = useState<AnnotationTarget>();
   const query = useQuery({
@@ -99,7 +102,13 @@ export function FilePreview({
         </p>
       )}
       {query.data?.kind === 'directory' && (
-        <FolderListing directory={directory} path={path} folder={query.data} onOpen={onOpenFile} />
+        <FolderListing
+          path={path}
+          folder={query.data}
+          onOpen={(entry) =>
+            onBrowse ? onBrowse(entry) : onOpenFile(`${directory.replace(/\/$/, '')}/${entry}`)
+          }
+        />
       )}
       {query.data?.kind === 'docx' && (
         <Suspense

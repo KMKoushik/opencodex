@@ -185,7 +185,13 @@ private struct FolderListing: View {
         Section {
           ForEach(sorted, id: \.path) { entry in
             NavigationLink {
-              FilePreviewScreen(model: model, path: entry.trimmed)
+              if entry.isFolder {
+                FilePreviewScreen(model: model, path: entry.trimmed)
+              } else {
+                FolderFileScreen(
+                  model: model, files: sorted.filter { !$0.isFolder }.map(\.trimmed),
+                  start: entry.trimmed)
+              }
             } label: {
               Label {
                 Text(name(entry)).lineLimit(1).truncationMode(.middle)
@@ -204,6 +210,43 @@ private struct FolderListing: View {
       .foregroundStyle(palette.color("text"))
       .accessibilityIdentifier("folder-listing")
     }
+  }
+}
+
+/// A file opened from a folder listing, with previous and next buttons to step through the
+/// folder's files, like the desktop's `folder-stepper.tsx`.
+private struct FolderFileScreen: View {
+  let model: WorkspaceModel
+  let files: [String]
+  @State private var index: Int
+  @Environment(\.palette) private var palette
+
+  init(model: WorkspaceModel, files: [String], start: String) {
+    self.model = model
+    self.files = files
+    _index = State(initialValue: files.firstIndex(of: start) ?? 0)
+  }
+
+  var body: some View {
+    FilePreviewScreen(model: model, path: files[index])
+      .id(files[index])
+      .toolbar {
+        if files.count > 1 {
+          ToolbarItemGroup(placement: .bottomBar) {
+            Button("Previous file", systemImage: "chevron.left") { index -= 1 }
+              .disabled(index == 0)
+              .accessibilityIdentifier("folder-previous")
+            Spacer()
+            Text("\(index + 1) of \(files.count)")
+              .font(.footnote.monospacedDigit())
+              .foregroundStyle(palette.color("text-secondary"))
+            Spacer()
+            Button("Next file", systemImage: "chevron.right") { index += 1 }
+              .disabled(index == files.count - 1)
+              .accessibilityIdentifier("folder-next")
+          }
+        }
+      }
   }
 }
 

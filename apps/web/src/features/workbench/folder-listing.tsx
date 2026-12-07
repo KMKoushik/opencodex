@@ -10,15 +10,14 @@ const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg|heic|bmp|ico)$/i;
 
 /** A folder a chat link pointed at: its entries, each opening like a file link. */
 export function FolderListing({
-  directory,
   path,
   folder,
   onOpen,
 }: {
-  directory: string;
   path: string;
   folder: Folder;
-  onOpen: (href: string) => boolean;
+  /** Opens an entry by its path in the folder's directory. */
+  onOpen: (path: string) => void;
 }) {
   const entries = useMemo(
     () =>
@@ -51,11 +50,7 @@ export function FolderListing({
       <ul className="wb-folder-list">
         {entries.map((entry) => (
           <li key={entry.path}>
-            <button
-              type="button"
-              title={entry.path}
-              onClick={() => onOpen(`${directory.replace(/\/$/, '')}/${entry.path}`)}
-            >
+            <button type="button" title={entry.path} onClick={() => onOpen(entry.path)}>
               <HugeiconsIcon
                 icon={
                   entry.type === 'directory'

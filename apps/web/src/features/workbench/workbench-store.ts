@@ -16,6 +16,8 @@ const tabSchema = z.object({
   kind: z.enum(['file', 'diff']),
   mode: z.enum(['working', 'branch']),
   pinned: z.boolean(),
+  /** Opened from a folder listing: steps through that folder. */
+  browse: z.boolean().optional(),
 });
 const workspaceSchema = z.object({
   tabs: z.array(tabSchema).max(64).default([]),
