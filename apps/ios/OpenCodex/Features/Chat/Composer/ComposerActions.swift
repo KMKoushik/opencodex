@@ -20,8 +20,41 @@ nonisolated struct ComposerPrompt: Encodable, Sendable {
   var command: String?
   var skill: String?
   var mentions: [PromptMention]?
+  /// Where the user's text ends and each quote sits, for the sent bubble's chip.
+  var annotations: PromptAnnotations?
 
-  var isPlain: Bool { command == nil && skill == nil && (mentions ?? []).isEmpty }
+  var isPlain: Bool {
+    command == nil && skill == nil && (mentions ?? []).isEmpty && annotations == nil
+  }
+}
+
+/// The desktop's `MessageAnnotations`: UTF-16 offsets into the sent text.
+nonisolated struct PromptAnnotations: Encodable, Sendable {
+  struct Item: Encodable, Sendable {
+    var kind = "annotation"
+    var label = "Assistant response"
+    var quote: [Int]
+  }
+  var end: Int
+  var items: [Item]
+
+  /// Port of the desktop's `annotatedPrompt` for chat quotes: each follows the text as
+  /// "Annotation n on Assistant response (…):" and the quote as a Markdown blockquote.
+  static func prompt(_ text: String, quotes: [DraftQuote]) -> (text: String, annotations: Self?) {
+    guard !quotes.isEmpty else { return (text, nil) }
+    var prompt = text
+    var items: [Item] = []
+    for (index, quote) in quotes.enumerated() {
+      if !prompt.isEmpty { prompt += "\n\n" }
+      prompt +=
+        "Annotation \(index + 1) on Assistant response (\(quote.messageID), part \(quote.ordinal + 1)):\n"
+      let start = prompt.utf16.count
+      prompt += quote.text.split(separator: "\n", omittingEmptySubsequences: false)
+        .map { "> \($0)" }.joined(separator: "\n")
+      items.append(Item(quote: [start, prompt.utf16.count]))
+    }
+    return (prompt, Self(end: text.utf16.count, items: items))
+  }
 }
 
 /// What a composer action failed on, worded like the desktop.
@@ -159,19 +192,21 @@ extension ChatModel {
         throw ComposerFailure("Unknown command /\(slash.name). Type / to see available commands.")
       }
     }
-    let text = (slash != nil ? slash!.text : snapshot.text)
+    let typed = (slash != nil ? slash!.text : snapshot.text)
       .trimmingCharacters(in: .whitespacesAndNewlines)
+    let (text, annotations) = PromptAnnotations.prompt(typed, quotes: snapshot.quotes)
     guard text.utf16.count <= 200_000 else {
       throw ComposerFailure("The draft is too long. Shorten it before sending.")
     }
-    let mentions = Mentions.prompt(text, snapshot.mentions)
+    let mentions = Mentions.prompt(typed, snapshot.mentions)
     let prompt = ComposerPrompt(
       text: text, model: selection,
       files: snapshot.attachments.isEmpty
         ? nil : snapshot.attachments.map { .init(name: $0.name, uri: $0.uri) },
       command: command?.skill == nil ? command?.name : nil,
       skill: command?.skill,
-      mentions: mentions.isEmpty ? nil : mentions)
+      mentions: mentions.isEmpty ? nil : mentions,
+      annotations: annotations)
     try await send(prompt)
     return .sent
   }
@@ -190,7 +225,9 @@ extension ChatModel {
     fork: String??
   ) async throws -> SendResult {
     let arguments = slash.text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if slash.name != "undo", slash.name != "redo", !snapshot.attachments.isEmpty {
+    if slash.name != "undo", slash.name != "redo",
+      !snapshot.attachments.isEmpty || !snapshot.quotes.isEmpty
+    {
       throw ComposerFailure("Send or remove attached context before running a thread action.")
     }
     // `/export json` picks the format; every other action but rename takes no arguments.

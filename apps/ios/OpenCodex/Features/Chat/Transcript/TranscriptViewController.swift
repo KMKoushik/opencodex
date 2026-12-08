@@ -572,6 +572,7 @@ final class TranscriptViewController: UIViewController, UICollectionViewDelegate
         cell.configure(text, quote: block.kind == .quote, panel: item.panel, theme: theme)
         cell.onOpenFile = { [weak self] href in self?.openFile(href) }
         cell.onOpenCanvas = { [weak self] id in self?.openCanvas(id, title: nil) }
+        cell.onQuote = style == .answer ? quoter(row: item.row) : nil
       case (.code(let language, let code), let cell as CodeBlockCell):
         cell.configure(language: language, code: code, typography: typography, theme: theme)
         cell.onShare = { [weak self] text, view in self?.share(text, from: view) }
@@ -900,6 +901,22 @@ final class TranscriptViewController: UIViewController, UICollectionViewDelegate
     screen.sheetPresentationController?.detents = [.large()]
     screen.sheetPresentationController?.prefersGrabberVisible = true
     present(screen, animated: true)
+  }
+
+  /// Quotes a selection from a reply's text part (row `<messageID>:text:<ordinal>`) into this
+  /// chat's draft, like the desktop's Quote.
+  private func quoter(row: String) -> ((String) -> Void)? {
+    guard let marker = row.range(of: ":text:", options: .backwards),
+      let ordinal = Int(row[marker.upperBound...])
+    else { return nil }
+    let messageID = String(row[..<marker.lowerBound])
+    return { [weak self] text in
+      guard let self else { return }
+      UISelectionFeedbackGenerator().selectionChanged()
+      DraftStore.shared
+        .draft(DraftStore.key(sessionID: model.sessionID, directory: model.directory))
+        .quote(text, messageID: messageID, ordinal: ordinal)
+    }
   }
 
   /// A local file link: the chat's folder resolves relative and absolute paths.

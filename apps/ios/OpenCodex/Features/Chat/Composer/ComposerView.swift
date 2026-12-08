@@ -91,6 +91,7 @@ private struct ComposerBody: View {
     .animation(.snappy(duration: 0.2), value: model.running)
     .animation(.snappy(duration: 0.2), value: notices.map(\.id))
     .animation(.snappy(duration: 0.2), value: draft.attachments.count + encoding)
+    .animation(.snappy(duration: 0.2), value: draft.quotes.count)
     .animation(.snappy(duration: 0.2), value: model.forms.first?.id)
     .sensoryFeedback(.impact(weight: .medium), trigger: sent)
     .task(id: model.projectDirectory) { await loadModels() }
@@ -182,6 +183,12 @@ private struct ComposerBody: View {
 
   private var composer: some View {
     VStack(alignment: .leading, spacing: 0) {
+      if !draft.quotes.isEmpty {
+        QuoteStrip(quotes: draft.quotes) { quote in
+          draft.quotes.removeAll { $0.id == quote.id }
+        }
+        .padding(EdgeInsets(top: 4, leading: 6, bottom: 10, trailing: 6))
+      }
       if !draft.attachments.isEmpty || encoding > 0 {
         AttachmentStrip(attachments: draft.attachments, encoding: encoding) { attachment in
           draft.attachments.removeAll { $0.id == attachment.id }

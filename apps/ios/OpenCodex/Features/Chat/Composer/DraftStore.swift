@@ -14,6 +14,16 @@ struct DraftAttachment: Identifiable, Equatable {
   static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 }
 
+/// Text quoted from an assistant reply, sent like the desktop's chat quotes: as an annotation
+/// after the message, `> quoted`.
+struct DraftQuote: Identifiable, Equatable {
+  let id = UUID()
+  var messageID: String
+  /// The reply's text part, from 0.
+  var ordinal: Int
+  var text: String
+}
+
 /// One chat's unsent intent. Each chat observes only its own draft, so typing re-renders only
 /// that composer.
 @Observable
@@ -31,6 +41,10 @@ final class Draft {
   }
   var attachments: [DraftAttachment] = [] {
     didSet { if attachments != oldValue { revision += 1 } }
+  }
+  /// Selections quoted from replies, sent after the text.
+  var quotes: [DraftQuote] = [] {
+    didSet { if quotes != oldValue { revision += 1 } }
   }
   /// Referents picked from the `@` menu; each one's token is in `text`.
   private(set) var mentions: [DraftMention] = []
@@ -50,19 +64,33 @@ final class Draft {
   @ObservationIgnored private(set) var revision = 0
 
   var hasContent: Bool {
-    !attachments.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    !attachments.isEmpty || !quotes.isEmpty
+      || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
-  var isEmpty: Bool { text.isEmpty && attachments.isEmpty && model == nil }
+  var isEmpty: Bool { text.isEmpty && attachments.isEmpty && quotes.isEmpty && model == nil }
 
   struct Snapshot {
     var text: String
     var attachments: [DraftAttachment]
+    var quotes: [DraftQuote] = []
     var mentions: [DraftMention]
     var revision: Int
   }
 
   func capture() -> Snapshot {
-    Snapshot(text: text, attachments: attachments, mentions: mentions, revision: revision)
+    Snapshot(
+      text: text, attachments: attachments, quotes: quotes, mentions: mentions, revision: revision)
+  }
+
+  /// Adds a selection from a reply and focuses the input, like the desktop's Quote. The same
+  /// selection twice is one quote.
+  func quote(_ text: String, messageID: String, ordinal: Int) {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, quotes.count < 64 else { return }
+    if !quotes.contains(where: { $0.messageID == messageID && $0.text == text }) {
+      quotes.append(DraftQuote(messageID: messageID, ordinal: ordinal, text: text))
+    }
+    requestFocus()
   }
 
   /// Replaces the text and links the mention whose token it now contains, as one edit.
@@ -76,6 +104,7 @@ final class Draft {
     guard revision == snapshot.revision else { return }
     text = ""
     attachments = []
+    quotes = []
     mentions = []
   }
 

@@ -53,6 +53,8 @@ final class ProseTextView: UITextView, UITextViewDelegate {
   /// Opens a local file link's `href`; nil leaves file links inert.
   var onOpenFile: ((String) -> Void)?
   var onOpenCanvas: ((String) -> Void)?
+  /// Quotes the selection into the composer; nil leaves the system menu as is.
+  var onQuote: ((String) -> Void)?
 
   init() {
     // TextKit 1 lays out and measures static text faster and more predictably in cells.
@@ -87,6 +89,22 @@ final class ProseTextView: UITextView, UITextViewDelegate {
   func height(for width: CGFloat) -> CGFloat {
     guard attributedText.length > 0 else { return 0 }
     return sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+  }
+
+  /// Like the desktop's selection actions: Quote comes first, then the system's.
+  func textView(
+    _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
+  ) -> UIMenu? {
+    guard let onQuote, range.length > 0, let text = textView.text,
+      let selected = Range(range, in: text)
+    else { return nil }
+    let quote = String(text[selected])
+    guard !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    let action = UIAction(title: "Quote", image: UIImage(systemName: "text.quote")) { [weak textView] _ in
+      onQuote(quote)
+      textView?.selectedTextRange = nil
+    }
+    return UIMenu(children: [action] + suggestedActions)
   }
 
   func textView(
@@ -186,10 +204,16 @@ final class TextBlockCell: TranscriptCell {
     get { textView.onOpenCanvas }
     set { textView.onOpenCanvas = newValue }
   }
+  /// Quotes a selection into the composer; only replies offer it.
+  var onQuote: ((String) -> Void)? {
+    get { textView.onQuote }
+    set { textView.onQuote = newValue }
+  }
 
   override func prepareForReuse() {
     super.prepareForReuse()
     onOpenFile = nil
+    onQuote = nil
   }
 
   func configure(_ text: NSAttributedString, quote: Bool, panel: TranscriptItem.Panel?, theme: TranscriptTheme) {

@@ -260,3 +260,51 @@ struct AttachmentStrip: View {
     .scrollClipDisabled()
   }
 }
+
+/// Quotes from replies waiting to be sent, like the desktop composer's "Chat quotes": each
+/// shows its first lines and can be removed.
+struct QuoteStrip: View {
+  @Environment(\.palette) private var palette
+  let quotes: [DraftQuote]
+  var onRemove: (DraftQuote) -> Void
+
+  var body: some View {
+    ScrollView(.vertical) {
+      VStack(spacing: 6) {
+        ForEach(quotes) { quote in
+          HStack(spacing: 8) {
+            Capsule()
+              .fill(palette.color("border-heavy"))
+              .frame(width: 3)
+            Text(quote.text)
+              .font(.footnote)
+              .foregroundStyle(palette.color("text-secondary"))
+              .lineLimit(2)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+              onRemove(quote)
+            } label: {
+              Image(systemName: "xmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.color("text-tertiary"))
+                .frame(width: 28, height: 28)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove quote")
+          }
+          .padding(.leading, 10)
+          .padding(.vertical, 6)
+          .background(palette.color("secondary"), in: .rect(cornerRadius: 12))
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel("Quote: \(quote.text)")
+          .accessibilityAction(named: "Remove quote") { onRemove(quote) }
+        }
+      }
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(maxHeight: 156)
+    .fixedSize(horizontal: false, vertical: quotes.count <= 2)
+    .accessibilityIdentifier("composer.quotes")
+  }
+}
