@@ -58,6 +58,10 @@ async function createWindow() {
       spellcheck: true,
       // Browser panel pages; `registerBrowser` locks down every guest as it attaches.
       webviewTag: true,
+      // A video's full screen fills the window instead of driving macOS full screen: on exit,
+      // Electron also took a window that was already full screen out of it (Esc or the
+      // player's button), which looked like the app minimizing.
+      disableHtmlFullscreenWindowResize: true,
     },
   });
   registerLinkHandlers(window, new URL(origin).origin);

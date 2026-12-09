@@ -92,6 +92,8 @@ export function registerBrowser(window: BrowserWindow) {
       // Chromium's PDF viewer for PDFs opened in a browser tab.
       plugins: true,
       spellcheck: true,
+      // Like the app window: page full screen fills the window, never macOS full screen.
+      disableHtmlFullscreenWindowResize: true,
     });
   });
   embedder.on('did-attach-webview', (_event, guest) => {
