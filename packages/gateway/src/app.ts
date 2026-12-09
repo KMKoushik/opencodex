@@ -22,6 +22,7 @@ import { OpenCodeBackend } from './opencode';
 import { GatewayError } from './errors';
 import { listFolders, resolveProject } from './project';
 import { workspaceRoutes } from './workspace';
+import { mcpSignInRoutes } from './mcp-sign-in';
 import { terminalRoutes } from './terminals';
 import { shellRoutes } from './shells';
 import { imageRoutes } from './images';
@@ -308,6 +309,7 @@ export function createApp(
   });
   const workspace = workspaceRoutes(backend);
   app.route('/api/workspace', workspace.app);
+  app.route('/api/mcp/sign-in', mcpSignInRoutes(backend));
   app.get('/api/workspace/:resource', async (c) => {
     const input = projectInputSchema.safeParse({ directory: c.req.query('directory') });
     if (!input.success) return c.json({ message: 'Choose a project first.' }, 400);

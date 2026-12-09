@@ -28,6 +28,7 @@ import { latestResponse, tokenTotal } from '../chat/context-usage';
 import { loadSubagentCosts } from './session-cost';
 import { noSubagents, subagentsQuery } from '../subagents/subagents-query';
 import { useCheckout } from '../worktrees/checkout';
+import { McpSignIn } from './mcp-sign-in';
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const money = new Intl.NumberFormat(undefined, {
@@ -280,6 +281,9 @@ export const SessionPanel = memo(function SessionPanel({
                 </div>
                 {'error' in server.status && (
                   <p className="session-panel-note text-error">{server.status.error}</p>
+                )}
+                {server.status.status === 'needs_auth' && server.integrationID && directory && (
+                  <McpSignIn directory={directory} server={server.name} />
                 )}
               </li>
             ))}

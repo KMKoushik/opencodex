@@ -202,6 +202,26 @@ export const workspaceFileInputSchema = projectInputSchema.extend({
       'Choose a file within the project.',
     ),
 });
+/** Starts OpenCode's native OAuth sign-in for one MCP server. */
+export const mcpSignInSchema = projectInputSchema.extend({
+  server: z.string().min(1).max(512),
+});
+/** The redirect address (or code) from the browser, for when it can't reach OpenCode's callback. */
+export const mcpSignInCompleteSchema = projectInputSchema.extend({
+  code: z.string().trim().min(1).max(8192),
+});
+export type McpSignIn = {
+  integrationID: string;
+  attemptID: string;
+  /** The authorization page to open in the user's browser. */
+  url: string;
+  /** `auto` finishes through OpenCode's callback; `code` needs the code pasted back. */
+  mode: 'auto' | 'code';
+  /** An `auto` sign-in also accepts the redirect address pasted from the browser. */
+  paste: boolean;
+};
+export type McpSignInStatus =
+  { status: 'pending' | 'complete' | 'expired' } | { status: 'failed'; message: string };
 export const workspaceWriteSchema = workspaceFileInputSchema.extend({
   text: z.string().max(MAX_PREVIEW_BYTES),
   version: z.string().regex(/^[a-f0-9]{64}$/),

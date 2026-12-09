@@ -355,18 +355,21 @@ private struct McpSection: View {
           Note("No MCP servers configured.")
         } else {
           ForEach(servers, id: \.name) { server in
-            VStack(alignment: .leading, spacing: 2) {
-              HStack(spacing: 8) {
-                Text(server.name).foregroundStyle(palette.color("text")).lineLimit(1)
-                Spacer(minLength: 8)
-                Text(server.label)
-                  .foregroundStyle(palette.color(server.connected ? "success" : "text-secondary"))
+            VStack(alignment: .leading, spacing: 8) {
+              VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                  Text(server.name).foregroundStyle(palette.color("text")).lineLimit(1)
+                  Spacer(minLength: 8)
+                  Text(server.label)
+                    .foregroundStyle(palette.color(server.connected ? "success" : "text-secondary"))
+                }
+                if let error = server.status.error {
+                  Text(error).font(.footnote).foregroundStyle(palette.color("error"))
+                }
               }
-              if let error = server.status.error {
-                Text(error).font(.footnote).foregroundStyle(palette.color("error"))
-              }
+              .accessibilityElement(children: .combine)
+              if server.needsSignIn { McpSignInView(details: details, server: server.name) }
             }
-            .accessibilityElement(children: .combine)
           }
         }
       }
@@ -380,6 +383,166 @@ private struct McpSection: View {
       "\(servers.filter(\.connected).count)/\(servers.count)"
     case .failed: "Unavailable"
     case .loading: "Loading…"
+    }
+  }
+}
+
+/// Signs in to an MCP server with OpenCode's native OAuth, like the desktop's Sign in. Safari's
+/// redirect goes to a callback on the computer running OpenCode, which the phone can't reach, so
+/// the user pastes the address Safari ends on and OpenCode finishes the sign-in from it.
+private struct McpSignInView: View {
+  let details: SessionDetailsModel
+  let server: String
+  @State private var attempt: SessionDetails.McpSignIn?
+  @State private var code = ""
+  @State private var busy = false
+  @State private var error: String?
+  @Environment(\.openURL) private var openURL
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if let attempt {
+        let codeMode = attempt.mode == "code"
+        Text(
+          codeMode
+            ? "Sign in in Safari, then paste the code it shows."
+            : "Sign in in Safari. When it ends on a page that can’t open, copy that page’s address and paste it here."
+        )
+        .font(.subheadline)
+        .foregroundStyle(palette.color("text-tertiary"))
+        .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 8) {
+          TextField(codeMode ? "Code" : "http://127.0.0.1:…/callback?code=…", text: $code)
+            .textFieldStyle(.roundedBorder)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(codeMode ? .default : .URL)
+            .accessibilityIdentifier("mcp.signIn.code")
+          PasteButton(payloadType: String.self) { strings in
+            if let pasted = strings.first { code = pasted.trimmingCharacters(in: .whitespacesAndNewlines) }
+          }
+          .labelStyle(.iconOnly)
+        }
+        HStack(spacing: 12) {
+          Button(busy ? "Finishing…" : "Finish") { Task { await finish(attempt) } }
+            .buttonStyle(.bordered)
+            .disabled(busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
+          Button("Open Safari") { open(attempt) }
+            .buttonStyle(.borderless)
+          Spacer(minLength: 0)
+          Button("Cancel") { Task { await cancel(attempt) } }
+            .buttonStyle(.borderless)
+        }
+        .font(.subheadline.weight(.medium))
+      } else {
+        Button(busy ? "Starting…" : error == nil ? "Sign in" : "Try again") { Task { await start() } }
+          .font(.subheadline.weight(.medium))
+          .buttonStyle(.bordered)
+          .disabled(busy)
+          .accessibilityIdentifier("mcp.signIn")
+      }
+      if let error {
+        Text(error)
+          .font(.footnote)
+          .foregroundStyle(palette.color("error"))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .tint(palette.color("text"))
+    .task(id: attempt?.attemptID) { await watch() }
+  }
+
+  private func open(_ attempt: SessionDetails.McpSignIn) {
+    if let url = URL(string: attempt.url) { openURL(url) }
+  }
+
+  private func start() async {
+    guard let directory = details.directory else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      let started = try await details.client.startMcpSignIn(directory: directory, server: server)
+      // Without paste support the sign-in can only finish in a browser on the computer itself.
+      guard started.paste || started.mode == "code" else {
+        try? await details.client.cancelMcpSignIn(directory: directory, started)
+        error = "This OpenCode can only finish sign-in on its own computer. Sign in from OpenCodex there."
+        return
+      }
+      code = ""
+      attempt = started
+      open(started)
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func finish(_ attempt: SessionDetails.McpSignIn) async {
+    guard let directory = details.directory else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      try await details.client.completeMcpSignIn(
+        directory: directory, attempt, code: code.trimmingCharacters(in: .whitespacesAndNewlines))
+      await check(attempt)
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func cancel(_ attempt: SessionDetails.McpSignIn) async {
+    guard let directory = details.directory else { return }
+    do {
+      try await details.client.cancelMcpSignIn(directory: directory, attempt)
+      self.attempt = nil
+      error = nil
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  /// Polls OpenCode while the sign-in is open, since Safari may also reach a callback that works.
+  private func watch() async {
+    guard let attempt else { return }
+    while !Task.isCancelled {
+      try? await Task.sleep(for: .seconds(1.5))
+      if Task.isCancelled || self.attempt?.attemptID != attempt.attemptID { return }
+      if await check(attempt) { return }
+    }
+  }
+
+  /// Applies the sign-in's status; true once it has ended.
+  @discardableResult
+  private func check(_ attempt: SessionDetails.McpSignIn) async -> Bool {
+    guard let directory = details.directory else { return true }
+    do {
+      let status = try await details.client.mcpSignInStatus(directory: directory, attempt)
+      switch status.status {
+      case "pending": return false
+      case "complete":
+        self.attempt = nil
+        error = nil
+        // This row goes away as the server reconnects, cancelling its own tasks.
+        let details = details
+        let server = server
+        Task { await details.reloadMcp(settling: server) }
+      case "expired":
+        self.attempt = nil
+        error = "The sign-in timed out. Try again."
+      default:
+        self.attempt = nil
+        error = "Sign-in failed: \(status.message ?? "OpenCode didn’t say why.")"
+      }
+      return true
+    } catch let failure as GatewayError where failure.status == 404 {
+      self.attempt = nil
+      error = failure.message
+      return true
+    } catch {
+      // A dropped request over the tunnel; the next poll retries.
+      return false
     }
   }
 }

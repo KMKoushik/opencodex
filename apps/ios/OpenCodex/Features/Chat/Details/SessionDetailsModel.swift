@@ -44,7 +44,7 @@ final class SessionDetailsModel {
   private(set) var mcp: Loadable<[SessionDetails.McpServer]> = .loading
   private(set) var skills: Loadable<[SessionDetails.Skill]> = .loading
 
-  @ObservationIgnored private var directory: String?
+  @ObservationIgnored private(set) var directory: String?
 
   init(client: GatewayClient, sessionID: String) {
     self.client = client
@@ -122,6 +122,19 @@ final class SessionDetailsModel {
     self.mcp = await mcp
     self.skills = await skills
     await vcs
+  }
+
+  /// After a sign-in, so the server shows the status OpenCode reconnected it with. The sheet
+  /// doesn't follow MCP events, so it rereads while that server is still connecting.
+  func reloadMcp(settling server: String) async {
+    guard let directory else { return }
+    let client = client
+    for _ in 0..<15 where !Task.isCancelled {
+      let next = await result { try await client.mcpServers(directory: directory) }
+      if next.value != nil || mcp.value == nil { mcp = next }
+      guard mcp.value?.first(where: { $0.name == server })?.status.status == "pending" else { return }
+      try? await Task.sleep(for: .seconds(1))
+    }
   }
 
   private func loadVcs(directory: String) async {

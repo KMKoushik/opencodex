@@ -62,12 +62,35 @@ nonisolated enum SessionDetails {
     }
     var name: String
     var status: Status
+    /// Set for remote servers OpenCode can sign in to with OAuth.
+    var integrationID: String?
 
     var connected: Bool { status.status == "connected" }
+    var needsSignIn: Bool { status.status == "needs_auth" && integrationID != nil }
     /// As the desktop shows it: capitalized, with sign-in spelled out.
     var label: String {
       status.status == "needs_auth" ? "Needs sign-in" : status.status.capitalized
     }
+  }
+
+  /// `/mcp/sign-in`: OpenCode's native OAuth sign-in for an MCP server.
+  nonisolated struct McpSignIn: Codable, Hashable, Sendable {
+    var integrationID: String
+    var attemptID: String
+    /// The authorization page.
+    var url: String
+    /// `auto` finishes through OpenCode's callback on the computer; `code` needs a pasted code.
+    var mode: String
+    /// The redirect address pasted from the browser also finishes an `auto` sign-in.
+    var paste: Bool
+
+    var path: String { "/mcp/sign-in/\(integrationID)/\(attemptID)" }
+  }
+
+  /// `pending`, `complete`, `expired`, or `failed` with OpenCode's message.
+  nonisolated struct McpSignInStatus: Codable, Sendable {
+    var status: String
+    var message: String?
   }
 
   /// `/workspace/skills`: a skill available to the project.
@@ -143,6 +166,24 @@ nonisolated extension GatewayClient {
   }
   func mcpServers(directory: String) async throws -> [SessionDetails.McpServer] {
     try await get("/workspace/mcp", ["directory": directory])
+  }
+  func startMcpSignIn(directory: String, server: String) async throws -> SessionDetails.McpSignIn {
+    try await post("/mcp/sign-in", ["directory": directory, "server": server])
+  }
+  func mcpSignInStatus(directory: String, _ attempt: SessionDetails.McpSignIn) async throws
+    -> SessionDetails.McpSignInStatus
+  {
+    try await get(attempt.path, ["directory": directory])
+  }
+  func completeMcpSignIn(directory: String, _ attempt: SessionDetails.McpSignIn, code: String)
+    async throws
+  {
+    let _: [String: Bool] = try await post(
+      attempt.path + "/complete", ["directory": directory, "code": code])
+  }
+  func cancelMcpSignIn(directory: String, _ attempt: SessionDetails.McpSignIn) async throws {
+    let _: [String: Bool] = try await send(
+      request(url(attempt.path, ["directory": directory]), method: "DELETE"))
   }
   func projectSkills(directory: String) async throws -> [SessionDetails.Skill] {
     try await get("/workspace/skills", ["directory": directory])

@@ -31,6 +31,8 @@ import {
   type WorkspaceVcs,
   type WorkspaceSkills,
   type McpServer,
+  type McpSignIn,
+  type McpSignInStatus,
   type WorkspaceFile,
   type FileSystemEntry,
   type FileDiffInfo,
@@ -83,6 +85,8 @@ async function request<T>(path: string, schema: z.ZodType<T>, options?: RequestI
 
 const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`;
 const canvasPath = (id: string) => `/canvases/${encodeURIComponent(id)}`;
+const signInPath = (attempt: McpSignIn) =>
+  `/mcp/sign-in/${encodeURIComponent(attempt.integrationID)}/${encodeURIComponent(attempt.attemptID)}`;
 
 /** A compare-and-swap write; a conflict returns the current value instead of failing. */
 async function writeCanvasValue(
@@ -204,6 +208,18 @@ export const api = {
     }),
   workspaceMcp: (directory: string, signal: AbortSignal) =>
     nativeRequest<McpServer[]>(`/workspace/mcp?${new URLSearchParams({ directory })}`, { signal }),
+  mcpSignIn: (directory: string, server: string) =>
+    nativeRequest<McpSignIn>('/mcp/sign-in', post({ directory, server })),
+  mcpSignInStatus: (directory: string, attempt: McpSignIn, signal: AbortSignal) =>
+    nativeRequest<McpSignInStatus>(`${signInPath(attempt)}?${new URLSearchParams({ directory })}`, {
+      signal,
+    }),
+  mcpSignInComplete: (directory: string, attempt: McpSignIn, code: string) =>
+    nativeRequest(`${signInPath(attempt)}/complete`, post({ directory, code })),
+  mcpSignInCancel: (directory: string, attempt: McpSignIn) =>
+    nativeRequest(`${signInPath(attempt)}?${new URLSearchParams({ directory })}`, {
+      method: 'DELETE',
+    }),
   workspaceSkills: (directory: string, signal: AbortSignal) =>
     nativeRequest<WorkspaceSkills>(`/workspace/skills?${new URLSearchParams({ directory })}`, {
       signal,
