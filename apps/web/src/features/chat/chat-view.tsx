@@ -160,8 +160,13 @@ export function ChatView({
           }
         }
         if (slash.name === 'rename') {
-          if (!slash.text.trim()) throw new Error('Enter a title after /rename.');
-          await api.sessionAction(sessionID, { action: 'rename', title: slash.text.trim() });
+          // Bare `/rename` regenerates the title, as in OpenCode.
+          await api.sessionAction(
+            sessionID,
+            slash.text.trim()
+              ? { action: 'rename', title: slash.text.trim() }
+              : { action: 'regenerate-title' },
+          );
         }
         if (slash.name === 'export')
           await downloadSessionExport(

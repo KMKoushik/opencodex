@@ -595,6 +595,8 @@ export const sessionActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('undo'), messageID: z.string().min(1) }),
   z.object({ action: z.literal('redo') }),
   z.object({ action: z.literal('rename'), title: z.string().trim().min(1).max(256) }),
+  // OpenCode's own title generator names the thread again from its history.
+  z.object({ action: z.literal('regenerate-title') }),
 ]);
 export const formReplySchema = z.object({
   answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),

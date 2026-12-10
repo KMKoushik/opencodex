@@ -256,8 +256,12 @@ extension ChatModel {
         return try await undo(id, boundary: boundary)
       }
     case "rename":
-      guard !arguments.isEmpty else { throw ComposerFailure("Enter a title after /rename.") }
-      _ = try await action(id, .init(action: "rename", title: String(arguments.prefix(256))))
+      // Bare /rename regenerates the title, as in OpenCode.
+      if arguments.isEmpty {
+        _ = try await client.regenerateTitle(id)
+      } else {
+        _ = try await action(id, .init(action: "rename", title: String(arguments.prefix(256))))
+      }
     case "export":
       let format = arguments.lowercased() == "json" ? "json" : "markdown"
       return .exported(try await export(id, format: format))

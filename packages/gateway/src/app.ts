@@ -50,6 +50,9 @@ import { appModelUpdateSchema, canvasIconUpdateSchema } from '@opencodex/contrac
 import { playwrightRenderer, type PageRenderer } from './canvas-preview';
 import { hostUpdateRoutes, type HostUpdates } from './host-updates';
 
+/** OpenCode's app allows this for the title model plus its fallback to the thread's model. */
+const REGENERATE_TITLE_TIMEOUT = 90_000;
+
 export function createApp(
   backend = new OpenCodeBackend(),
   shutdown = new AbortController().signal,
@@ -275,6 +278,19 @@ export function createApp(
   app.post('/api/sessions/:id/action', async (c) => {
     const input = sessionActionSchema.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ message: 'Invalid session action.' }, 400);
+    if (input.data.action === 'regenerate-title')
+      // An empty title asks OpenCode to generate one from the thread's history, as OpenCode's
+      // app and bare `/rename` do. It answers once the model has; the rename arrives as an event.
+      return c.json(
+        await backend.request(
+          c.req.raw.signal,
+          async (client, options) => {
+            await client.session.update({ sessionID: c.req.param('id'), title: '' }, options);
+            return null;
+          },
+          REGENERATE_TITLE_TIMEOUT,
+        ),
+      );
     return c.json(
       await backend.request(c.req.raw.signal, async (client, options) => {
         const sessionID = c.req.param('id');

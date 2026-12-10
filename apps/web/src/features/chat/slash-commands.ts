@@ -8,7 +8,10 @@ export const localCommands = [
   { name: 'fork', description: 'Fork this conversation into a new thread' },
   { name: 'new', description: 'Start a new thread in this project' },
   { name: 'compact', description: 'Summarize the conversation to free context' },
-  { name: 'rename', description: 'Rename this thread · /rename New title' },
+  {
+    name: 'rename',
+    description: 'Rename this thread · /rename New title, or alone for a new AI title',
+  },
   { name: 'export', description: 'Download this conversation as Markdown · /export json' },
 ];
 

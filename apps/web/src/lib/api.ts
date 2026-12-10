@@ -158,7 +158,11 @@ export const api = {
   commands: (directory: string, signal: AbortSignal) =>
     nativeRequest<CommandInfo[]>(`/commands?${new URLSearchParams({ directory })}`, { signal }),
   sessionAction: (id: string, input: z.infer<typeof sessionActionSchema>) =>
-    nativeRequest<SessionInfo | null>(`${sessionPath(id)}/action`, post(input)),
+    nativeRequest<SessionInfo | null>(`${sessionPath(id)}/action`, {
+      ...post(input),
+      // The gateway waits up to 90 seconds for OpenCode's title model.
+      ...(input.action === 'regenerate-title' ? { signal: AbortSignal.timeout(95_000) } : {}),
+    }),
   exportSession: async (id: string, format: 'markdown' | 'json') => {
     const response = await fetch(
       `/api${sessionPath(id)}/export?${new URLSearchParams({ format })}`,

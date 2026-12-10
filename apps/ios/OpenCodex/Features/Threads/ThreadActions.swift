@@ -94,6 +94,12 @@ final class ThreadActions {
     }
   }
 
+  func regenerateTitle(_ target: ThreadActionTarget) {
+    run(target, "retitle", failure: "Could not regenerate the title") { client in
+      _ = try await client.regenerateTitle(target.id)
+    }
+  }
+
   func fork(_ target: ThreadActionTarget) {
     run(target, "fork", failure: "Could not fork this thread") { [weak self] client in
       let session = try await client.fork(target.id)
@@ -202,6 +208,13 @@ struct ThreadActionsMenu: View {
     Section {
       Button("Rename thread", systemImage: "pencil") { actions.beginRename(target) }
         .disabled(actions.isBusy(id, "rename"))
+      Button(
+        actions.isBusy(id, "retitle") ? "Regenerating title…" : "Regenerate title",
+        systemImage: "sparkles"
+      ) {
+        actions.regenerateTitle(target)
+      }
+      .disabled(actions.isBusy(id, "retitle"))
       if actions.onOpen != nil {
         Button(
           actions.isBusy(id, "fork") ? "Forking…" : "Fork thread",

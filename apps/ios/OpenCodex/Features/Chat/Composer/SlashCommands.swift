@@ -17,7 +17,7 @@ nonisolated struct SlashCommand: Hashable, Identifiable, Sendable {
     .init(name: "fork", description: "Fork this conversation into a new thread"),
     .init(name: "new", description: "Start a new thread in this project"),
     .init(name: "compact", description: "Summarize the conversation to free context"),
-    .init(name: "rename", description: "Rename this thread · /rename New title"),
+    .init(name: "rename", description: "Rename this thread · /rename New title, or alone for a new AI title"),
     .init(name: "export", description: "Download this conversation as Markdown · /export json"),
   ]
   static let localNames = Set(local.map(\.name))

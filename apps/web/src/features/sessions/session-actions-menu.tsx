@@ -72,6 +72,15 @@ export function SessionActionsMenu({
       dismiss();
     },
   });
+  const retitle = useMutation({
+    mutationKey: ['chat', sessionID, 'retitle'],
+    mutationFn: () => api.sessionAction(sessionID, { action: 'regenerate-title' }),
+    retry: false,
+    onSuccess: () => {
+      refreshSession(client, sessionID);
+      dismiss();
+    },
+  });
   const exporting = useMutation({
     mutationFn: (format: ExportFormat) => downloadSessionExport(sessionID, title, format),
     retry: false,
@@ -262,6 +271,14 @@ export function SessionActionsMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={!connected || retitle.isPending}
+            onClick={() => retitle.mutate()}
+          >
+            {retitle.isPending ? 'Regenerating title…' : 'Regenerate title'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
             onClick={() =>
               void navigator.clipboard.writeText(sessionLink(sessionID)).then(
                 () => {
@@ -315,6 +332,11 @@ export function SessionActionsMenu({
           {mute.isError && (
             <p className="session-actions-error" role="alert">
               Could not change this thread's notifications. {mute.error.message}
+            </p>
+          )}
+          {retitle.isError && (
+            <p className="session-actions-error" role="alert">
+              Could not regenerate the title. {retitle.error.message}
             </p>
           )}
           {copyError && (

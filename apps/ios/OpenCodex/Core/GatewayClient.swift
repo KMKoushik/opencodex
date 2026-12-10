@@ -171,6 +171,14 @@ nonisolated extension GatewayClient {
   func rename(_ id: String, title: String) async throws -> JSONValue {
     try await post("/sessions/\(id)/action", ["action": "rename", "title": title])
   }
+  /// OpenCode names the thread again from its history; the gateway waits up to 90 seconds.
+  func regenerateTitle(_ id: String) async throws -> JSONValue {
+    var request = request(
+      url("/sessions/\(id)/action"), method: "POST",
+      body: try JSONEncoder().encode(["action": "regenerate-title"]))
+    request.timeoutInterval = 95
+    return try await send(request)
+  }
   func setAccess(_ id: String, full: Bool) async throws -> OK {
     try await post("/sessions/\(id)/access", ["mode": full ? "full" : "default"])
   }
