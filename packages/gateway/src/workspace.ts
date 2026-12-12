@@ -13,7 +13,7 @@ import {
 import { OpenCodeBackend } from './opencode';
 import { GatewayError } from './errors';
 import { imageMime } from './images';
-import { mediaMime } from './media';
+import { imageFileMime, mediaMime } from './media';
 import { localFile } from './local-files';
 
 /** A folder opened from a link lists at most this many entries. */
@@ -72,6 +72,18 @@ export function workspaceRoutes(backend: OpenCodeBackend) {
           ? { kind: 'pdf', bytes: info.size }
           : { kind: 'video', mime: media, bytes: info.size }) satisfies WorkspaceFile,
       );
+    }
+    // Large images stream from `/media`: OpenCode's native read is bounded for previews.
+    if (imageFileMime(path) && (await backend.localService())) {
+      // Anything odd (missing, a folder) falls through to the native read and its answer.
+      const target = await localFile(directory, path).catch(() => undefined);
+      await target?.file.close();
+      if (target && target.info.size > MAX_PREVIEW_BYTES)
+        return c.json({
+          kind: 'image',
+          bytes: target.info.size,
+          uri: `/api/workspace/media?${new URLSearchParams({ directory, path })}`,
+        } satisfies WorkspaceFile);
     }
     let bytes: Uint8Array;
     try {

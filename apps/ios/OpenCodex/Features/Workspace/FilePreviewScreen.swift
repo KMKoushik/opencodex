@@ -104,7 +104,7 @@ struct FilePreviewScreen: View {
           CodeLines(document: document, highlighter: CodeHighlighter(path: path), identifier: "file-lines")
         }
       case .image(let uri, let bytes):
-        ImagePreview(uri: uri, bytes: bytes, name: (path as NSString).lastPathComponent)
+        ImagePreview(model: model, path: path, uri: uri, bytes: bytes)
       case .pdf(let bytes):
         PDFPreview(model: model, path: path, bytes: bytes)
       case .video(_, let bytes):
@@ -277,10 +277,12 @@ private struct MediaBar<Trailing: View>: View {
 
 /// Fit, zoom and pan, with the desktop's size note and zoom controls.
 private struct ImagePreview: View {
+  let model: WorkspaceModel
+  let path: String
   let uri: String
   let bytes: Int
-  let name: String
   @State private var image: UIImage?
+  @State private var failure: String?
   @State private var zoom = ZoomController()
   @Environment(\.palette) private var palette
 
@@ -321,13 +323,37 @@ private struct ImagePreview: View {
         ZoomableImage(image: image, controller: zoom)
           .accessibilityLabel("Image preview: \(name)")
           .accessibilityIdentifier("image-preview")
+      } else if let failure {
+        WorkspaceError(message: failure) { Task { await load() } }
       } else {
         WorkspaceEmpty(message: "Loading file…")
       }
     }
-    .task(id: uri.count) {
+    .task(id: uri.count) { await load() }
+  }
+
+  private var name: String { (path as NSString).lastPathComponent }
+
+  /// Images over the gateway's inline bound arrive as a media link; fetch those like PDFs.
+  private func load() async {
+    failure = nil
+    if uri.hasPrefix("data:") {
       image = await Self.decode(uri)
+      return
     }
+    do {
+      let url = try await model.client.downloadMedia(directory: model.directory, path: path)
+      image = await Self.decode(file: url)
+      if image == nil { failure = "This image could not be decoded." }
+    } catch is CancellationError {
+    } catch {
+      failure = error.localizedDescription
+    }
+  }
+
+  @concurrent private static func decode(file url: URL) async -> UIImage? {
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    return UIImage(contentsOfFile: url.path)?.preparingForDisplay()
   }
 
   private var note: String {

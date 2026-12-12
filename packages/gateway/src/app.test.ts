@@ -786,7 +786,7 @@ describe('gateway and the real OpenCode client', () => {
     expect((await read('huge-stream.txt')).status).toBe(413);
   });
 
-  it('previews local chat images through bounded native reads, without serving non-image files', async () => {
+  it('previews local chat images through bounded native reads, streaming larger ones from disk, without serving non-image files', async () => {
     const reads: Array<{ directory: string | null; path: string }> = [];
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=',
@@ -848,7 +848,13 @@ describe('gateway and the real OpenCode client', () => {
       uri: expect.stringMatching(/^data:image\/svg\+xml;base64,/),
     });
     expect((await get('secret.png')).status).toBe(415);
-    expect((await get('large.png')).status).toBe(413);
+    // Over the native read bound, a local image streams from disk after its signature checks.
+    const large = Buffer.concat([png, Buffer.alloc(3 * 1024 * 1024)]);
+    await writeFile(join(directory, 'large.png'), large);
+    const streamed = await get('large.png');
+    expect(streamed.status).toBe(200);
+    expect(streamed.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await streamed.arrayBuffer()).equals(large)).toBe(true);
     expect((await get('missing.png')).status).toBe(502);
     const count = reads.length;
     expect((await get('https://example.com/image.png')).status).toBe(400);

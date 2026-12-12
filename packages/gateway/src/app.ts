@@ -107,7 +107,7 @@ export function createApp(
   app.route('/api/terminals', terminalRoutes(backend));
   app.route('/api/shells', shellRoutes(backend));
   app.route('/api/workspace', mediaRoutes(backend, shutdown));
-  app.route('/api/sessions', imageRoutes(backend));
+  app.route('/api/sessions', imageRoutes(backend, shutdown));
   const writeMetadata = createMetadataWriter(backend);
   app.route('/api/sessions', sessionMetadataRoutes(writeMetadata));
   app.route('/api', sideChatRoutes(backend, writeMetadata));
