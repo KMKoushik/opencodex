@@ -221,11 +221,14 @@ nonisolated final class TranscriptItemBuilder {
         }
       return [TranscriptItem(id: compaction.id, content: .note(text), row: compaction.id)]
     case .switched(let note):
-      // `message.tsx` notes: Agent, Model (its ID) and Directory.
+      // `message.tsx` notes: Agent, Model (its ID and thinking level) and Directory.
       let text: String? =
         switch note.type {
         case "agent-switched": note.agent.map { "Agent: \($0)" }
-        case "model-switched": note.model.map { "Model: \($0.id)" }
+        case "model-switched":
+          note.model.map { model in
+            "Model: \(model.id)" + (model.variant.map { " · \(thinkingLabel($0))" } ?? "")
+          }
         case "location-switched": note.location.map { "Directory: \($0.directory)" }
         default: nil
         }

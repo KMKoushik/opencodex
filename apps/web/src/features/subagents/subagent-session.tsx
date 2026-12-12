@@ -10,6 +10,7 @@ import { PermissionCard } from '../chat/requests';
 import { Button } from '../../components/ui/button';
 import { api } from '../../lib/api';
 import { ProviderLogo } from '../chat/provider-logo';
+import { variantLabel } from '../chat/variant-label';
 
 export function SubagentSession({
   sessionID,
@@ -161,14 +162,15 @@ function SubagentModel({ directory, model }: { directory: string; model: ModelRe
   );
   const provider = catalog.data?.providers.find((item) => item.id === model.providerID);
   const name = current?.name || model.id;
+  const level = model.variant ? variantLabel(model.variant) : undefined;
   return (
     <p
       className="subagent-session-model"
-      aria-label={`Model: ${name}`}
-      title={`${provider?.name || model.providerID} · ${model.id}`}
+      aria-label={`Model: ${name}${level ? `, ${level}` : ''}`}
+      title={`${provider?.name || model.providerID} · ${model.id}${level ? ` · ${level}` : ''}`}
     >
       <ProviderLogo providerID={model.providerID} canonical={provider?.canonical} />
-      <span className="truncate">{name}</span>
+      <span className="truncate">{level ? `${name} · ${level}` : name}</span>
     </p>
   );
 }

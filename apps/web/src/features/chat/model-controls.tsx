@@ -5,8 +5,7 @@ import { ModelPicker } from './model-picker';
 import { ContextIndicator } from './context-indicator';
 import { useCommand } from '../shortcuts/use-command';
 import { shortcutProps } from '../shortcuts/commands';
-
-const variantLabel = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
+import { variantLabel } from './variant-label';
 
 export function ModelControls({
   sessionID,

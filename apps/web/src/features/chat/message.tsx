@@ -3,6 +3,7 @@ import type { SessionMessageInfo } from '@opencodex/contracts';
 import { Disclosure } from './disclosure';
 import { UserPrompt } from './user-prompt';
 import { SkillUsage } from './skill';
+import { variantLabel } from './variant-label';
 
 export const Message = memo(function Message({ message }: { message: SessionMessageInfo }) {
   switch (message.type) {
@@ -58,7 +59,12 @@ export const Message = memo(function Message({ message }: { message: SessionMess
     case 'agent-switched':
       return <p className="message-note">Agent: {message.agent}</p>;
     case 'model-switched':
-      return <p className="message-note">Model: {message.model.id}</p>;
+      return (
+        <p className="message-note">
+          Model: {message.model.id}
+          {message.model.variant && ` · ${variantLabel(message.model.variant)}`}
+        </p>
+      );
     case 'location-switched':
       return <p className="message-note">Directory: {message.location.directory}</p>;
     case 'system':

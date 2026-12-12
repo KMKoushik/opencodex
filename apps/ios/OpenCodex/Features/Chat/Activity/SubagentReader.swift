@@ -98,7 +98,7 @@ struct SubagentReader: View {
   }
 }
 
-/// The child's model name, from the project's catalog when it's loaded.
+/// The child's model name, from the project's catalog when it's loaded, and its thinking level.
 private struct SubagentModel: View {
   let directory: String?
   let model: ModelRef
@@ -108,11 +108,13 @@ private struct SubagentModel: View {
   var body: some View {
     let catalog = directory.flatMap { ModelCatalogStore.shared.entries[$0]?.catalog }
     let name = catalog?.data.first { $0.id == model.id && $0.providerID == model.providerID }?.name
-    Text(name ?? model.id)
+    let label = [name ?? model.id, model.variant.map(thinkingLabel)].compactMap { $0 }
+      .joined(separator: " · ")
+    Text(label)
       .font(.caption)
       .foregroundStyle(palette.color("text-tertiary"))
       .lineLimit(1)
-      .accessibilityLabel("Model: \(name ?? model.id)")
+      .accessibilityLabel("Model: \(label)")
       .task(id: directory) {
         if let directory { await ModelCatalogStore.shared.load(client, directory: directory) }
       }
