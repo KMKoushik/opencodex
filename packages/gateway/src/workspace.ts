@@ -98,14 +98,34 @@ export function workspaceRoutes(backend: OpenCodeBackend) {
         )
         .then((result) => result.data)
         .catch(() => undefined);
-      if (!entries) throw error;
-      return c.json({
-        kind: 'directory',
-        entries: entries
-          .slice(0, MAX_FOLDER_ENTRIES)
-          .map((entry) => ({ path: entry.path, type: entry.type })),
-        truncated: entries.length > MAX_FOLDER_ENTRIES,
-      } satisfies WorkspaceFile);
+      if (entries)
+        return c.json({
+          kind: 'directory',
+          entries: entries
+            .slice(0, MAX_FOLDER_ENTRIES)
+            .map((entry) => ({ path: entry.path, type: entry.type })),
+          truncated: entries.length > MAX_FOLDER_ENTRIES,
+        } satisfies WorkspaceFile);
+      // macOS keeps a background OpenCode service out of Downloads, Desktop and Documents
+      // until it's granted access; the app serving this may have it. Local services only.
+      const target = (await backend.localService())
+        ? await localFile(directory, path).catch(() => undefined)
+        : undefined;
+      if (!target) throw error;
+      try {
+        if (target.info.size > MAX_PREVIEW_BYTES) {
+          if (!imageFileMime(path))
+            throw new GatewayError('File exceeds the 2 MiB preview and editing limit.', 413);
+          return c.json({
+            kind: 'image',
+            bytes: target.info.size,
+            uri: `/api/workspace/media?${new URLSearchParams({ directory, path })}`,
+          } satisfies WorkspaceFile);
+        }
+        bytes = await target.file.readFile();
+      } finally {
+        await target.file.close();
+      }
     }
     const mime = imageMime(bytes);
     if (mime)

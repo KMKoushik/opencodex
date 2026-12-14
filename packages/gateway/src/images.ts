@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { OpenCodeBackend } from './opencode';
-import { GatewayError } from './errors';
 import { localFile } from './local-files';
 import { sendFile } from './media';
 
@@ -40,29 +39,33 @@ export function imageRoutes(backend: OpenCodeBackend, shutdown: AbortSignal) {
     // project (e.g. in a temporary directory), so scope the read to their parent.
     const location = { directory: dirname(absolute) };
     const name = basename(absolute);
-    const bytes = await backend
+    const read = await backend
       .request(c.req.raw.signal, (client, options) =>
         client.file.read({ location, path: name }, options),
       )
       .catch(async (error: unknown) => {
-        // Over the native read's preview bound: stream it from disk when OpenCode is local.
-        if (error instanceof GatewayError && error.status === 413 && (await backend.localService()))
-          return undefined;
-        throw error;
+        // Over the native read's preview bound, or in a folder macOS keeps the background
+        // OpenCode service out of (Downloads, Desktop, Documents): read it from disk here
+        // when OpenCode is local.
+        const target = (await backend.localService())
+          ? await localFile(location.directory, name).catch(() => undefined)
+          : undefined;
+        if (!target) throw error;
+        return target;
       });
     c.header('Cache-Control', 'private, max-age=60');
     c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-    if (!bytes) {
-      const target = await localFile(location.directory, name);
+    if (!(read instanceof Uint8Array)) {
       const head = new Uint8Array(4096);
-      const { bytesRead } = await target.file.read(head, 0, head.length, 0);
+      const { bytesRead } = await read.file.read(head, 0, head.length, 0);
       const mime = imageMime(head.subarray(0, bytesRead));
       if (!mime) {
-        await target.file.close();
+        await read.file.close();
         return c.json({ message: 'This file is not a supported image.' }, 415);
       }
-      return sendFile(c, target, mime, shutdown);
+      return sendFile(c, read, mime, shutdown);
     }
+    const bytes = read;
     const mime = imageMime(bytes);
     if (!mime) return c.json({ message: 'This file is not a supported image.' }, 415);
     c.header('Content-Type', mime);
