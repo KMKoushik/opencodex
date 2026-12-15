@@ -112,7 +112,8 @@
   color: var(--text-tertiary);
   font-size: 12px;
 }
-.workbench input,
+/* Text fields only: a checkbox or radio (Markdown task lists) keeps its native box. */
+.workbench input:not([type='checkbox'], [type='radio']),
 .workbench select {
   height: 28px;
   padding: 0 9px;
@@ -530,7 +531,7 @@
   .workbench {
     min-width: 0;
   }
-  .workbench input,
+  .workbench input:not([type='checkbox'], [type='radio']),
   .workbench select {
     font-size: 16px;
   }

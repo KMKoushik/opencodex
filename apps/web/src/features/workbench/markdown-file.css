@@ -83,7 +83,8 @@
   border-top: 1px solid var(--border);
 }
 .wb-markdown-prose input[type='checkbox'] {
-  margin-right: 6px;
+  margin: 0 8px 0 0;
+  vertical-align: -2px;
   accent-color: var(--accent);
 }
 .wb-markdown-prose .contains-task-list {
