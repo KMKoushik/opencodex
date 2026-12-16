@@ -500,7 +500,9 @@ impl State {
             self.request(
                 move |api| api.post(&path, json!({"action":"compact"})),
                 move |s, r| {
-                    let d = s.drafts.get_mut(&key);
+                    let Some(d) = s.drafts.existing(&key) else {
+                        return;
+                    };
                     d.sending = false;
                     match r {
                         Err(e) => d.error = Some(e),
@@ -638,12 +640,14 @@ impl State {
                 Ok(result)
             },
             move |s, r| {
-                let d = s.drafts.get_mut(&key);
+                let Some(d) = s.drafts.existing(&key) else {
+                    return;
+                };
                 d.sending = false;
                 let v = match r {
                     Ok(v) => v,
                     Err(e) => {
-                        d.error = Some(e);
+                        d.send_failed(e, Pane::Main);
                         return;
                     }
                 };

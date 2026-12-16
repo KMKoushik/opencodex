@@ -86,7 +86,10 @@ impl State {
         )
     }
     pub(super) fn start_prompt(&mut self, id: String, capture: Capture) {
-        let Some(choice) = self.drafts.get_mut(&id).checkout.clone() else {
+        let Some(draft) = self.drafts.existing(&id) else {
+            return;
+        };
+        let Some(choice) = draft.checkout.clone() else {
             return self.admit(id, capture);
         };
         let mut body = json!({});
@@ -97,7 +100,9 @@ impl State {
         self.request(
             move |api| thread_info(api.post(&path, body)?),
             move |s, result| {
-                let draft = s.drafts.get_mut(&id);
+                let Some(draft) = s.drafts.existing(&id) else {
+                    return;
+                };
                 match result {
                     Ok(thread) => {
                         draft.checkout = None;

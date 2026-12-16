@@ -311,7 +311,17 @@ impl State {
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
         let mut changed = self.poll_terminal(tx);
         changed |= self.poll_browser(tx);
-        for update in [
+        // Applying a result can navigate, replace a panel or cancel another
+        // read. Take each result only after the previous callback has run.
+        macro_rules! apply_reads {
+            ($($read:expr),* $(,)?) => {
+                $(if let Some(update) = $read {
+                    update(self);
+                    changed = true;
+                })*
+            };
+        }
+        apply_reads!(
             self.sidebar.picker.read.take(),
             self.chat.image_read.take(),
             self.drafts.thumbs.take(),
@@ -339,13 +349,7 @@ impl State {
             self.drafts.lookup.take(),
             self.drafts.checkout.read.take(),
             self.drafts.checkout.branches.take(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            update(self);
-            changed = true;
-        }
+        );
         for n in 0..64 {
             let Ok(update) = self.rx.try_recv() else {
                 break;

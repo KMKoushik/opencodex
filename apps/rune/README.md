@@ -103,7 +103,9 @@ thread at startup, also useful with `--snap`.
   `/side [question]` to fork a tab or **Ask in side chat** to append a quote
   to an idle one. Each tab has its own draft, model, question and approval
   state. ⌘F searches the focused chat. Side history and `/undo` stop at the
-  fork. Closing the panel keeps the chats; deleting a tab requires confirmation.
+  fork. If the first `/side` question fails, the client requests deletion of
+  the new fork and keeps the original draft and mentions. Closing the panel
+  keeps the chats; deleting a tab requires confirmation and clears its draft.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
   tasks plugin; external connections report it as unavailable. Filter by
   project or assignee, press Return to keep adding tasks, drag cards between

@@ -1068,7 +1068,13 @@ pub fn side_view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
     if c.info.is_null() {
         return body;
     }
-    if c.empty() && c.pending.is_none() && c.info["revert"].is_null() {
+    if c.empty()
+        && c.pending.is_none()
+        && c.failure.is_none()
+        && c.execution_error.is_none()
+        && c.info["outcome"] != "failed"
+        && c.info["revert"].is_null()
+    {
         let time = chrono::DateTime::from_timestamp_millis(side_start(&c.info))
             .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_else(|| "now".into());
@@ -1083,25 +1089,33 @@ pub fn side_view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
         body = transcript(s, t, width, Scope::Child, body)
     }
     body = permission(body, c, Scope::Child, t, width);
+    let attention = main.pending.is_some() || main.form.is_some();
     let (status, color) = if main.pending.is_some() {
         ("Main chat needs approval", t.warning)
     } else if main.form.is_some() {
         ("Main chat has a question", t.warning)
     } else if main.active {
         ("Main chat is working", t.accent)
-    } else if main.info["outcome"] == "failed" {
+    } else if main.info["outcome"] == "failed" || main.execution_error.is_some() {
         ("Main chat’s last run failed", t.error)
     } else {
         ("Main chat is idle", t.muted)
     };
     body = body.child(
         row()
+            .key("main-status")
+            .role("status")
             .w(width)
-            .h(22.)
+            .h(20.)
             .center_y()
             .gap(6.)
             .child(el().size(6., 6.).radius(3.).fill(color))
-            .child(label(status, 12., 400., t.muted)),
+            .child(label(
+                status,
+                12.,
+                400.,
+                if attention { t.warning } else { t.muted },
+            )),
     );
     body = if let Some(form) = &c.form {
         body.child(form.view(t, width, form_height, Scope::Child))

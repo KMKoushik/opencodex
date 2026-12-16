@@ -82,7 +82,7 @@ impl State {
         self.drafts.side_thumbs.cancel();
     }
     pub fn quote_side(&mut self, id: &str, quote: String) {
-        let d = self.drafts.get_mut(id);
+        let d = self.drafts.others.entry(id.to_owned()).or_default();
         let mut text = d.editor.text.trim_end().to_owned();
         if !text.is_empty() {
             text.push_str("\n\n")

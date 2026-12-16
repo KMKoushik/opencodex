@@ -262,11 +262,10 @@ impl State {
                 Ok(files)
             },
             move |s, result| {
-                if pane == Pane::Side && !s.drafts.others.contains_key(&key) {
+                let Some(d) = s.drafts.existing(&key) else {
                     return;
-                }
+                };
                 s.store.dirty = true;
-                let d = s.drafts.get_mut(&key);
                 d.reading = false;
                 match result {
                     Ok(files) => d.add(files),

@@ -105,6 +105,15 @@ struct Draft {
     sending: bool,
     error: Option<String>,
 }
+impl Draft {
+    fn send_failed(&mut self, message: String, pane: Pane) {
+        self.error = Some(if pane == Pane::Side {
+            message
+        } else {
+            format!("{message} Your draft is kept. Check the conversation before sending again.")
+        });
+    }
+}
 #[derive(PartialEq, Copy, Clone)]
 enum Menu {
     Agent,
@@ -173,11 +182,13 @@ impl Drafts {
         }
         self.key = key;
     }
-    fn get_mut(&mut self, key: &str) -> &mut Draft {
+    // A deleted side chat may still have pending file or prompt callbacks.
+    // Only explicit draft creation can put it back in the store.
+    fn existing(&mut self, key: &str) -> Option<&mut Draft> {
         if self.key == key {
-            &mut self.current
+            Some(&mut self.current)
         } else {
-            self.others.entry(key.into()).or_default()
+            self.others.get_mut(key)
         }
     }
 }
@@ -465,9 +476,10 @@ impl State {
             },
             move |s, res| match res.and_then(thread_info) {
                 Err(error) => {
-                    let draft = s.drafts.get_mut(&key);
-                    draft.sending = false;
-                    draft.error = Some(error);
+                    if let Some(draft) = s.drafts.existing(&key) {
+                        draft.sending = false;
+                        draft.send_failed(error, Pane::Main);
+                    }
                 }
                 Ok(thread) => {
                     let id = thread.id.clone();
@@ -498,6 +510,11 @@ impl State {
         )
     }
     fn admit(&mut self, id: String, (revision, mut input, files): Capture) {
+        let pane = if self.children.id() == Some(&id) {
+            Pane::Side
+        } else {
+            Pane::Main
+        };
         let path = format!("/sessions/{id}/prompt");
         self.request(
             move |api| {
@@ -509,10 +526,12 @@ impl State {
             move |s, result| {
                 let accepted = result.is_ok();
                 s.store.dirty = true;
-                let draft = s.drafts.get_mut(&id);
+                let Some(draft) = s.drafts.existing(&id) else {
+                    return;
+                };
                 draft.sending = false;
                 match result {
-                    Err(e) => draft.error = Some(e),
+                    Err(e) => draft.send_failed(e, pane),
                     Ok(_) if revision == draft.revision => {
                         draft.attachment_error = None;
                         draft.editor = TextEdit::default();
@@ -934,8 +953,10 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
             error.clone()
         };
         outer = outer.child(
-            label(&message, 13., 450., t.error)
+            label(&message, 12., 400., t.error)
                 .key("prompt-error")
+                .role("alert")
+                .min_h(18.)
                 .w_full()
                 .wrap(),
         )
@@ -1215,9 +1236,9 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
             .child(editor),
     );
     if let Some(top) = top {
-        card = card.child(top)
+        card = card.child(top.key("prompt-options"))
     }
-    card = card.child(toolbar);
+    card = card.child(toolbar.key("prompt-toolbar"));
     if s.drafts.drop_target == Some(pane) {
         let stroke = if s.prefs.themes[t.dark as usize] == 0
             && s.prefs.colors[t.dark as usize][0].is_none()

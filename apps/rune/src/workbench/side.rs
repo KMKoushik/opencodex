@@ -20,14 +20,16 @@ pub(super) struct Sides {
 impl State {
     pub fn poll_side(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        for apply in [self.panel.sides.read.take(), self.panel.sides.plugin.take()]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(apply) = self.panel.sides.read.take() {
             apply(self);
             changed = true
         }
-        if self.children.chat.info["id"].is_string()
+        if let Some(apply) = self.panel.sides.plugin.take() {
+            apply(self);
+            changed = true
+        }
+        if self.panel.side_active()
+            && self.children.chat.info["id"].is_string()
             && std::mem::take(&mut self.panel.sides.focus)
             && let Some(id) = self.children.id()
         {
@@ -135,7 +137,12 @@ impl State {
                 };
                 sides.error = None;
                 sides.ready = true;
-                sides.tabs = tabs;
+                let previous = std::mem::replace(&mut sides.tabs, tabs);
+                let removed: Vec<_> = previous
+                    .into_iter()
+                    .filter(|old| !sides.tabs.iter().any(|t| t.id == old.id))
+                    .map(|t| t.id)
+                    .collect();
                 let mut selected = sides.requested.take();
                 if selected
                     .as_ref()
@@ -158,6 +165,9 @@ impl State {
                     s.children.hide();
                     s.dismiss_side_controls();
                     s.select_stream()
+                }
+                for id in removed {
+                    s.forget_side(&id)
                 }
                 if quote.is_some() {
                     s.ask_side(quote)
@@ -251,6 +261,7 @@ impl State {
             move |api| api.delete(&path),
             move |s, res| {
                 if res.is_ok() {
+                    s.panel.sides.tabs.retain(|t| t.id != id);
                     if s.panel.side_active() && s.children.id() == Some(&id) {
                         s.panel_read.cancel();
                         s.dismiss_side_controls();
@@ -369,6 +380,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32, form_height: f32
         let remove = id.clone();
         tabs = tabs.child(
             row()
+                .key(format!("side-tab-{}", thread.id))
                 .center_y()
                 .radius(8.)
                 .fill(if selected { t.selected } else { t.surface })

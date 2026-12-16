@@ -86,7 +86,9 @@ impl State {
                 Ok(restored)
             },
             move |s, result| {
-                let draft = s.drafts.get_mut(&key);
+                let Some(draft) = s.drafts.existing(&key) else {
+                    return;
+                };
                 draft.sending = false;
                 match result {
                     Err(e) => draft.error = Some(e),
@@ -95,6 +97,7 @@ impl State {
                             let content = content.unwrap_or_default();
                             draft.editor = TextEdit::new(content.text);
                             draft.files = content.files;
+                            draft.attachment_error = None;
                             draft.mentions = content.mentions;
                             draft.comments.clear();
                             draft.revision += 1;
