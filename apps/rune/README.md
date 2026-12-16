@@ -101,7 +101,11 @@ thread at startup, also useful with `--snap`.
   title, copy a link or export Markdown/JSON without switching chats.
   In Focus, filter projects and worktrees independently and ⌘-click or Shift-click to select multiple
   threads. Mark finished threads done together or undo the change. Drag
-  pinned threads to reorder. The sidebar remembers up to 50 pinned IDs,
+  pinned threads to reorder. Hold ⌘ to see numbers for the first nine
+  pinned and active Focus threads. ⌘1–9 opens one and focuses its composer.
+  ⇧⌘K moves focus to the current sidebar row. Use arrows or Home/End to
+  navigate, Return to focus the message input, or ⌘Return to mark a thread
+  done and advance. The sidebar remembers up to 50 pinned IDs,
   fetching older pins outside the recent pages on reconnect. Click the title
   to rename a conversation. The title-bar menu offers the same actions as
   right-clicking a thread without closing your workspace. Use `/compact` to
@@ -209,7 +213,9 @@ thread at startup, also useful with `--snap`.
   routes. Use the packaged app for **Add device**. Scan the QR or enter the
   one-time code before the countdown ends. The source gateway serves only
   the API. Turn on notifications per event in General in the
-  bundled macOS app. The offscreen renderer never requests notification access.
+  bundled macOS app. Returning to the app clears delivered chat alerts.
+  General shows the disabled development update control and links to the
+  project’s release notes. The offscreen renderer never requests notification access.
   Live OS delivery and pairing with an external device need separate verification.
 
 For an isolated offscreen event test, `OPENCODEX_RUNE_LIVE_SNAP=1` enables the

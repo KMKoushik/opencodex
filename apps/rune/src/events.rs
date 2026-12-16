@@ -123,6 +123,7 @@ impl State {
                 {
                     rune_notify::post(
                         &rune_notify::Notification::new(&id, title)
+                            .group("opencodex-chats")
                             .body(body)
                             .info("session", &id),
                     );

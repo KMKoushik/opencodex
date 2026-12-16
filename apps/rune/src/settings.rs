@@ -14,6 +14,8 @@ pub struct Settings {
     pub read: rune::Latest<Update>,
     section: &'static str,
     general: Vec<Result<Value>>,
+    alert_error: Option<(usize, &'static str)>,
+    asking: bool,
     pub error: Option<String>,
     busy: bool,
     version: u64,
@@ -236,7 +238,8 @@ impl State {
             Key::Command(ch) => *ch,
             Key::Text(v) if e.mods.ctrl && v.len() == 1 => v.as_bytes()[0] as char,
             Key::Escape
-                if self.chat.active
+                if e.mods == rune::Mods::NONE
+                    && self.chat.active
                     && !self.finding()
                     && !self.panel.active()
                     && self.board.title.is_none() =>
@@ -245,7 +248,7 @@ impl State {
                 if self
                     .last_escape
                     .take()
-                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(700))
+                    .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(500))
                 {
                     self.stop()
                 } else {
@@ -285,10 +288,7 @@ impl State {
                 }
             }
             "sidebar.toggle" => self.hidden = !self.hidden,
-            "sidebar.focus" => {
-                self.hidden = false;
-                tx.focus_when_shown("new-thread", true)
-            }
+            "sidebar.focus" => self.focus_thread(tx),
             "tab.close"
                 if self.terminal.visible
                     && (tx.focused() == Some("terminal") || !self.panel.active()) =>
@@ -308,28 +308,41 @@ impl State {
             "composer.focus" | "model.choose" | "thinking.choose" | "thinking.cycle" => {
                 self.choose_prompt(id, tx)
             }
-            key if key.starts_with("thread.open.") => self.quick_thread(ch as usize - '1' as usize),
+            key if key.starts_with("thread.open.") => {
+                return self.quick_thread(ch as usize - '1' as usize, tx);
+            }
             _ => return false,
         }
         true
     }
     fn notify_pref(&mut self, n: usize, enabled: bool) {
-        self.settings.error = None;
+        if self.settings.asking {
+            return;
+        }
+        self.settings.alert_error = None;
         if !enabled {
             self.prefs.notifications[n] = false;
             return;
         }
         if self.headless || !rune_notify::available() {
-            self.settings.error = Some("Use the macOS app bundle to enable notifications.".into());
+            self.settings.alert_error =
+                Some((n, "Use the macOS app bundle to enable notifications."));
             return;
         }
+        self.settings.asking = true;
+        let version = self.settings.version;
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         rune_notify::request_permission(move |permission| {
             let _ = tx.try_send(Box::new(move |s| {
                 s.prefs.notifications[n] = permission.is_allowed();
-                if !permission.is_allowed() {
-                    s.settings.error =
-                        Some("Allow OpenCodex Rune in System Settings → Notifications.".into())
+                if s.settings.version == version {
+                    s.settings.asking = false;
+                    if !permission.is_allowed() {
+                        s.settings.alert_error = Some((
+                            n,
+                            "Allow OpenCodex Rune in System Settings → Notifications.",
+                        ))
+                    }
                 }
             }));
             wake()
@@ -368,7 +381,7 @@ pub fn nav(s: &State, t: Theme) -> El {
 fn note(t: Theme, v: &str) -> El {
     text(v.to_owned())
         .w_full()
-        .wrap()
+        .wrap_anywhere()
         .font(TextStyle::new(12., 400.).lh(18.))
         .color(t.secondary)
 }
@@ -473,10 +486,50 @@ fn general(s: &State, t: Theme, out: El) -> El {
                 .unwrap_or("None yet.")
         },
     );
-    let out = out.child(section(t, "Instructions").child(setting(
+    let out = if !s.headless || s.show_chrome {
+        out.child(
+            section(t, "OpenCodex Rune").child(setting(
+                t,
+                "Updates",
+                concat!(
+                    "Development build v",
+                    env!("CARGO_PKG_VERSION"),
+                    ". In-app updates are disabled."
+                ),
+                row()
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        button(t, "check-updates", "Check for updates")
+                            .disabled(true)
+                            .opacity(0.5),
+                    )
+                    .child(
+                        t.button("release-notes", "Release notes")
+                            .px(0.)
+                            .child(label("Release notes", 13., 400., t.ink))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                if let Err(e) =
+                                    tx.open_url("https://github.com/KMKoushik/opencodex/releases")
+                                {
+                                    s.settings.error = Some(e.to_string())
+                                }
+                            }),
+                    ),
+            )),
+        )
+    } else {
+        out
+    };
+    let out = out.child(section(t, "Instructions").child(tinted_setting(
         t,
         "All chats",
         summary,
+        if s.settings.general.get(1).is_some_and(Result::is_err) {
+            t.error
+        } else {
+            t.secondary
+        },
         button(t, "instructions", "Edit").on_press(|s: &mut State| s.instructions(None)),
     )));
     let version = get(0).and_then(|v| v["version"].as_str());
@@ -509,7 +562,9 @@ fn general(s: &State, t: Theme, out: El) -> El {
         .child(field(
             t,
             "Live updates",
-            if s.stream.offline {
+            if version.is_none() {
+                "Unavailable"
+            } else if s.stream.offline {
                 "Reconnecting…"
             } else {
                 "Connected"
@@ -519,6 +574,9 @@ fn general(s: &State, t: Theme, out: El) -> El {
         (2, "Side chat live context", "/side-chat-plugin"),
         (3, "Canvases", "/canvas-plugin"),
     ] {
+        if version.is_none() {
+            break;
+        }
         let mut actions = row().gap(6.);
         let state = get(i).and_then(|v| v["state"].as_str());
         if matches!(state, Some("missing" | "outdated")) {
@@ -555,10 +613,16 @@ fn general(s: &State, t: Theme, out: El) -> El {
     .into_iter()
     .enumerate()
     {
-        alerts = alerts.child(setting(
+        let error = s.settings.alert_error.filter(|(index, _)| *index == i);
+        alerts = alerts.child(tinted_setting(
             t,
             name,
-            hint,
+            error.map_or(hint, |(_, e)| e),
+            if error.is_some() {
+                t.error
+            } else {
+                t.secondary
+            },
             segment(
                 t,
                 &format!("notification-{i}"),
@@ -579,17 +643,8 @@ fn general(s: &State, t: Theme, out: El) -> El {
                     .on_press(|s: &mut State| s.close_project(s.project)),
             )),
         )
-    }
-    if !s.headless {
-        out = out.child(section(t, "Updates").child(field(
-            t,
-            "OpenCodex Rune",
-            concat!(
-                "Development build ",
-                env!("CARGO_PKG_VERSION"),
-                " · Manual updates"
-            ),
-        )))
+    } else {
+        out = out.child(section(t, "Project").child(field(t, "No project open", "")))
     }
     out
 }
@@ -809,28 +864,32 @@ fn appearance(s: &State, t: Theme, out: El) -> El {
     out
 }
 fn shortcuts(t: Theme, mut out: El) -> El {
-    out=out.child(note(t,"Shortcuts work while OpenCodex is focused. Chat actions are available in an open conversation. Close a menu before using app shortcuts. Pinned chats come first, then chats in Focus."));
+    let description = "Shortcuts work while OpenCodex is focused. Chat actions are available in an open conversation. Close a menu before using app shortcuts. Hold ⌘ to show thread numbers: pinned chats first, then chats in Focus.";
+    out = out.child(
+        note(t, description)
+            .font(TextStyle::new(14., 400.).lh(21.))
+            .pb(24.),
+    );
+    let keycap = |keys: &str| {
+        row()
+            .h(29.)
+            .center_y()
+            .px(7.)
+            .radius(5.)
+            .border(1., t.hover)
+            .child(label(keys, 14., 400., t.secondary))
+    };
     for group in ["App", "Chat"] {
         let mut g = section(t, group);
         for (_, name, _, keys, _) in glyph::SHORTCUTS.iter().filter(|v| v.2 == group) {
-            g = g.child(setting(t, name, "", label(keys, 13., 500., t.secondary)))
+            g = g.child(setting(t, name, "", keycap(keys)))
         }
         out = out.child(g)
     }
     out.child(
         section(t, "Message input")
-            .child(setting(
-                t,
-                "Send message",
-                "",
-                label("Enter", 13., 400., t.secondary),
-            ))
-            .child(setting(
-                t,
-                "Insert a new line",
-                "",
-                label("Shift+Enter", 13., 400., t.secondary),
-            )),
+            .child(setting(t, "Send message", "", keycap("Enter")))
+            .child(setting(t, "Insert a new line", "", keycap("Shift+Enter"))),
     )
 }
 fn dialog(t: Theme, title: &str, height: f32) -> El {

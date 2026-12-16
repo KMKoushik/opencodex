@@ -272,6 +272,7 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        self.last_escape = None;
         self.select_folder();
         self.sidebar.dismiss();
         self.sidebar.seen = Default::default();
@@ -389,8 +390,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     frame.on_layout_tx(move |s: &mut State, _, _| {
         s.sidebar.focused = focused;
         if focused {
+            if !s.headless && rune_notify::available() {
+                rune_notify::remove_group("opencodex-chats");
+            }
             s.acknowledge()
         } else {
+            s.last_escape = None;
+            s.sidebar.show_hints(false);
             s.sidebar.dismiss()
         }
     })
@@ -710,6 +716,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if e.key != rune::Key::Escape || tx.key_repeat() {
+            s.last_escape = None;
+        }
         if e.mods.cmd && e.mods.ctrl && matches!(e.key, rune::Key::Command('f')) {
             if !tx.key_repeat() {
                 tx.toggle_full_screen()
@@ -779,6 +788,7 @@ fn main() {
         true
     });
     App::new(spec)
+        .on_modifiers(|s, mods, _| s.sidebar.show_hints(mods.cmd && !mods.alt && !mods.shift))
         .on_open_url(|s, url, _| {
             s.session_link(url);
         })

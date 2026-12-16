@@ -65,6 +65,29 @@ pub(super) fn merge(old: Option<Page>, mut page: Page) -> Page {
     page
 }
 impl Sidebar {
+    pub fn show_hints(&mut self, held: bool) {
+        self.hints = held;
+    }
+    // Pinned and active rows precede inactive and project rows. Only the two
+    // section headers can come between the nine shortcut targets.
+    fn shortcuts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .take_while(|(_, r)| matches!(r.item, Item::Heading | Item::Pinned | Item::Focus(_)))
+            .filter_map(|(i, r)| matches!(r.item, Item::Focus(_)).then_some(i))
+            .take(9)
+    }
+    fn neighbor(&self, index: usize, key: &Key) -> Option<usize> {
+        let session = |i: &usize| matches!(self.rows[*i].item, Item::Focus(_) | Item::Thread(_));
+        match key {
+            Key::Home => (0..self.rows.len()).find(session),
+            Key::End => (0..self.rows.len()).rfind(session),
+            Key::Up => (0..index).rfind(session),
+            Key::Down => (index + 1..self.rows.len()).find(session),
+            _ => None,
+        }
+    }
     pub(super) fn focus_rows(&mut self) {
         self.live.pins.clear();
         let Some(all) = &self.all else { return };
@@ -461,8 +484,17 @@ impl State {
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
     }
     pub fn poll_sidebar(&mut self, tx: &mut Tx) -> bool {
-        let sb = &mut self.sidebar;
         let mut changed = false;
+        if !self.sidebar.busy
+            && let Some((generation, from, to)) = self.sidebar.advance.take()
+            && self.generation == generation
+            && tx.focused().is_none_or(|id| id == from)
+            && let Some(i) = self.sidebar.rows.iter().position(|r| r.key == to)
+        {
+            self.visit_thread(i, true, tx);
+            changed = true;
+        }
+        let sb = &mut self.sidebar;
         if let Some(until) = sb.menu.as_ref().and_then(|m| m.copied) {
             let delay = until.saturating_duration_since(Instant::now());
             if delay.is_zero() {
@@ -690,6 +722,9 @@ impl State {
             },
             move |s, result| {
                 s.sidebar.busy = false;
+                if !result.as_ref().is_ok_and(|(ids, _)| !ids.is_empty()) {
+                    s.sidebar.advance = None;
+                }
                 match result {
                     Ok((ids, errors)) => {
                         s.sidebar.notice = errors.first().cloned();
@@ -713,6 +748,94 @@ impl State {
     }
     fn bulk_done(&mut self) {
         self.thread_write(self.sidebar.ready(), "focus", json!({"action":"done"}))
+    }
+    pub fn focus_thread(&mut self, tx: &mut Tx) {
+        self.hidden = false;
+        let current = self
+            .thread
+            .as_ref()
+            .and_then(|t| self.sidebar.rows.iter().position(|r| r.key == t.id));
+        if let Some(i) = current.or_else(|| self.sidebar.neighbor(0, &Key::Home)) {
+            self.visit_thread(i, false, tx)
+        } else {
+            tx.focus_when_shown("new-thread", true)
+        }
+    }
+    fn visit_thread(&mut self, i: usize, open: bool, tx: &mut Tx) {
+        let key = self.sidebar.rows[i].key.clone();
+        if open
+            && let Some(t) = self.sidebar.row(i)
+            && (self.board.title.is_some() || t.id != self.drafts.key)
+        {
+            self.open(self.sidebar.rows[i].group, t.clone())
+        }
+        tx.scroll_into_view_in("threads", key.clone());
+        tx.focus_when_shown_in("threads", key, true);
+    }
+    pub fn quick_thread(&mut self, n: usize, tx: &mut Tx) -> bool {
+        let Some(i) = self.sidebar.shortcuts().nth(n) else {
+            return false;
+        };
+        let Some(t) = self.sidebar.row(i).cloned() else {
+            return false;
+        };
+        self.sidebar.clear();
+        self.sidebar.bulk.anchor = Some(t.id.clone());
+        if self.board.title.is_some() || self.drafts.key != t.id {
+            self.open(self.sidebar.rows[i].group, t)
+        }
+        self.panel.files.expanded_panel = false;
+        self.choose_prompt("composer.focus", tx);
+        true
+    }
+    fn thread_key(&mut self, i: usize, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.sidebar.menu.is_some() || e.mods.alt || e.mods.shift || e.mods.ctrl {
+            return false;
+        }
+        let Some(t) = self.sidebar.row(i) else {
+            return false;
+        };
+        if tx.focused() != Some(t.id.as_str()) {
+            return false;
+        }
+        if e.key == Key::Enter && e.mods.cmd {
+            if !tx.key_repeat() && !self.sidebar.busy {
+                if !self.sidebar.bulk.picked.is_empty() {
+                    self.bulk_done()
+                } else if !t.settled() && !self.sidebar.running(&t.id) {
+                    let id = t.id.clone();
+                    self.sidebar.advance = self
+                        .sidebar
+                        .neighbor(i, &Key::Down)
+                        .or_else(|| self.sidebar.neighbor(i, &Key::Up))
+                        .map(|next| {
+                            (
+                                self.generation,
+                                id.clone(),
+                                self.sidebar.rows[next].key.clone(),
+                            )
+                        });
+                    self.thread_write(vec![id], "focus", json!({"action":"done"}))
+                }
+            }
+            return true;
+        }
+        if e.mods.cmd {
+            return false;
+        }
+        if e.key == Key::Enter && t.id == self.drafts.key && self.board.title.is_none() {
+            self.choose_prompt("composer.focus", tx);
+            return true;
+        }
+        if matches!(e.key, Key::Up | Key::Down | Key::Home | Key::End) {
+            if let Some(next) = self.sidebar.neighbor(i, &e.key)
+                && next != i
+            {
+                self.visit_thread(next, self.sidebar.bulk.picked.is_empty(), tx)
+            }
+            return true;
+        }
+        false
     }
     fn title_menu(&mut self, tx: &mut Tx) {
         if self.panel.details() {
@@ -900,6 +1023,7 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
     let focus = matches!(entry.item, Item::Focus(_));
     let mut b = t
         .button(&entry.key, &thread.title)
+        .on_key_preview(move |s: &mut State, e, tx| s.thread_key(n, e, tx))
         .w_full()
         .h(32.)
         .gap(8.)
@@ -910,17 +1034,28 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
         b = b.fill(t.selected)
     }
     if focus {
-        b = b.child(if picked {
-            el().size(16., 16.)
-                .center()
-                .radius(4.)
-                .fill(t.ink)
-                .child(symbol(&glyph::Tick02, 12., t.surface))
-        } else if picking {
-            el().size(16., 16.).radius(4.).border(1., t.border)
-        } else {
-            sb.folder_icon(&thread.directory, t)
-        });
+        b = b.child(
+            if sb.hints
+                && let Some(index) = sb.shortcuts().position(|row| row == n)
+            {
+                el().size(16., 16.)
+                    .center()
+                    .radius(4.)
+                    .border(1., t.border)
+                    .fill(t.elevated)
+                    .child(label(&(index + 1).to_string(), 10., 400., t.secondary))
+            } else if picked {
+                el().size(16., 16.)
+                    .center()
+                    .radius(4.)
+                    .fill(t.ink)
+                    .child(symbol(&glyph::Tick02, 12., t.surface))
+            } else if picking {
+                el().size(16., 16.).radius(4.).border(1., t.border)
+            } else {
+                sb.folder_icon(&thread.directory, t)
+            },
+        );
     } else {
         b = b.pl(32.)
     }

@@ -148,6 +148,8 @@ pub struct Sidebar {
     pub due: Option<std::time::Instant>,
     live: Live,
     menu: Option<Menu>,
+    hints: bool,
+    advance: Option<(u64, String, String)>,
     bulk: actions::Bulk,
     all: Option<Page>,
     inactive: bool,
@@ -429,20 +431,6 @@ impl State {
         }
         if load {
             self.refresh_group(i)
-        }
-    }
-    pub fn quick_thread(&mut self, n: usize) {
-        if let Some((index, e)) = self
-            .sidebar
-            .rows
-            .iter()
-            .enumerate()
-            .take_while(|(_, e)| !matches!(e.item, Item::Inactive))
-            .filter(|(_, e)| matches!(e.item, Item::Focus(_)))
-            .nth(n)
-            && let Some(v) = self.sidebar.row(index)
-        {
-            self.open(e.group, v.clone())
         }
     }
     pub fn close_project(&mut self, i: usize) {
@@ -744,7 +732,7 @@ pub fn view(s: &State, t: Theme, leading: f32) -> El {
             |s: &State, n| s.sidebar.rows[n].key.as_str().into(),
             move |s: &State, n| entry(s, n, t),
         )
-        .virtual_rows_version(s.sidebar.version);
+        .virtual_rows_version((s.sidebar.version, s.sidebar.hints));
     let nav = |key: &str, name: &str, svg: &'static rune::Icon| {
         let b = t
             .button(key, name)
