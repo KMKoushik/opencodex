@@ -46,6 +46,7 @@ struct State {
     child_reader: bool,
     children: chat::children::Children,
     chat: chat::Chat,
+    pictures: chat::images::Pictures,
     drafts: composer::Drafts,
     stream: events::Stream,
     generation: u64,
@@ -98,6 +99,7 @@ impl State {
             child_reader: false,
             children: Default::default(),
             chat: Default::default(),
+            pictures: Default::default(),
             drafts: Default::default(),
             stream: Default::default(),
             generation: 0,
@@ -296,6 +298,7 @@ impl State {
         self.models.cancel();
         let catalog = std::mem::take(&mut self.chat.catalog);
         self.chat = Default::default();
+        self.pictures.reset();
         self.drafts.switch(
             self.thread
                 .as_ref()

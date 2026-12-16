@@ -176,6 +176,20 @@ pub fn markdown_view(
         .scroll_wide(true)
         .wrap_anywhere(true)
         .windowed(true);
+    if src.contains("![")
+        && let Some((dir, path)) = &s.edits.visible
+        && let Some(base) = std::path::Path::new(dir).join(path).parent()
+    {
+        md = crate::chat::images::attach(
+            s,
+            md,
+            &s.drafts.key,
+            base,
+            true,
+            width.min(820.) - 2. * pad,
+            t,
+        );
+    }
     if let Some(f) = find {
         md = md.highlights(f.rendered.iter().take(2000).enumerate().map(|(i, rs)| {
             let mark = if i == f.index {
@@ -193,6 +207,7 @@ pub fn markdown_view(
             TextStyle::new(14., 400.).lh(24.5),
         )
         .text(t.secondary)
+        .image_margin(20., 20.)
         .heading_color(t.ink)
         .strong_color(t.ink)
         .table_cell_padding(14., 9.)

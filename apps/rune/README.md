@@ -52,6 +52,9 @@ thread at startup, also useful with `--snap`.
   sidebar markers update from native events without reloading the transcript.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   Code blocks and wide tables scroll horizontally in replies and Markdown previews.
+  Standalone Markdown images load as they enter view. Click a project image
+  or file link to pin the file, or click a remote or embedded picture to
+  enlarge it. Failed image loads can be retried in place.
   Scrolling near the beginning loads earlier messages. If a page fails, retry
   it in place. **Jump to latest** resumes following the reply. Hover over a
   response to copy its original Markdown. Select part of a response to quote it, add a

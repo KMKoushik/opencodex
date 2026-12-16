@@ -116,6 +116,9 @@ impl State {
     pub fn draft_file(&mut self, name: String, data: Arc<[u8]>, image: bool, tx: &mut rune::Tx) {
         self.open_attachment(name, Bytes::Draft(data), image, tx)
     }
+    pub(super) fn preview_picture(&mut self, name: String, pixels: Pixels) {
+        self.preview(Preview::Image(name, Some(Ok(pixels))))
+    }
     fn open_attachment(&mut self, name: String, source: Bytes, image: bool, tx: &mut rune::Tx) {
         if docx::supported(&name) {
             self.preview(Preview::Word(name, source.clone(), None));

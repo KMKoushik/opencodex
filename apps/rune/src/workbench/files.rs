@@ -296,6 +296,14 @@ impl Workspace {
     }
 }
 impl State {
+    /// A link opens a pinned file with the whole panel available to it.
+    pub fn linked_document(&mut self, path: String) {
+        let page = Page::Document(path, false);
+        self.show(page.clone());
+        self.panel.files.pin(&page);
+        self.prefs.tree_hidden = true;
+        self.panel.layouts.dirty = true;
+    }
     pub fn poll_files(&mut self, tx: &mut Tx) -> bool {
         if !self.panel.page.as_ref().is_some_and(Page::workspace) {
             return false;
@@ -424,6 +432,9 @@ impl State {
             }
         }
         let refresh = entering || f.changes != changes;
+        if !matches!(page, Page::Document(..)) && (f.changes != changes || f.tabs.is_empty()) {
+            self.prefs.tree_hidden = false;
+        }
         if f.changes != changes {
             f.filter = Default::default()
         }

@@ -201,26 +201,13 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
         }
         return;
     }
-    if url.starts_with(['#', '/']) || url.contains(':') {
-        return;
+    if let Some(Page::Document(path, _)) = &s.panel.page
+        && let Some(dir) = s.directory()
+        && let Some(base) = std::path::Path::new(dir).join(path).parent()
+        && let Some(path) = crate::chat::images::relative(dir, base, url)
+    {
+        s.linked_document(path)
     }
-    let Some(Page::Document(path, _)) = &s.panel.page else {
-        return;
-    };
-    let mut segments = path.split('/').collect::<Vec<_>>();
-    segments.pop();
-    for part in url.split('#').next().unwrap_or_default().split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if segments.pop().is_none() {
-                    return;
-                }
-            }
-            _ => segments.push(part),
-        }
-    }
-    s.show(Page::Document(segments.join("/"), false))
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
     if s.panel.files.review.loaded() {

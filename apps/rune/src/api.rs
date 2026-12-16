@@ -138,6 +138,22 @@ impl Api {
             .map_err(|e| e.to_string())?;
         Ok((mime, data))
     }
+    pub fn session_image(&self, id: &str, path: &str, limit: u64) -> Result<Vec<u8>> {
+        let mut res = self
+            .agent
+            .get(format!("{}/api/sessions/{id}/image", self.origin))
+            .query("path", path)
+            .call()
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(res.status().to_string());
+        }
+        res.body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|e| e.to_string())
+    }
     pub fn media(&self, directory: &str, path: &str) -> Result<Vec<u8>> {
         let mut res = self
             .agent

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub mod activity;
 pub mod children;
 mod forms;
+pub(crate) mod images;
 pub mod prompt;
 mod timeline;
 pub mod title;
@@ -739,6 +740,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
         b.key.as_str(),
         (
             c.version,
+            s.pictures.version,
             body.len(),
             expanded,
             (
@@ -802,37 +804,51 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     let size = s.font_size();
                     let heading =
                         |scale: f32| TextStyle::new(size * scale, 600.).lh(size * scale * 1.4);
+                    let mut md = Markdown::new(body.clone());
+                    if body.contains("![")
+                        && let Some(dir) = s.directory()
+                    {
+                        md = images::attach(
+                            s,
+                            md,
+                            scope.id(s),
+                            std::path::Path::new(dir),
+                            false,
+                            width,
+                            t,
+                        )
+                    }
                     let item = item.child(
-                        Markdown::new(body.clone())
-                            .highlights(matches.into_iter().map(|(rs, active)| {
-                                (
-                                    rs,
-                                    rune_kit::markdown::Highlight::new().current_match(active),
-                                )
-                            }))
-                            .key(format!("md-{}", b.key))
-                            .on_link_tx(timeline::link)
-                            .selectable(true)
-                            .tasks_read_only()
-                            .scroll_wide(true)
-                            .wrap_anywhere(true)
-                            .streaming(!b.complete)
-                            .windowed(true)
-                            .render(
-                                &crate::theme::markdown(t, width, font)
-                                    .heading_font(1, heading(1.75))
-                                    .heading_font(2, heading(1.5))
-                                    .heading_font(3, heading(1.25))
-                                    .heading_font(4, heading(1.))
-                                    .heading_margin(1, 24., 16.)
-                                    .heading_margin(2, 24., 16.)
-                                    .heading_margin(3, 24., 16.)
-                                    .heading_margin(4, 24., 16.)
-                                    .inline_code_font(13. / size, 400.)
-                                    .code_block_font(
-                                        TextStyle::new(13., 400.).mono().lh(size * 1.625 + 1.),
-                                    ),
-                            ),
+                        md.highlights(matches.into_iter().map(|(rs, active)| {
+                            (
+                                rs,
+                                rune_kit::markdown::Highlight::new().current_match(active),
+                            )
+                        }))
+                        .key(format!("md-{}", b.key))
+                        .on_link_tx(timeline::link)
+                        .selectable(true)
+                        .tasks_read_only()
+                        .scroll_wide(true)
+                        .wrap_anywhere(true)
+                        .streaming(!b.complete)
+                        .windowed(true)
+                        .render(
+                            &crate::theme::markdown(t, width, font)
+                                .image_margin(12., 12.)
+                                .heading_font(1, heading(1.75))
+                                .heading_font(2, heading(1.5))
+                                .heading_font(3, heading(1.25))
+                                .heading_font(4, heading(1.))
+                                .heading_margin(1, 24., 16.)
+                                .heading_margin(2, 24., 16.)
+                                .heading_margin(3, 24., 16.)
+                                .heading_margin(4, 24., 16.)
+                                .inline_code_font(13. / size, 400.)
+                                .code_block_font(
+                                    TextStyle::new(13., 400.).mono().lh(size * 1.625 + 1.),
+                                ),
+                        ),
                     );
                     let item = if scope == Scope::Main {
                         crate::composer::review::selectable(
@@ -951,7 +967,12 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
             },
             move |s: &State, i| render(s, i, t, dark, width, scope),
         )
-        .virtual_rows_version((s.generation, c.version, c.feedback_version));
+        .virtual_rows_version((
+            s.generation,
+            c.version,
+            c.feedback_version,
+            s.pictures.version,
+        ));
     let mut scroll = col()
         .key(format!("timeline-{id}"))
         .w(width)

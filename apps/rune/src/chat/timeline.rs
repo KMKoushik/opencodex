@@ -820,10 +820,10 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
         {
             s.chat.failure = Some(e.to_string())
         }
-    } else if !url.contains(':') && !url.starts_with('/') && !url.starts_with('#') {
-        s.show(crate::workbench::Page::Document(
-            url.split('#').next().unwrap_or_default().into(),
-            false,
-        ))
+    } else if !url.starts_with('#')
+        && let Some(dir) = s.directory()
+        && let Some(path) = super::images::relative(dir, std::path::Path::new(dir), url)
+    {
+        s.linked_document(path)
     }
 }
