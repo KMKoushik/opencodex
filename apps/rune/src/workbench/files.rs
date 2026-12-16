@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(super) mod diff;
+mod folder;
 mod image;
 pub(super) mod inline;
 mod pdf;
@@ -77,6 +78,9 @@ pub struct Workspace {
     error: Option<String>,
     revision: u64,
     pub(super) tabs: Vec<Page>,
+    pub(super) browsed: BTreeSet<String>,
+    pub steps: rune::Latest<crate::Update>,
+    folder: Option<folder::Navigation>,
     pub(super) preview: Option<Page>,
     pub(super) review: diff::Review,
 }
@@ -90,7 +94,6 @@ struct Entry {
 }
 #[derive(Default)]
 struct Tree {
-    siblings: BTreeMap<String, (Option<String>, Option<String>)>,
     cache: BTreeMap<String, Arc<[Entry]>>,
     paths: Vec<Entry>,
     stats: Arc<Stats>,
@@ -253,22 +256,7 @@ impl Scan {
         }
         self.cache
             .retain(|path, _| path.is_empty() || self.changes || self.toggled.contains(path));
-        let mut siblings = BTreeMap::new();
-        let mut previous: Option<&Entry> = None;
-        for entry in paths.iter().filter(|e| !e.folder) {
-            let prev = previous.filter(|e| {
-                e.path.rsplit_once('/').map(|v| v.0) == entry.path.rsplit_once('/').map(|v| v.0)
-            });
-            if let Some(e) = prev {
-                let pair: &mut (Option<String>, Option<String>) =
-                    siblings.get_mut(&e.path).unwrap();
-                pair.1 = Some(entry.path.clone())
-            }
-            siblings.insert(entry.path.clone(), (prev.map(|e| e.path.clone()), None));
-            previous = Some(entry);
-        }
         Ok(Tree {
-            siblings,
             paths,
             cache: self.cache,
             stats,
@@ -296,12 +284,12 @@ impl Workspace {
     }
 }
 impl State {
-    /// A link opens a pinned file with the whole panel available to it.
-    pub fn linked_document(&mut self, path: String) {
+    /// Chat links use the full panel; document links keep the tree in place.
+    pub fn linked_document(&mut self, path: String, from_chat: bool) {
         let page = Page::Document(path, false);
         self.show(page.clone());
         self.panel.files.pin(&page);
-        self.prefs.tree_hidden = true;
+        self.prefs.tree_hidden |= from_chat;
         self.panel.layouts.dirty = true;
     }
     pub fn poll_files(&mut self, tx: &mut Tx) -> bool {
@@ -346,6 +334,8 @@ impl State {
         f.error = None;
         if reset {
             f.tree.cache.clear();
+            f.steps.cancel();
+            f.folder = None;
             f.refreshing = true;
         }
         let scan = Scan {
@@ -370,7 +360,8 @@ impl State {
                 match result {
                     Ok(tree) => {
                         f.tree = tree;
-                        f.refreshing = false
+                        f.refreshing = false;
+                        s.load_steps()
                     }
                     Err(e) => {
                         f.tree = Tree::default();
@@ -442,10 +433,17 @@ impl State {
         f.compact_tree = !matches!(page, Page::Document(..));
         f.video_full = false;
         f.image = Default::default();
+        f.steps.cancel();
         f.review = Default::default();
         f.raster.cancel();
-        if refresh {
-            self.load_tree(true)
+        let mut expand = false;
+        if let Page::Document(path, false) = &page {
+            for (i, _) in path.match_indices('/') {
+                expand |= f.expanded.insert(path[..i].into());
+            }
+        }
+        if refresh || expand {
+            self.load_tree(refresh)
         }
         let Page::Document(path, diff) = &page else {
             return;
@@ -453,10 +451,15 @@ impl State {
         let f = &mut self.panel.files;
         if !f.tabs.contains(&page) {
             if let Some(old) = f.preview.take() {
+                if let Page::Document(path, false) = &old {
+                    f.browsed.remove(path);
+                }
                 f.tabs.retain(|tab| tab != &old)
             }
-            if f.tabs.len() >= 64 {
-                f.tabs.remove(0);
+            if f.tabs.len() >= 64
+                && let Page::Document(path, false) = f.tabs.remove(0)
+            {
+                f.browsed.remove(&path);
             }
             f.tabs.push(page.clone());
             f.preview = Some(page.clone());
@@ -464,6 +467,7 @@ impl State {
         if !diff {
             self.edits.resume(dir, path.clone());
         }
+        self.load_steps();
         self.load_document()
     }
     fn load_document(&mut self) {
@@ -530,6 +534,12 @@ impl State {
         let f = &mut self.panel.files;
         if i >= f.tabs.len() {
             return;
+        }
+        if let Page::Document(path, false) = &f.tabs[i] {
+            if self.edits.dirty(&f.directory, path) {
+                return;
+            }
+            f.browsed.remove(path);
         }
         let page = f.tabs.remove(i);
         self.panel.layouts.dirty = true;
@@ -854,23 +864,8 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
     } else {
         bar = bar.child(spacer())
     }
-    if w > 385.
-        && let Some(Page::Document(path, false)) = &s.panel.page
-        && let Some((prev, next)) = f.tree.siblings.get(path)
-    {
-        for (key, title, icon, path) in [
-            ("previous-file", "Previous file", &glyph::ArrowLeft02, prev),
-            ("next-file", "Next file", &glyph::ArrowRight02, next),
-        ] {
-            let path = path.clone();
-            bar = bar.child(t.icon(key, title, icon).size(23., 26.).on_press(
-                move |s: &mut State| {
-                    if let Some(p) = &path {
-                        s.show(Page::Document(p.clone(), false))
-                    }
-                },
-            ))
-        }
+    if let Some(stepper) = folder::stepper(s, t, w) {
+        bar = bar.child(stepper)
     }
     bar = preview::toolbar(s, t, bar);
     if s.panel.file_active() {
@@ -895,6 +890,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
         }),
     );
     let mut main = col()
+        .key("file-content")
         .h_full()
         .w(0.)
         .grow(1.)
@@ -908,7 +904,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
                 let error=preview_error(t,e,|s,_|{
                     s.panel.data=None;
                     s.load_document()
-                });
+                }).key("file-error");
                 if matches!(&s.panel.page, Some(Page::Document(path,false)) if crate::docx::supported(path)){
                     crate::docx::pending(t,error)
                 }else{error}

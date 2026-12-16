@@ -300,7 +300,7 @@ pub(crate) fn attach(
                         && let Ok(rel) = path.strip_prefix(dir)
                         && let Some(path) = rel.to_str().filter(|p| !p.is_empty())
                     {
-                        return s.linked_document(path.to_owned());
+                        return s.linked_document(path.to_owned(), !document);
                     }
                     s.preview_picture(name.clone(), pixels.clone())
                 })

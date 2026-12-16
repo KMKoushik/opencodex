@@ -164,7 +164,10 @@ thread at startup, also useful with `--snap`.
   64 document tabs and 12 canvas tabs per thread. Reopening a panel reloads its
   contents from the gateway.
 - Files and Changes have a resizable, filterable folder tree. Single-click to
-  preview, double-click to keep a tab. Review working or base-branch changes
+  preview, double-click to keep a tab. Follow a folder link to browse its
+  entries. For media and files opened from a listing, use ←/→ or the toolbar
+  to step through siblings. Stepping keeps unsaved edits in their own tab.
+  Review working or base-branch changes
   in unified or split view. Expand gaps separately, up to 20 lines at a time.
   Select lines in either gutter and use the comment button to attach a review
   to the draft. Click a note in the diff to edit it, or × to remove it.

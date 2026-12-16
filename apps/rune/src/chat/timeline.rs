@@ -824,6 +824,6 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
         && let Some(dir) = s.directory()
         && let Some(path) = super::images::relative(dir, std::path::Path::new(dir), url)
     {
-        s.linked_document(path)
+        s.linked_document(path, true)
     }
 }

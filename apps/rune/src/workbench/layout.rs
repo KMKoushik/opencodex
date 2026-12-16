@@ -29,6 +29,7 @@ pub struct Layout {
     panel: Target,
     // Path, diff flag. One unpinned preview, identified by index.
     tabs: Vec<(String, bool)>,
+    browsed: Vec<usize>,
     preview: Option<usize>,
     document: Option<usize>,
     canvases: Vec<(String, String)>,
@@ -50,6 +51,7 @@ impl Layout {
             && self.key.len() <= 4096
             && self.directory.len() <= 4096
             && self.tabs.len() <= 64
+            && self.browsed.len() <= self.tabs.len()
             && self.canvases.len() <= 12
             && self.tabs.iter().all(|(p, _)| {
                 !p.is_empty()
@@ -144,6 +146,14 @@ impl State {
                     _ => None,
                 })
                 .collect(),
+            browsed: f
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    matches!(p,Page::Document(path,false) if f.browsed.contains(path)).then_some(i)
+                })
+                .collect(),
             preview: f.preview.as_ref().and_then(index),
             document: l.document.as_ref().and_then(index),
             canvases: self.panel.canvas_tabs.clone(),
@@ -210,6 +220,14 @@ impl State {
             .map(|(p, d)| Page::Document(p, d))
             .collect();
         f.preview = item.preview.and_then(|i| f.tabs.get(i).cloned());
+        f.browsed = item
+            .browsed
+            .into_iter()
+            .filter_map(|i| match f.tabs.get(i) {
+                Some(Page::Document(path, false)) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
         l.document = item.document.and_then(|i| f.tabs.get(i).cloned());
         self.panel.canvas_tabs = item.canvases;
         l.canvas = item

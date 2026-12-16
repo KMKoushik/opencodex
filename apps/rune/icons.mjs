@@ -19,7 +19,7 @@ buildSync({
   bundle: true,
 });
 const names =
-  `Folder01 FolderOpen Search01 Settings01 DashboardSpeed01 CheckList GridView PencilEdit02
+  `Folder01 FolderOpen Image01 Search01 Settings01 DashboardSpeed01 CheckList GridView PencilEdit02
 ArrowLeft02 ArrowRight02 ArrowLeft01 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeft PanelLeftClose PanelRightOpen
 MaximizeScreen MinimizeScreen CommentAdd01 LinkSquare02 Message01 Play Clock01 FilterHorizontal
 Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet SourceCode View TradeUp TradeDown Refresh01

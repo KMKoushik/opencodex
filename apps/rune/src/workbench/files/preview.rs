@@ -7,7 +7,7 @@ use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
 pub enum Document {
     Text(Box<crate::editor::Draft>),
     Diff(Box<diff::Prepared>),
-    Directory(Vec<(String, bool)>),
+    Directory(folder::Listing),
     Image(image::Photo),
     Pdf(Box<pdf::Book>),
     Video(Player),
@@ -63,13 +63,7 @@ pub fn load(
                 .map_err(|e| e.to_string())?,
         )
         .map(Document::Word),
-        Some("directory") => {
-            let mut entries = Vec::new();
-            for entry in v["entries"].as_array().ok_or("Missing directory listing")? {
-                entries.push((string(entry, "path")?, entry["type"] == "directory"))
-            }
-            Ok(Document::Directory(entries))
-        }
+        Some("directory") => folder::Listing::read(&v).map(Document::Directory),
         _ => Ok(Document::Binary(v["bytes"].as_u64().unwrap_or_default())),
     }
 }
@@ -153,7 +147,7 @@ pub fn list_view(s: &State, count: usize, render: impl Fn(&State, usize) -> El +
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     count,
-                    20.,
+                    30.,
                     |_: &State, i| format!("line-{i}").into(),
                     render,
                 )
@@ -193,7 +187,7 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
         && let Some(base) = std::path::Path::new(dir).join(path).parent()
         && let Some(path) = crate::chat::images::relative(dir, base, url)
     {
-        s.linked_document(path)
+        s.linked_document(path, false)
     }
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
@@ -209,31 +203,11 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     let path = s.panel.page.as_ref().unwrap().title();
     match doc {
         Document::Text(_) | Document::Diff(_) => unreachable!(),
-        Document::Directory(entries) => list_view(s, entries.len(), move |s, i| {
-            let Some(Document::Directory(entries)) = s.document() else {
-                return col();
-            };
-            let (path, folder) = &entries[i];
-            let path = path.clone();
-            t.button(&format!("entry-{i}"), &path)
-                .w_full()
-                .h(30.)
-                .child(symbol(
-                    if *folder {
-                        &glyph::Folder01
-                    } else {
-                        &glyph::File01
-                    },
-                    15.,
-                    t.secondary,
-                ))
-                .child(label(&path, 12., 400., t.ink))
-                .on_press(move |s: &mut State| s.show(Page::Document(path.clone(), false)))
-        }),
+        Document::Directory(listing) => listing.view(s, t, path).key("folder-preview"),
         Document::Word(doc) => doc.view(t, path, width, false),
         Document::Pdf(book) => book.view(t, width, s.panel.revision),
-        Document::Image(photo) => photo.view(s, t, path, width),
-        Document::Video(p) => video(t, p, width, false),
+        Document::Image(photo) => photo.view(s, t, path, width).key("image-preview"),
+        Document::Video(p) => video(t, p, width, false).key("video-preview"),
         Document::Binary(bytes) => label(
             &format!("Binary file · {bytes} bytes. Text preview is unavailable."),
             13.,
@@ -371,6 +345,7 @@ fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
         );
     }
     let plane = el()
+        .key("video-plane")
         .w_full()
         .video(p, SurfaceFit::Fit)
         .on_double_press(|s: &mut State| s.panel.files.video_full = !s.panel.files.video_full);
@@ -391,7 +366,7 @@ fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
         let seek = p.clone();
         let drag = p.clone();
         out = out.child(
-            row().w_full().h(16.).center().child(
+            row().key("video-track").w_full().h(16.).center().child(
                 row()
                     .key("seek-video")
                     .w(track)
@@ -417,6 +392,7 @@ fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
     }
     out.child(
         controls
+            .key("video-controls")
             .child(spacer())
             .child(label(
                 &format!("{:.0} / {:.0}s", p.time(), p.duration().unwrap_or_default()),

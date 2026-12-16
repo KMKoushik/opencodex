@@ -352,6 +352,7 @@ impl State {
             self.models.take(),
             self.panel_read.take(),
             self.panel.files.read.take(),
+            self.panel.files.steps.take(),
             self.panel.files.raster.take(),
             self.terminal.read.take(),
             self.details.cost_read.take(),
@@ -789,7 +790,7 @@ fn main() {
         if s.editor_key(e, tx) {
             return true;
         }
-        if s.composer_key(e, tx) {
+        if s.folder_key(e, tx) || s.composer_key(e, tx) {
             return true;
         }
         if tx.key_repeat() {

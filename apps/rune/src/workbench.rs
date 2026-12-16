@@ -284,6 +284,7 @@ impl State {
         self.panel.remove_canvas = None;
         self.panel.files.video_full = false;
         self.panel.files.read.cancel();
+        self.panel.files.steps.cancel();
         self.panel.files.raster.cancel();
         if self.panel.details() {
             self.details = Default::default()
