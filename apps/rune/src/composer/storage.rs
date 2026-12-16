@@ -28,6 +28,8 @@ pub struct Preferences {
 }
 #[derive(Serialize, Deserialize)]
 struct SavedDraft {
+    #[serde(default)]
+    comments: Vec<super::review::Comment>,
     key: String,
     text: String,
     model: Option<Model>,
@@ -126,6 +128,7 @@ impl State {
                     editor: TextEdit::new(item.text),
                     model: item.model,
                     files: item.files,
+                    comments: item.comments,
                     mentions: item.mentions,
                     ..Default::default()
                 },
@@ -164,13 +167,17 @@ impl State {
             drafts: std::iter::once((&drafts.key, &drafts.current))
                 .chain(&drafts.others)
                 .filter(|(_, d)| {
-                    !d.editor.text.is_empty() || !d.files.is_empty() || d.model.is_some()
+                    !d.editor.text.is_empty()
+                        || !d.files.is_empty()
+                        || d.model.is_some()
+                        || !d.comments.is_empty()
                 })
                 .map(|(key, d)| SavedDraft {
                     key: key.clone(),
                     text: d.editor.text.to_string(),
                     model: d.model.clone(),
                     files: d.files.clone(),
+                    comments: d.comments.clone(),
                     mentions: d.mentions.clone(),
                 })
                 .collect(),

@@ -231,7 +231,7 @@ fn work(b: &Block) -> bool {
     matches!(b.kind, Kind::Tool(_) | Kind::Reasoning)
 }
 impl Chat {
-    fn toggle(&mut self, key: &str) {
+    pub(super) fn toggle(&mut self, key: &str) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.to_owned());
         }
@@ -267,7 +267,7 @@ impl Chat {
             if start + base <= self.history.len() {
                 self.prefix = (start + base, self.display.len())
             }
-            let (time, user) = if let Kind::User(ms) = blocks[i].kind {
+            let (time, user) = if let Kind::User(ms, _) = blocks[i].kind {
                 self.display.push(Display::Part(base + i, false));
                 i += 1;
                 (ms, true)
@@ -277,7 +277,7 @@ impl Chat {
             let mut end = i;
             let mut finish = None;
             let mut stopped = false;
-            while end < blocks.len() && !matches!(blocks[end].kind, Kind::User(_)) {
+            while end < blocks.len() && !matches!(blocks[end].kind, Kind::User(..)) {
                 if let Kind::End(at, stop) = blocks[end].kind {
                     finish = Some(at);
                     stopped = stop
@@ -354,10 +354,10 @@ impl Chat {
                         } else {
                             &self.rows[*i - self.history.len()]
                         };
-                        if !matches!(b.kind, Kind::User(_) | Kind::Reply) {
+                        if !matches!(b.kind, Kind::User(..) | Kind::Reply) {
                             continue;
                         }
-                        let hits = if matches!(b.kind, Kind::User(_)) {
+                        let hits = if matches!(b.kind, Kind::User(..)) {
                             let mut hits = vec![];
                             let lower = b.body.to_lowercase();
                             if lower.len() == b.body.len() {

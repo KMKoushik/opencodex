@@ -47,15 +47,32 @@ fn slash(text: &str) -> Option<(&str, &str)> {
 }
 fn token(edit: &TextEdit) -> Option<(usize, usize, char, String)> {
     let before = edit.text.get(..edit.focus)?;
-    let start = before
-        .rfind(char::is_whitespace)
-        .map_or(0, |n| n + before[n..].chars().next().unwrap().len_utf8());
-    let word = &before[start..];
-    let prefix = word.chars().next()?;
-    if prefix != '@' && (prefix != '/' || start != 0) {
-        return None;
+    for (i, ch) in before.char_indices().rev().take(128) {
+        if ch.is_whitespace() {
+            break;
+        }
+        if ch == '@' || i == 0 && ch == '/' {
+            return boundary(&before[..i])
+                .then(|| (i, edit.focus, ch, before[i + 1..].to_lowercase()));
+        }
     }
-    Some((start, edit.focus, prefix, word[1..].to_lowercase()))
+    None
+}
+fn boundary(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || "([{\"'`".contains(c))
+}
+fn mentions<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).filter_map(move |(i, _)| {
+        (boundary(&text[..i])
+            && text[i + word.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || ")]}\"'`,.;:!?".contains(c)))
+        .then_some(i)
+    })
 }
 fn catalog(api: &crate::Api, dir: &str) -> crate::Result<Vec<Mention>> {
     let mut out = vec![];
@@ -131,7 +148,24 @@ impl Suggestions {
                 }
             }
         } else {
-            self.visible.extend(self.files.iter().cloned())
+            for (kind, limit) in [("skill", 6), ("canvas", 4), ("file", 6), ("chat", 5)] {
+                let source = if kind == "file" {
+                    &self.files
+                } else {
+                    &self.catalog
+                };
+                self.visible.extend(
+                    source
+                        .iter()
+                        .filter(|item| {
+                            item.kind == kind
+                                && (kind == "file" || item.name.to_lowercase().contains(q))
+                        })
+                        .take(limit)
+                        .cloned(),
+                )
+            }
+            return;
         }
         for item in &self.catalog {
             if *prefix == '/' {
@@ -218,6 +252,9 @@ impl State {
         );
     }
     fn search_files(&mut self, q: String) {
+        if q.is_empty() {
+            return;
+        }
         let dir = self.directory().unwrap_or_default().to_owned();
         let expected = q.clone();
         self.latest(
@@ -264,8 +301,11 @@ impl State {
             return;
         };
         if prefix == '@' {
-            d.mentions
-                .retain(|m| d.editor.text.contains(&format!("@{}", m.name)));
+            d.mentions.retain(|m| {
+                mentions(&d.editor.text, &format!("@{}", m.name))
+                    .next()
+                    .is_some()
+            });
             if d.mentions.len() >= 32
                 || matches!(entry.kind.as_str(), "chat" | "canvas")
                     && d.mentions
@@ -333,15 +373,12 @@ impl State {
             }
             text = args;
         }
-        out["text"] = json!(text);
+        super::review::encode(&mut out, text, &d.comments);
         let mut mentions = vec![];
         let mut taken = std::collections::HashSet::new();
         for item in &d.mentions {
             let word = format!("@{}", item.name);
-            let Some((start, _)) = text
-                .match_indices(&word)
-                .find(|(at, _)| !taken.contains(at))
-            else {
+            let Some(start) = self::mentions(text, &word).find(|at| !taken.contains(at)) else {
                 continue;
             };
             taken.insert(start);

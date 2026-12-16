@@ -17,6 +17,7 @@ impl Page {
 pub struct Workspace {
     pub expanded_panel: bool,
     pub video_full: bool,
+    annotate: bool,
     compact_tree: bool,
     refreshing: bool,
     pub read: rune::Latest<crate::Update>,
@@ -330,6 +331,7 @@ impl State {
         f.changes = changes;
         f.compact_tree = !matches!(page, Page::Document(..));
         f.video_full = false;
+        f.annotate = false;
         f.full = false;
         f.source = false;
         f.zoom = 1.;
@@ -738,7 +740,18 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     } else if matches!(s.panel.page, Some(Page::Document(..))) {
         match &s.panel.data {
             Some(Err(e)) => label(e, 13., 400., t.error).wrap_anywhere().padding(14.),
-            _ => preview::view(s, t, w),
+            _ => {
+                let mut view = preview::view(s, t, w);
+                if let Some(Page::Document(path, diff)) = &s.panel.page {
+                    let target = crate::composer::review::Comment::file(
+                        &f.directory,
+                        path,
+                        diff.then(|| f.mode()),
+                    );
+                    view = crate::composer::review::selectable(view, target)
+                }
+                view
+            }
         }
     } else {
         col()
@@ -779,6 +792,9 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 t.muted,
             ))
     });
+    if let Some(editor) = crate::composer::review::file_editor(s, t) {
+        main = main.child(editor)
+    }
     let mut body = row().w_full().h(0.).grow(1.);
     if width < 440. && f.compact_tree {
         body = body.child(tree(s, t, width - 2.))

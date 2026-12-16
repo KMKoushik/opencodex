@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod forms;
+mod prompt;
 mod timeline;
 use timeline::{Display, Find};
 
@@ -63,7 +64,7 @@ struct Permission {
     save: Vec<Value>,
 }
 enum Kind {
-    User(i64),
+    User(i64, Box<prompt::Context>),
     End(i64, bool),
     Reply,
     Reasoning,
@@ -96,6 +97,7 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
     )?;
     let messages = raw["data"].as_array().ok_or("Missing message page")?;
     let mut blocks = vec![];
+    let mut thumbnails = 16;
     let mut older = raw["cursor"]["next"]
         .as_str()
         .filter(|_| messages.len() == 50)
@@ -110,7 +112,10 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
         match m["type"].as_str().unwrap_or_default() {
             "user" => blocks.push(Block {
                 key: id.into(),
-                kind: Kind::User(m["time"]["created"].as_i64().unwrap_or_default()),
+                kind: Kind::User(
+                    m["time"]["created"].as_i64().unwrap_or_default(),
+                    Box::new(prompt::Context::read(m, &mut thumbnails)),
+                ),
                 body: m["text"].as_str().unwrap_or_default().to_owned(),
                 complete: true,
             }),
@@ -260,7 +265,7 @@ impl Chat {
             .iter()
             .chain(&self.rows)
             .rev()
-            .find(|b| matches!(b.kind, Kind::User(_)))
+            .find(|b| matches!(b.kind, Kind::User(..)))
             .map(|b| b.key.as_str())
     }
     pub fn clear_overlay(&mut self) {
@@ -585,18 +590,20 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
             let matches = c.find.as_ref().map(|f| f.highlights(b)).unwrap_or_default();
             let item = col().w_full().pb(16.);
             match &b.kind {
-                Kind::User(_) => row().w_full().pb(28.).child(spacer()).child(
-                    col()
+                Kind::User(_, context) => {
+                    let mut bubble = col()
                         .max_w(width * 0.82)
                         .shrink()
                         .px(13.)
                         .py(8.)
                         .radius(16.)
-                        .fill(t.user)
-                        .child(
-                            text(body.clone())
+                        .fill(t.user);
+                    let own = context.own(body, expanded);
+                    if !own.is_empty() {
+                        bubble = bubble.child(
+                            text(own.to_owned())
                                 .text_highlights(matches.into_iter().flat_map(|(rs, active)| {
-                                    rs.into_iter().map(move |r| {
+                                    rs.into_iter().filter(|r| r.end <= own.len()).map(move |r| {
                                         rune::TextHighlight::new(
                                             r,
                                             rune::Color::srgb(0xffbe46).alpha(if active {
@@ -611,8 +618,15 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                                 .wrap()
                                 .color(t.ink)
                                 .selectable(true),
-                        ),
-                ),
+                        )
+                    }
+                    row().w_full().pb(28.).child(spacer()).child(context.render(
+                        (!own.is_empty()).then_some(bubble),
+                        t,
+                        &b.key,
+                        width,
+                    ))
+                }
                 Kind::Reply => {
                     let item = item.child(
                         Markdown::new(body.clone())
@@ -645,6 +659,10 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                                     .inline_code_bg(t.hover)
                                     .prose_width(width),
                             ),
+                    );
+                    let item = crate::composer::review::selectable(
+                        item,
+                        crate::composer::review::Comment::response(&b.key),
                     );
                     if *answer {
                         let index = *i;

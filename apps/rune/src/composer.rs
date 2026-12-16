@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod attachments;
+pub mod review;
 mod storage;
 mod suggest;
 use attachments::Attachment;
@@ -66,6 +67,7 @@ impl Catalog {
 }
 #[derive(Default)]
 struct Draft {
+    comments: Vec<review::Comment>,
     reading: bool,
     files: Vec<Attachment>,
     mentions: Vec<suggest::Mention>,
@@ -84,6 +86,8 @@ enum Menu {
 }
 #[derive(Default)]
 pub struct Drafts {
+    review: Option<review::Review>,
+    review_group: Option<usize>,
     project_models: Vec<(String, Model)>,
     variants: Vec<Model>,
     suggestions: Suggestions,
@@ -105,6 +109,8 @@ impl Drafts {
         self.suggestions = Default::default();
         self.changing = false;
         self.menu = None;
+        self.review = None;
+        self.review_group = None;
         if self.key == key {
             return;
         }
@@ -116,6 +122,7 @@ impl Drafts {
             || old.reading
             || old.full
             || !old.files.is_empty()
+            || !old.comments.is_empty()
             || old.error.is_some()
             || old.model.is_some()
             || !old.editor.text.is_empty()
@@ -281,6 +288,9 @@ impl State {
         )
     }
     pub fn composer_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.review_key(e, tx) {
+            return true;
+        }
         if self.answering() {
             return false;
         }
@@ -289,6 +299,7 @@ impl State {
             || self.directory().is_none()
             || self.finding()
             || self.panel.active()
+                && tx.focused() != Some(format!("draft-{}", self.drafts.key).as_str())
         {
             return false;
         }
@@ -317,7 +328,8 @@ impl State {
             || self.drafts.current.reading
             || self.drafts.menu == Some(Menu::Access)
             || (self.drafts.current.editor.text.trim().is_empty()
-                && self.drafts.current.files.is_empty())
+                && self.drafts.current.files.is_empty()
+                && self.drafts.current.comments.is_empty())
         {
             return;
         }
@@ -405,6 +417,7 @@ impl State {
                         draft.editor = TextEdit::default();
                         draft.model = None;
                         draft.files.clear();
+                        draft.comments.clear();
                         draft.mentions.clear();
                         draft.full = false;
                         draft.revision += 1;
@@ -885,9 +898,11 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                 .on_press(State::stop),
         );
     }
-    if !s.chat.active || !d.editor.text.is_empty() || !d.files.is_empty() {
-        let enabled =
-            !d.sending && !d.reading && (!d.editor.text.trim().is_empty() || !d.files.is_empty());
+    if !s.chat.active || !d.editor.text.is_empty() || !d.files.is_empty() || !d.comments.is_empty()
+    {
+        let enabled = !d.sending
+            && !d.reading
+            && (!d.editor.text.trim().is_empty() || !d.files.is_empty() || !d.comments.is_empty());
         toolbar = toolbar.child(
             t.button("send", "Send")
                 .size(34., 34.)
@@ -920,6 +935,9 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         .gap(8.);
     if !d.files.is_empty() {
         card = card.child(attachments::chips(d, t))
+    }
+    if !d.comments.is_empty() {
+        outer = outer.child(review::chips(s, t))
     }
     card = card.child(
         col()

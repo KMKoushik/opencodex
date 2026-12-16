@@ -41,7 +41,10 @@ thread at startup, also useful with `--snap`.
 - The virtual transcript groups turns and nested tool and reasoning disclosures.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   A detached timeline offers **Jump to latest**. Click a response's copy icon
-  for its original Markdown.
+  for its original Markdown. Select part of a response to quote it, add a
+  comment or ask in a side chat. File selections and image points can also
+  be attached to the next message. Review chips above the composer let you
+  edit or remove these comments before sending.
 - Type to compose, `/` for local and server commands and skills, or `@` for
   file, skill, thread and canvas references. Use the plus button, drop files
   on the composer or paste an image. Limits match the gateway contract.

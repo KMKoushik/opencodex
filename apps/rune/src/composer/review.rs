@@ -1,0 +1,496 @@
+use super::*;
+use rune::{Cx, Key, KeyEvent, PopupItem, el, text};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Comment {
+    label: String,
+    source: String,
+    file: bool,
+    quote: String,
+    text: String,
+}
+impl Comment {
+    fn group(&self) -> usize {
+        if self.file {
+            0
+        } else if self.source.starts_with("Assistant response") {
+            1
+        } else {
+            2
+        }
+    }
+    pub fn response(key: &str) -> Self {
+        let (id, index) = key.split_once(":text:").unwrap_or((key, "0"));
+        Self {
+            label: "Assistant response".into(),
+            source: format!(
+                "Assistant response ({id}, part {})",
+                index.parse::<usize>().unwrap_or(0) + 1
+            ),
+            ..Default::default()
+        }
+    }
+    pub fn file(directory: &str, path: &str, mode: Option<&str>) -> Self {
+        let suffix = mode.map(|m| format!(" [{m} diff]")).unwrap_or_default();
+        Self {
+            label: path.into(),
+            source: format!("{directory}/{path}{suffix}"),
+            file: true,
+            ..Default::default()
+        }
+    }
+    pub fn quoted(mut self, quote: String) -> Self {
+        self.quote = quote;
+        self
+    }
+}
+pub(super) struct Review {
+    target: Comment,
+    editor: Option<TextEdit>,
+    index: Option<usize>,
+    error: Option<String>,
+    position: Option<[f32; 2]>,
+}
+impl Review {
+    fn new(target: Comment, edit: bool) -> Self {
+        Self {
+            editor: edit.then(|| TextEdit::new(&target.text)),
+            target,
+            index: None,
+            error: None,
+            position: None,
+        }
+    }
+}
+// The gateway stores JS string offsets. Append ranges as we go, without
+// rescanning the entire prompt (or splitting an emoji at a UTF-8 boundary).
+pub(super) fn encode(out: &mut Value, own: &str, comments: &[Comment]) {
+    if comments.is_empty() {
+        out["text"] = json!(own);
+        return;
+    }
+    let mut prompt = own.to_owned();
+    let end = own.encode_utf16().count();
+    let mut offset = end;
+    let mut counts = [0, 0];
+    let mut items = Vec::with_capacity(comments.len());
+    for c in comments {
+        let kind = if c.file { "Comment" } else { "Annotation" };
+        let count = &mut counts[c.file as usize];
+        *count += 1;
+        let mut item = json!({"kind":kind.to_lowercase(),"label":c.label});
+        let prefix = format!(
+            "{}{kind} {count} on {}:\n",
+            if prompt.is_empty() { "" } else { "\n\n" },
+            c.source
+        );
+        prompt.push_str(&prefix);
+        offset += prefix.encode_utf16().count();
+        if !c.quote.is_empty() {
+            let quoted = format!("> {}", c.quote.replace('\n', "\n> "));
+            let start = offset;
+            offset += quoted.encode_utf16().count();
+            prompt.push_str(&quoted);
+            item["quote"] = json!([start, offset]);
+            if !c.text.is_empty() {
+                prompt.push_str("\n\n");
+                offset += 2
+            }
+        }
+        if !c.text.is_empty() {
+            let start = offset;
+            offset += c.text.encode_utf16().count();
+            prompt.push_str(&c.text);
+            item["comment"] = json!([start, offset])
+        }
+        items.push(item)
+    }
+    out["text"] = Value::String(prompt);
+    out["annotations"] = json!({"end":end,"items":items});
+}
+pub fn selectable(view: El, target: Comment) -> El {
+    let menu = target.clone();
+    view.selection_group(true)
+        .on_selection_change(move |s: &mut State, change, _| {
+            if change.dragging() || s.drafts.review.as_ref().is_some_and(|r| r.editor.is_some()) {
+                return;
+            }
+            if let Some(selection) = change.selection()
+                && !selection.text().trim().is_empty()
+                && !selection.truncated()
+            {
+                s.drafts.review = Some(Review::new(
+                    target.clone().quoted(selection.text().into()),
+                    false,
+                ))
+            }
+        })
+        .selection_menu(
+            |_: &State, _, menu| {
+                menu.item(PopupItem::new("quote", "Quote"))
+                    .item(PopupItem::new("comment", "Comment"))
+            },
+            move |s: &mut State, id, ctx, tx| {
+                if matches!(id, "quote" | "comment") && !ctx.text().is_empty() {
+                    s.drafts.review =
+                        Some(Review::new(menu.clone().quoted(ctx.text().into()), false));
+                    if id == "quote" {
+                        s.save_review(tx)
+                    } else {
+                        s.edit_review(tx)
+                    }
+                }
+            },
+        )
+}
+impl State {
+    pub fn side_quote(&mut self, quote: String) {
+        let d = &mut self.drafts.current;
+        d.editor
+            .insert(&format!("> {}\n\n", quote.replace('\n', "\n> ")));
+        d.revision += 1
+    }
+    pub fn comment(&mut self, target: Comment, tx: &mut Tx) {
+        self.drafts.review = Some(Review::new(target, true));
+        tx.focus_when_shown("review-editor", false)
+    }
+    fn edit_review(&mut self, tx: &mut Tx) {
+        if let Some(r) = &mut self.drafts.review {
+            r.editor = Some(TextEdit::new(&r.target.text));
+            tx.focus_when_shown("review-editor", false)
+        }
+    }
+    fn dismiss_review(&mut self, tx: &mut Tx) {
+        self.drafts.review = None;
+        tx.clear_text_selection()
+    }
+    fn save_review(&mut self, tx: &mut Tx) {
+        let Some(r) = &mut self.drafts.review else {
+            return;
+        };
+        if let Some(edit) = &r.editor {
+            let value = edit.text.trim();
+            if value.is_empty() {
+                return;
+            }
+            if value.encode_utf16().count() > 8000 {
+                r.error = Some("Keep comments under 8,000 characters.".into());
+                return;
+            }
+            r.target.text = value.into()
+        }
+        let draft = &mut self.drafts.current;
+        let mut comments = draft.comments.clone();
+        if let Some(i) = r.index
+            && i < comments.len()
+        {
+            comments[i] = r.target.clone()
+        } else {
+            comments.push(r.target.clone())
+        }
+        if comments.len() > 32 {
+            r.error = Some("Send or remove a comment first (32-comment limit).".into());
+            return;
+        }
+        let mut input = json!({});
+        encode(&mut input, &draft.editor.text, &comments);
+        if input["text"]
+            .as_str()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count()
+            > 200_000
+        {
+            r.error = Some("Send or shorten the draft before adding this comment.".into());
+            return;
+        }
+        draft.comments = comments;
+        draft.revision += 1;
+        self.dismiss_review(tx);
+        if self.panel.expanded() {
+            self.panel.files.expanded_panel = false
+        }
+        tx.focus_when_shown(format!("draft-{}", self.drafts.key), false)
+    }
+    pub(super) fn review_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if e.key == Key::Escape
+            && self.drafts.review.is_none()
+            && self.drafts.review_group.take().is_some()
+        {
+            return true;
+        }
+        let Some(r) = &self.drafts.review else {
+            return false;
+        };
+        match e.key {
+            Key::Escape => self.dismiss_review(tx),
+            Key::Enter if r.editor.is_some() && (e.mods.cmd || e.mods.ctrl) => self.save_review(tx),
+            _ => return false,
+        }
+        true
+    }
+}
+fn docked(s: &State, r: &Review) -> bool {
+    r.editor.is_some() && r.target.file && r.index.is_none() && s.panel.file_active()
+}
+pub fn file_editor(s: &State, t: Theme) -> Option<El> {
+    let r = s.drafts.review.as_ref()?;
+    docked(s, r).then(|| {
+        col().w_full().padding(6.).child(review_panel(
+            s,
+            t,
+            r,
+            col()
+                .key("file-review")
+                .w_full()
+                .fill(t.surface)
+                .border(1., t.border)
+                .radius(10.),
+        ))
+    })
+}
+pub fn overlay(s: &State, t: Theme, cx: &Cx<State>, root: El) -> El {
+    let Some(r) = &s.drafts.review else {
+        return root;
+    };
+    if docked(s, r) {
+        return root;
+    }
+    let (w, h) = cx.window_size();
+    let width = if r.editor.is_some() {
+        340.
+    } else if s.parent.is_some() {
+        166.
+    } else {
+        265.
+    };
+    let [x, y] = r.position.unwrap_or_else(|| {
+        cx.selection_rects()
+            .last()
+            .map(|r| [r[0], r[1] + r[3] + 6.])
+            .unwrap_or([(w - width) / 2., (h - 200.) / 2.])
+    });
+    let y = y
+        .min(h - if r.editor.is_some() { 232. } else { 52. })
+        .max(8.);
+    let x = x.min(w - width - 8.).max(8.);
+    let panel = col()
+        .absolute(x, y)
+        .w(width)
+        .radius(11.)
+        .fill(t.surface)
+        .border(1., t.border)
+        .shadow(5., 16., t.shadow)
+        .key("review")
+        .on_layout_tx(move |s: &mut State, _, _| {
+            if let Some(r) = &mut s.drafts.review {
+                r.position = Some([x, y])
+            }
+        });
+    root.child(
+        el().absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .on_press(State::dismiss_review),
+    )
+    .child(review_panel(s, t, r, panel))
+}
+fn review_panel(s: &State, t: Theme, r: &Review, mut panel: El) -> El {
+    if let Some(edit) = &r.editor {
+        panel = panel
+            .padding(10.)
+            .gap(7.)
+            .child(label(&r.target.label, 11., 400., t.secondary));
+        if !r.target.quote.is_empty() && !r.target.file {
+            panel = panel.child(
+                col()
+                    .key("review-excerpt")
+                    .w_full()
+                    .max_h(55.)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(
+                        text(r.target.quote.clone())
+                            .font(TextStyle::new(13., 400.).lh(20.))
+                            .color(t.secondary)
+                            .pl(10.)
+                            .w_full()
+                            .wrap_anywhere(),
+                    ),
+            )
+        }
+        panel = panel
+            .child(
+                text_input(edit, TextStyle::new(13., 400.).lh(20.))
+                    .key("review-editor")
+                    .label("Review comment")
+                    .placeholder("What should change?", t.muted)
+                    .color(t.ink)
+                    .w_full()
+                    .h(64.)
+                    .wrap()
+                    .return_inserts_newline(true)
+                    .on_edit(|s: &mut State| {
+                        s.drafts.review.as_mut().unwrap().editor.as_mut().unwrap()
+                    }),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(4.)
+                    .child(
+                        label("Send with your next message", 11., 400., t.muted)
+                            .w(0.)
+                            .grow(1.)
+                            .wrap(),
+                    )
+                    .child(
+                        t.button("cancel-comment", "Cancel")
+                            .child(label("Cancel", 12., 500., t.secondary))
+                            .on_press(State::dismiss_review),
+                    )
+                    .child(
+                        t.button("save-comment", "Add comment")
+                            .fill(if edit.text.trim().is_empty() {
+                                t.muted
+                            } else {
+                                t.ink
+                            })
+                            .child(label(
+                                if r.index.is_some() {
+                                    "Save"
+                                } else {
+                                    "Add comment"
+                                },
+                                12.,
+                                500.,
+                                t.surface,
+                            ))
+                            .on_press(State::save_review),
+                    ),
+            )
+    } else {
+        let mut actions = row().w_full().center_y().h(38.).px(4.);
+        actions = actions
+            .child(
+                t.button("quote", "Quote")
+                    .child(label("Quote", 12., 500., t.ink))
+                    .on_press(State::save_review),
+            )
+            .child(
+                t.button("comment", "Comment")
+                    .child(label("Comment", 12., 500., t.ink))
+                    .on_press(State::edit_review),
+            );
+        if s.parent.is_none() {
+            actions = actions.child(
+                t.button("ask-side", "Ask in side chat")
+                    .child(label("Ask in side chat", 12., 500., t.ink))
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        if let Some(r) = s.drafts.review.take() {
+                            tx.clear_text_selection();
+                            s.ask_side(Some(r.target.quote))
+                        }
+                    }),
+            )
+        }
+        panel = panel.child(actions)
+    }
+    if let Some(e) = &r.error {
+        panel = panel.child(label(e, 12., 400., t.error).wrap())
+    }
+    panel
+}
+pub(super) fn chips(s: &State, t: Theme) -> El {
+    let mut groups = row().key("review-groups").w_full().scroll_x().gap(6.);
+    for (i, name) in ["Review comments", "Chat quotes", "Page comments"]
+        .into_iter()
+        .enumerate()
+    {
+        let n = s
+            .drafts
+            .current
+            .comments
+            .iter()
+            .filter(|c| c.group() == i)
+            .count();
+        if n == 0 {
+            continue;
+        }
+        groups = groups.child(
+            t.button(&format!("reviews-{i}"), &format!("{name} {n}"))
+                .h(27.)
+                .radius(14.)
+                .border(1., t.hover)
+                .child(symbol(&glyph::BubbleChatQuestion, 14., t.secondary))
+                .child(label(name, 12., 450., t.secondary))
+                .child(label(&n.to_string(), 11., 500., t.muted))
+                .on_press(move |s: &mut State| {
+                    s.drafts.review_group = (s.drafts.review_group != Some(i)).then_some(i)
+                }),
+        )
+    }
+    let Some(group) = s.drafts.review_group else {
+        return groups;
+    };
+    let mut out = col()
+        .w_full()
+        .key("comments")
+        .gap(4.)
+        .max_h(136.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (i, c) in s.drafts.current.comments.iter().enumerate() {
+        if c.group() != group {
+            continue;
+        }
+        let summary = if c.text.is_empty() { &c.quote } else { &c.text };
+        out = out.child(
+            row()
+                .w_full()
+                .center_y()
+                .fill(t.hover)
+                .radius(8.)
+                .child(
+                    t.button(&format!("review-{i}"), &c.label)
+                        .w(0.)
+                        .grow(1.)
+                        .h(34.)
+                        .child(symbol(&glyph::BubbleChatQuestion, 14., t.secondary))
+                        .child(label(&c.label, 11., 500., t.secondary).max_w(117.))
+                        .child(
+                            label(summary.lines().next().unwrap_or_default(), 12., 400., t.ink)
+                                .w(0.)
+                                .grow(1.),
+                        )
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            let Some(c) = s.drafts.current.comments.get(i) else {
+                                return;
+                            };
+                            let mut review = Review::new(c.clone(), true);
+                            review.index = Some(i);
+                            s.drafts.review = Some(review);
+                            tx.focus_when_shown("review-editor", false)
+                        }),
+                )
+                .child(
+                    t.icon(
+                        &format!("remove-comment-{i}"),
+                        "Remove comment",
+                        &glyph::Cancel01,
+                    )
+                    .on_press(move |s: &mut State| {
+                        let draft = &mut s.drafts.current;
+                        if i < draft.comments.len() {
+                            draft.comments.remove(i);
+                            draft.revision += 1
+                        }
+                    }),
+                ),
+        )
+    }
+    col().w_full().gap(5.).child(out).child(groups)
+}

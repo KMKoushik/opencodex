@@ -71,6 +71,9 @@ pub struct Panel {
     revision: u64,
 }
 impl Panel {
+    pub fn file_active(&self) -> bool {
+        matches!(self.page, Some(Page::Document(..)))
+    }
     pub fn expanded(&self) -> bool {
         self.files.expanded_panel && self.page.as_ref().is_some_and(Page::workspace)
     }
@@ -383,6 +386,9 @@ impl State {
         self.navigate();
     }
     fn create_side(&mut self) {
+        self.ask_side(None)
+    }
+    pub fn ask_side(&mut self, quote: Option<String>) {
         if self.panel.creating {
             return;
         }
@@ -393,11 +399,18 @@ impl State {
             move |api| thread_info(api.post(&path, serde_json::json!({}))?),
             move |s, res| {
                 s.panel.creating = false;
-                if s.generation != generation || s.panel.page != Some(Page::Side) {
+                if s.generation != generation || quote.is_none() && s.panel.page != Some(Page::Side)
+                {
                     return;
                 }
                 match res {
-                    Ok(thread) => s.side(thread),
+                    Ok(thread) => {
+                        s.side(thread);
+                        if let Some(text) = quote {
+                            s.side_quote(text)
+                        }
+                    }
+                    Err(e) if quote.is_some() => s.chat.failure = Some(e),
                     Err(e) => s.panel.data = Some(Err(e)),
                 }
             },

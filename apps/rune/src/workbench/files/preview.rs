@@ -207,6 +207,16 @@ impl State {
     }
 }
 pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
+    if let Some(Page::Document(path, diff)) = &s.panel.page {
+        let f = &s.panel.files;
+        let target =
+            crate::composer::review::Comment::file(&f.directory, path, diff.then(|| f.mode()));
+        bar = bar.child(
+            t.icon("file-comment", "Comment", &glyph::BubbleChatQuestion)
+                .size(24., 26.)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.comment(target.clone(), tx)),
+        )
+    }
     if s.edits.active() {
         return bar.child(
             t.button("save-file", "Save file")
@@ -481,7 +491,20 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
             let (iw, ih) = image.size();
             let w = (width - 28.) * s.panel.files.zoom;
             let h = w * ih as f32 / iw.max(1) as f32;
-            let picture = el().size(w, h).pixels_fit(image, SurfaceFit::Fit);
+            let mut picture = el().size(w, h).pixels_fit(image, SurfaceFit::Fit);
+            let f = &s.panel.files;
+            if matches!(doc, Document::Image(_)) && f.annotate {
+                let target = crate::composer::review::Comment::file(&f.directory, path, None);
+                picture=picture.key("image-point").label("Choose an image point").on_press(move|s:&mut State,tx:&mut Tx|{
+                    if let Some(pt)=tx.press_point(){
+                        let scale=(pt.w/iw as f32).min(pt.h/ih as f32);
+                        let (x,y)=(50.+100.*(pt.x-pt.w/2.)/(scale*iw as f32),50.+100.*(pt.y-pt.h/2.)/(scale*ih as f32));
+                        if !(0. ..=100.).contains(&x)||!(0. ..=100.).contains(&y){return}
+                        s.panel.files.annotate=false;
+                        s.comment(target.clone().quoted(format!("Image point: {x:.1}% from left, {y:.1}% from top. Original dimensions: {iw} × {ih}.")),tx)
+                    }
+                })
+            }
             if matches!(doc, Document::Image(_)) && s.panel.files.zoom <= 1. {
                 return col()
                     .w_full()
@@ -517,6 +540,47 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                             .center()
                             .padding(12.)
                             .child(picture.shrink().max_h(640.)),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .h(38.)
+                            .px(8.)
+                            .center_y()
+                            .fill(t.surface)
+                            .child(spacer())
+                            .child(
+                                t.button("annotate-point", "Annotate point")
+                                    .child(label(
+                                        if f.annotate {
+                                            "Cancel"
+                                        } else {
+                                            "Annotate point"
+                                        },
+                                        12.,
+                                        450.,
+                                        t.secondary,
+                                    ))
+                                    .on_press(|s: &mut State| {
+                                        s.panel.files.annotate = !s.panel.files.annotate
+                                    }),
+                            )
+                            .child(
+                                t.button("image-comment", "Comment")
+                                    .child(label("Comment", 12., 450., t.ink))
+                                    .on_press(|s: &mut State, tx: &mut Tx| {
+                                        if let Some(Page::Document(path, _)) = &s.panel.page {
+                                            s.comment(
+                                                crate::composer::review::Comment::file(
+                                                    &s.panel.files.directory,
+                                                    path,
+                                                    None,
+                                                ),
+                                                tx,
+                                            )
+                                        }
+                                    }),
+                            ),
                     );
             }
             col()

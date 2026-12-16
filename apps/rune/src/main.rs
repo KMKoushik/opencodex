@@ -583,7 +583,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
-    root
+    composer::review::overlay(s, t, cx, root)
 }
 fn main() {
     let mut spec = AppSpec::new("OpenCodex", (1280., 800.), State::new, view);
