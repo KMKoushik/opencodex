@@ -73,7 +73,9 @@ thread at startup, also useful with `--snap`.
   In Focus, filter projects and ⌘-click or Shift-click to select multiple
   threads. Mark finished threads done together or undo the change. Drag
   pinned threads to reorder. The title-bar menu adds rename, fork, compact
-  and undo/redo.
+  and undo/redo. `/undo` stages the last turn and restores its text, mentions
+  and attachments in the composer. `/redo` restores the conversation; sending
+  a replacement prompt instead applies the staged undo.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
   tasks plugin; external connections report it as unavailable. Filter by
   project or assignee, press Return to keep adding tasks, drag cards between

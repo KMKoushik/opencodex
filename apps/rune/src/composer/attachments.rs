@@ -25,6 +25,53 @@ mod encoded {
     }
 }
 impl Attachment {
+    pub(super) fn restore(message: &Value) -> crate::Result<Vec<Self>> {
+        let mut files = Vec::new();
+        let mut images = 0;
+        for file in message["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["mention"].is_null())
+        {
+            if files.len() == 100 {
+                return Err("Attach up to 100 files per message.".into());
+            }
+            let name = file["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("attachment");
+            let mime = file["mime"].as_str().unwrap_or("application/octet-stream");
+            let image = matches!(
+                mime,
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            );
+            let limit = if image { 10 } else { 20 };
+            let data = file["data"]
+                .as_str()
+                .ok_or("The original attachment is unavailable.")?;
+            let size = data.trim_end_matches('=').len() * 3 / 4;
+            if size > limit * MIB {
+                return Err(format!("{name} exceeds the {limit} MiB limit"));
+            }
+            let bytes = BASE64_STANDARD
+                .decode(data)
+                .map_err(|e| format!("{name}: {e}"))?;
+            if image {
+                images += bytes.len();
+                if images > 80 * MIB {
+                    return Err("Images must total 80 MiB or less per message.".into());
+                }
+            }
+            files.push(Self {
+                name: name.into(),
+                mime: mime.into(),
+                bytes: bytes.into(),
+                thumbnail: None,
+            })
+        }
+        Ok(files)
+    }
     fn file(path: PathBuf) -> crate::Result<Self> {
         let name = path
             .file_name()

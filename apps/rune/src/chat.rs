@@ -70,6 +70,7 @@ pub struct Chat {
     history: Vec<Block>,
     rows: Vec<Block>,
     older: Option<String>,
+    seeking_revert: bool,
     loading_older: bool,
     version: u64,
     expanded: HashSet<String>,
@@ -113,6 +114,15 @@ struct Page {
     older: Option<String>,
     blocking: bool,
     context: Option<(u64, Model)>,
+}
+impl Page {
+    // A staged revert can be older than the newest 50 messages. Don't
+    // reveal later turns while paging backwards to the boundary.
+    fn before(&mut self, id: &str) -> bool {
+        let end = self.blocks.iter().position(|b| b.key == id);
+        self.blocks.truncate(end.unwrap_or(0));
+        end.is_none()
+    }
 }
 struct Pending {
     id: String,
@@ -327,13 +337,15 @@ impl Chat {
             && self.waiting.is_empty()
             && !self.active
     }
-    pub fn last_prompt(&self) -> Option<&str> {
+    pub fn last_prompt(&self) -> Option<(&str, Option<&str>)> {
         self.history
             .iter()
             .chain(&self.rows)
             .rev()
-            .find(|b| matches!(b.kind, Kind::User(..)))
-            .map(|b| b.key.as_str())
+            .find_map(|b| match &b.kind {
+                Kind::User(_, ctx) => Some((b.key.as_str(), ctx.cursor.as_deref())),
+                _ => None,
+            })
     }
     pub fn clear_overlay(&mut self) {
         self.live.clear();
@@ -362,7 +374,19 @@ impl Chat {
             self.live.insert(key, String::new());
         }
     }
-    fn replace(&mut self, mut page: Page) {
+    fn replace(&mut self, mut page: Page, info: Value) {
+        let boundary = info["revert"]["messageID"].as_str();
+        let changed = boundary != self.info["revert"]["messageID"].as_str();
+        let missing = boundary.is_some_and(|id| page.before(id));
+        if changed {
+            self.seeking_revert = missing;
+            self.clear_overlay();
+            if missing || self.info["revert"].is_object() {
+                self.history.clear();
+                self.prefix = (0, 0);
+            }
+        }
+        self.info = info;
         self.context = page.context;
         self.blocking = page.blocking;
         self.waiting
@@ -525,12 +549,7 @@ impl State {
             move |api| {
                 let info: Value = api.get(&format!("/sessions/{id}"), &[])?;
                 let since = side_start(&info);
-                let mut page = page(api, &id, None, since, cached)?;
-                if let Some(revert) = info["revert"]["messageID"].as_str()
-                    && let Some(index) = page.blocks.iter().position(|b| b.key == revert)
-                {
-                    page.blocks.truncate(index)
-                }
+                let page = page(api, &id, None, since, cached)?;
                 let active: Value = api.get("/sessions/active", &[])?;
                 Ok((info, page, active.get(&id).is_some()))
             },
@@ -556,9 +575,8 @@ impl State {
                             }
                         }
                         s.chat.model = serde_json::from_value(info["model"].clone()).ok();
-                        s.chat.info = info;
                         s.chat.active = active;
-                        s.chat.replace(page);
+                        s.chat.replace(page, info);
                         if s.chat.empty() {
                             s.check_checkout()
                         }
@@ -583,6 +601,7 @@ impl State {
         };
         chat.loading_older = true;
         let since = side_start(&chat.info);
+        let boundary = chat.info["revert"]["messageID"].clone();
         let generation = self.generation;
         let session = id.clone();
         let anchor = cursor.clone();
@@ -594,11 +613,18 @@ impl State {
                 }
                 let chat = scope.get_mut(s);
                 chat.loading_older = false;
-                if chat.older.as_ref() != Some(&anchor) {
+                if chat.older.as_ref() != Some(&anchor)
+                    || chat.info["revert"]["messageID"] != boundary
+                {
                     return;
                 }
                 match res {
                     Ok(mut p) => {
+                        if chat.seeking_revert
+                            && let Some(id) = boundary.as_str()
+                        {
+                            chat.seeking_revert = p.before(id);
+                        }
                         p.blocks.append(&mut chat.history);
                         chat.history = p.blocks;
                         chat.older = p.older;
@@ -860,6 +886,14 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
                 )
                 .virtual_rows_version(c.waiting.len()),
         )
+    }
+    if c.info["revert"]["messageID"].is_string() {
+        let subject = if side_start(&c.info) > 0 {
+            "Side chat"
+        } else {
+            "Conversation"
+        };
+        scroll=scroll.child(label(&format!("{subject} undone. Use /redo to restore it, or send a message to continue from here."),12.,400.,t.muted).w(width).wrap().pb(16.));
     }
     let status = if c.pending.is_some() {
         "Waiting for permission"

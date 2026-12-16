@@ -6,6 +6,7 @@ use std::collections::HashMap;
 mod attachments;
 pub mod checkout;
 pub mod review;
+mod rewind;
 mod storage;
 mod suggest;
 use attachments::Attachment;

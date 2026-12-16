@@ -523,6 +523,11 @@ impl State {
         if self.panel.creating || self.child_reader {
             return;
         }
+        if matches!(input["action"].as_str(), Some("undo" | "redo")) {
+            self.close_panel();
+            self.rewind(input["action"] == "undo", false);
+            return;
+        }
         let path = format!("/sessions/{}/{route}", thread.id);
         let fork = input["action"] == "fork";
         let generation = self.generation;
@@ -680,12 +685,8 @@ pub fn actions(s: &State, t: Theme) -> El {
         ),
         ("Mark as unread", "unread", json!({"action":"mark"})),
     ];
-    if let Some(id) = s.chat.last_prompt() {
-        list.push((
-            "Undo last prompt",
-            "action",
-            json!({"action":"undo","messageID":id}),
-        ))
+    if s.chat.last_prompt().is_some() {
+        list.push(("Undo last prompt", "action", json!({"action":"undo"})))
     }
     if s.chat.info["revert"].is_object() {
         list.push(("Redo", "action", json!({"action":"redo"})))

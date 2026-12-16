@@ -126,16 +126,7 @@ impl State {
                     if !info["parentID"].is_string() {
                         return Err("Not a delegated session.".into());
                     }
-                    let mut messages = page(api, &id, None, 0, cached)?;
-                    if let Some(boundary) = info["revert"]["messageID"].as_str() {
-                        messages.blocks.truncate(
-                            messages
-                                .blocks
-                                .iter()
-                                .position(|b| b.key == boundary)
-                                .unwrap_or(0),
-                        )
-                    }
+                    let messages = page(api, &id, None, 0, cached)?;
                     let active: Value = api.get("/sessions/active", &[])?;
                     let permissions: Vec<Permission> =
                         api.get(&format!("{path}/permissions"), &[])?;
@@ -157,13 +148,12 @@ impl State {
                     Ok((info, messages, active, waiting, pending, form)) => {
                         let c = &mut s.children.chat;
                         c.model = serde_json::from_value(info["model"].clone()).ok();
-                        c.info = info;
                         c.active = active;
                         c.waiting = waiting;
                         c.pending = pending;
                         c.permission_error = None;
                         c.form = form;
-                        c.replace(messages);
+                        c.replace(messages, info);
                         s.children_loaded(None)
                     }
                     Err(e) => s.children_loaded(Some(e)),

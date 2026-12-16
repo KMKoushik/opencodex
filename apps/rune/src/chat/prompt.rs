@@ -21,39 +21,48 @@ impl Bytes {
                 session,
                 message,
                 index,
-                mut cursor,
+                cursor,
             } => {
-                // Use the original page anchor. A busy thread may have moved
-                // the newest page since the thumbnail was rendered.
-                for _ in 0..3 {
-                    let query = cursor.as_deref().map(|v| [("cursor", v)]);
-                    let page: Value = api.get(
-                        &format!("/sessions/{session}/messages"),
-                        query.as_ref().map_or(&[], |q| q.as_slice()),
-                    )?;
-                    if let Some(m) = page["data"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|m| m["id"] == message)
-                    {
-                        let data = m["files"][index]["data"]
-                            .as_str()
-                            .ok_or("Attachment unavailable")?;
-                        return BASE64_STANDARD
-                            .decode(data)
-                            .map(Into::into)
-                            .map_err(|e| e.to_string());
-                    }
-                    cursor = page["cursor"]["next"].as_str().map(str::to_owned);
-                    if cursor.is_none() {
-                        break;
-                    }
-                }
-                Err("Could not find the original attachment. Reload this chat.".into())
+                let m = original(api, &session, &message, cursor)?;
+                let data = m["files"][index]["data"]
+                    .as_str()
+                    .ok_or("Attachment unavailable")?;
+                BASE64_STANDARD
+                    .decode(data)
+                    .map(Into::into)
+                    .map_err(|e| e.to_string())
             }
         }
     }
+}
+// Use the original page anchor. A busy thread may have moved the newest
+// page since the thumbnail or undo action was rendered.
+pub fn original(
+    api: &Api,
+    session: &str,
+    message: &str,
+    mut cursor: Option<String>,
+) -> Result<Value> {
+    for _ in 0..3 {
+        let query = cursor.as_deref().map(|v| [("cursor", v)]);
+        let mut page: Value = api.get(
+            &format!("/sessions/{session}/messages"),
+            query.as_ref().map_or(&[], |q| q.as_slice()),
+        )?;
+        if let Some(m) = page["data"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|m| m["id"] == message && m["type"] == "user")
+        {
+            return Ok(m.take());
+        }
+        cursor = page["cursor"]["next"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Err("Could not find the original prompt. Reload this chat.".into())
 }
 pub(super) enum Preview {
     Image(String, Option<Result<Pixels>>),
@@ -265,7 +274,7 @@ pub(super) struct Context {
     end: Option<usize>,
     summary: String,
     files: Vec<File>,
-    cursor: Option<String>,
+    pub(super) cursor: Option<String>,
     side: Option<String>,
     annotations: Arc<[Annotation]>,
 }

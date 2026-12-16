@@ -29,6 +29,48 @@ pub(super) struct Mention {
     name: String,
     note: String,
 }
+impl Mention {
+    pub(super) fn restored(message: &Value) -> Vec<Self> {
+        let files = message["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| (false, v));
+        let skills = message["skills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| (true, v));
+        files
+            .chain(skills)
+            .filter_map(|(skill, v)| {
+                let name = v["mention"]["text"].as_str()?.strip_prefix('@')?;
+                let (kind, id) = if skill {
+                    ("skill", v["id"].as_str()?)
+                } else if v["source"]["type"] == "uri" {
+                    ("file", name)
+                } else {
+                    let description = v["description"].as_str()?;
+                    let (_, id) = description.strip_suffix(')')?.rsplit_once('(')?;
+                    (
+                        if description.starts_with("Canvas \"") {
+                            "canvas"
+                        } else {
+                            "chat"
+                        },
+                        id,
+                    )
+                };
+                Some(Self {
+                    kind: kind.into(),
+                    id: id.into(),
+                    name: name.into(),
+                    note: String::new(),
+                })
+            })
+            .collect()
+    }
+}
 #[derive(Default)]
 pub(super) struct Suggestions {
     catalog: Vec<Mention>,
@@ -449,6 +491,17 @@ impl State {
             self.drafts.current.error = Some(format!("/{name} takes no arguments."));
             return true;
         }
+        if matches!(name.as_str(), "undo" | "redo") {
+            self.rewind(name == "undo", true);
+            return true;
+        }
+        if name != "side"
+            && (!self.drafts.current.files.is_empty() || !self.drafts.current.comments.is_empty())
+        {
+            self.drafts.current.error =
+                Some("Send or remove attached context before running a thread action.".into());
+            return true;
+        }
         let action = match name.as_str() {
             "new" => {
                 self.drafts.current.editor = Default::default();
@@ -470,13 +523,6 @@ impl State {
             "side" => json!({}),
             "rename" if args.is_empty() => json!({"action":"regenerate-title"}),
             "rename" => json!({"action":"rename","title":args}),
-            "undo" => {
-                let Some(id) = self.chat.last_prompt() else {
-                    self.drafts.current.error = Some("No prompt to undo.".into());
-                    return true;
-                };
-                json!({"action":"undo","messageID":id})
-            }
             _ => json!({"action":name}),
         };
         let key = self.drafts.key.clone();
