@@ -483,6 +483,7 @@ impl State {
                     if let Some(Page::Document(path, false)) = &s.panel.page {
                         s.edits
                             .start(s.panel.files.directory.clone(), path.clone(), *draft);
+                        s.sync_source_notes();
                         s.panel.data = None;
                     }
                     return;
@@ -943,6 +944,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
             ))
     });
     if !f.review.inline_editor()
+        && !s.edits.pending_note()
         && let Some(editor) = crate::composer::review::file_editor(s, t)
     {
         main = main.child(editor)

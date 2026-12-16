@@ -5,11 +5,21 @@ use rune::{Cx, Key, KeyEvent, PopupItem, el, text};
 pub struct Comment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anchor: Option<DiffAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<SourceLocation>,
     label: String,
     source: String,
     file: bool,
     quote: String,
     text: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct SourceLocation {
+    directory: String,
+    path: String,
+    version: String,
+    first: usize,
+    last: usize,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct DiffAnchor {
@@ -20,6 +30,23 @@ struct DiffAnchor {
     line: u32,
 }
 impl Comment {
+    pub fn source_lines(
+        mut self,
+        directory: &str,
+        path: &str,
+        version: &str,
+        first: usize,
+        last: usize,
+    ) -> Self {
+        self.location = Some(SourceLocation {
+            directory: directory.into(),
+            path: path.into(),
+            version: version.into(),
+            first,
+            last,
+        });
+        self.lines(first + 1, last + 1)
+    }
     pub fn anchored(
         mut self,
         dir: &str,
@@ -93,6 +120,7 @@ pub(super) struct Review {
     index: Option<usize>,
     error: Option<String>,
     position: Option<[f32; 2]>,
+    revision: u64,
 }
 impl Review {
     fn new(target: Comment, edit: bool) -> Self {
@@ -102,6 +130,7 @@ impl Review {
             index: None,
             error: None,
             position: None,
+            revision: 0,
         }
     }
 }
@@ -220,6 +249,7 @@ impl State {
         };
         let target = Comment {
             anchor: None,
+            location: None,
             label: if title.is_empty() { url } else { title }.into(),
             source: format!("{kind} {url}{suffix}{image_note}"),
             file: false,
@@ -239,7 +269,8 @@ impl State {
     }
     pub fn comment(&mut self, target: Comment, tx: &mut Tx) {
         self.drafts.review = Some(Review::new(target, true));
-        self.sync_diff_annotations();
+        self.sync_annotations();
+        self.reveal_note(tx);
         tx.focus_when_shown("review-editor", false)
     }
     fn edit_review(&mut self, tx: &mut Tx) {
@@ -251,7 +282,7 @@ impl State {
     fn dismiss_review(&mut self, tx: &mut Tx) {
         self.drafts.review = None;
         self.clear_diff_selection();
-        self.sync_diff_annotations();
+        self.sync_annotations();
         tx.clear_text_selection()
     }
     fn save_review(&mut self, tx: &mut Tx) {
@@ -323,7 +354,9 @@ impl State {
 fn docked(s: &State, r: &Review) -> bool {
     r.editor.is_some()
         && r.target.file
-        && (r.index.is_none() || s.has_inline_diff_editor())
+        && (r.index.is_none() && r.target.location.is_none() && r.target.anchor.is_none()
+            || s.has_inline_diff_editor()
+            || s.edits.pending_note())
         && s.panel.file_active()
 }
 pub fn file_editor(s: &State, t: Theme) -> Option<El> {
@@ -423,12 +456,20 @@ fn review_panel(s: &State, t: Theme, r: &Review, mut panel: El) -> El {
                     .placeholder("What should change?", t.muted)
                     .color(t.ink)
                     .w_full()
-                    .h(64.)
+                    .min_h(64.)
+                    .max_h(200.)
+                    .input_budget(rune::InputBudget::utf16(8000))
                     .wrap()
                     .return_inserts_newline(true)
-                    .on_edit(|s: &mut State| {
-                        s.drafts.review.as_mut().unwrap().editor.as_mut().unwrap()
-                    }),
+                    .on_input_key(State::review_key)
+                    .on_submit(State::save_review)
+                    .on_input_change(|s: &mut State, _| {
+                        if let Some(r) = &mut s.drafts.review {
+                            r.revision += 1;
+                            r.error = None;
+                        }
+                    })
+                    .on_edit_opt(|s: &mut State| s.drafts.review.as_mut()?.editor.as_mut()),
             )
             .child(
                 row()
@@ -447,23 +488,30 @@ fn review_panel(s: &State, t: Theme, r: &Review, mut panel: El) -> El {
                             .on_press(State::dismiss_review),
                     )
                     .child(
-                        t.button("save-comment", "Add comment")
-                            .fill(if edit.text.trim().is_empty() {
-                                t.muted
+                        t.button(
+                            "save-comment",
+                            if r.index.is_some() {
+                                "Save"
                             } else {
-                                t.ink
-                            })
-                            .child(label(
-                                if r.index.is_some() {
-                                    "Save"
-                                } else {
-                                    "Add comment"
-                                },
-                                12.,
-                                500.,
-                                t.surface,
-                            ))
-                            .on_press(State::save_review),
+                                "Add comment"
+                            },
+                        )
+                        .fill(if edit.text.trim().is_empty() {
+                            t.muted
+                        } else {
+                            t.ink
+                        })
+                        .child(label(
+                            if r.index.is_some() {
+                                "Save"
+                            } else {
+                                "Add comment"
+                            },
+                            12.,
+                            500.,
+                            t.surface,
+                        ))
+                        .on_press(State::save_review),
                     ),
             )
     } else {
@@ -593,7 +641,7 @@ impl State {
                 _ => {}
             }
         }
-        self.sync_diff_annotations()
+        self.sync_annotations()
     }
     fn edit_comment(&mut self, i: usize, tx: &mut Tx) {
         let Some(c) = self.drafts.current.comments.get(i) else {
@@ -602,8 +650,56 @@ impl State {
         let mut review = Review::new(c.clone(), true);
         review.index = Some(i);
         self.drafts.review = Some(review);
-        self.sync_diff_annotations();
+        self.sync_annotations();
+        self.reveal_note(tx);
         tx.focus_when_shown("review-editor", false)
+    }
+}
+pub fn source_annotations(
+    s: &State,
+    dir: &str,
+    path: &str,
+    version: &str,
+    mut matches: impl FnMut(usize, usize, &str) -> bool,
+) -> Vec<(usize, usize, Option<usize>)> {
+    let pending = s.drafts.review.as_ref().filter(|r| r.editor.is_some());
+    let slot = |c: &Comment| {
+        let at = c.location.as_ref()?;
+        (at.directory == dir
+            && at.path == path
+            && at.version == version
+            && at.first <= at.last
+            && at.last < usize::MAX)
+            .then_some((at.first, at.last))
+    };
+    let mut notes = vec![];
+    for (i, c) in s.drafts.current.comments.iter().enumerate() {
+        if pending.is_some_and(|r| r.index == Some(i)) {
+            continue;
+        }
+        if let Some((first, last)) = slot(c)
+            && matches(first, last, &c.quote)
+        {
+            notes.push((first, last, Some(i)))
+        }
+    }
+    if let Some(r) = pending
+        && let Some((first, last)) = slot(&r.target)
+        && matches(first, last, &r.target.quote)
+    {
+        notes.push((first, last, None))
+    }
+    notes
+}
+pub fn source_revision(s: &State) -> Option<(u64, usize, usize, Option<&str>)> {
+    let r = s.drafts.review.as_ref()?;
+    let e = r.editor.as_ref()?;
+    Some((r.revision, e.anchor, e.focus, r.error.as_deref()))
+}
+impl State {
+    pub fn sync_annotations(&mut self) {
+        self.sync_source_notes();
+        self.sync_diff_annotations()
     }
 }
 pub fn diff_annotations(
@@ -654,18 +750,20 @@ pub fn diff_annotation(s: &State, t: Theme, id: &str) -> El {
     else {
         return el();
     };
-    col().w_full().padding(8.).child(
+    col().w_full().padding(6.).child(
         row()
             .w_full()
             .center_y()
-            .radius(8.)
-            .fill(t.elevated)
+            .radius(10.)
+            .fill(t.surface)
+            .border(1., t.border)
             .child(
                 col()
                     .w(0.)
                     .grow(1.)
-                    .padding(10.)
-                    .gap(5.)
+                    .px(10.)
+                    .py(8.)
+                    .gap(2.)
                     .child(label(&c.label, 11., 450., t.muted))
                     .child(
                         text(c.text.clone())

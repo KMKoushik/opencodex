@@ -149,6 +149,9 @@ thread at startup, also useful with `--snap`.
   Text files open directly in Rune Kit’s code editor up to the gateway’s 2 MiB
   limit. Use ⌘F to search the file, Return to advance, and Escape to return to
   the selection. Drag the gutter or press ⇧⌘M to comment on a line range.
+  Comments appear below the matching lines while the file version and quote
+  match. Press ⌘Return to save a comment, click a note to revise it, or select
+  **Edit** to resume editing the source with its original undo history.
   ⌘S saves against the original gateway version. Workspace events refresh the
   active tree and changed document. A dot marks unsaved tabs; if the disk
   version changes, the editor preserves your work. Up to eight unsaved file

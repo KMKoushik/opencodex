@@ -3,6 +3,7 @@ use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, row, text_input};
 use rune_kit::{CodeEditor, GutterPhase, Kit, syntax::lang_for_path};
 use serde_json::json;
 use std::collections::HashMap;
+mod notes;
 
 const MAX: usize = 2 * 1024 * 1024;
 const ROW: f32 = 20.4;
@@ -14,6 +15,7 @@ pub struct Edits {
     height: f32,
     find: Option<Find>,
     discard: bool,
+    notes: notes::Notes,
 }
 pub struct Draft {
     text: TextEdit,
@@ -25,6 +27,7 @@ pub struct Draft {
     error: Option<String>,
     markdown: bool,
     preview: bool,
+    starts: std::cell::OnceCell<Vec<usize>>,
 }
 impl Draft {
     pub fn new(src: &str, version: String, path: &str) -> Self {
@@ -49,6 +52,7 @@ impl Draft {
             version,
             markdown,
             preview: markdown,
+            starts: Default::default(),
             revision: 0,
             saving: false,
             stale: false,
@@ -81,6 +85,7 @@ impl Edits {
         self.visible.is_some()
     }
     pub fn hide(&mut self) {
+        self.notes = Default::default();
         self.find = None;
         self.discard = false;
         if let Some(key) = self.visible.take()
@@ -177,6 +182,9 @@ impl State {
                                 s.edits.drafts.remove(&key);
                             }
                         }
+                        if s.edits.visible.as_ref() == Some(&key) {
+                            s.sync_source_notes()
+                        }
                     }
                 }
             },
@@ -199,33 +207,19 @@ impl State {
         let d = &self.edits.drafts[key];
         let mut target = Comment::file(dir, path, None);
         if !d.preview {
-            let src = &d.text.text;
             let (first, last) = lines.unwrap_or_else(|| {
                 let start = d.text.anchor.min(d.text.focus);
                 let end = d.text.anchor.max(d.text.focus);
-                let first = src[..start].bytes().filter(|&c| c == b'\n').count();
-                let selected = &src[start..end];
-                let extra = selected
-                    .strip_suffix('\n')
-                    .unwrap_or(selected)
-                    .bytes()
-                    .filter(|&c| c == b'\n')
-                    .count();
-                (first, first + extra)
+                let starts = d.starts();
+                let line = |byte| starts.partition_point(|&offset| offset <= byte) - 1;
+                (line(start), line(end.saturating_sub(1).max(start)))
             });
-            let mut rows = src.split('\n').skip(first);
-            let mut quote = String::new();
-            for i in first..=last {
-                let Some(line) = rows.next() else { break };
-                if i != first {
-                    quote.push('\n')
-                }
-                quote.extend(line.chars().take(8000 - quote.len().min(8000)));
-                if quote.len() >= 8000 {
-                    break;
-                }
-            }
-            target = target.lines(first + 1, last + 1).quoted(quote)
+            let Some(quote) = d.quote(first, last) else {
+                return;
+            };
+            target = target
+                .source_lines(dir, path, &d.version, first, last)
+                .quoted(quote.into())
         }
         self.comment(target, tx)
     }
@@ -237,17 +231,17 @@ impl State {
             return;
         };
         let d = &self.edits.drafts[key];
-        let q = find.query.text.to_ascii_lowercase();
+        let q = &find.query.text;
         find.ranges.clear();
-        if !q.is_empty() {
-            find.ranges.extend(
-                d.text
-                    .text
-                    .to_ascii_lowercase()
-                    .match_indices(&q)
-                    .take(2001)
-                    .map(|(i, v)| i..i + v.len()),
-            )
+        if !q.is_empty()
+            && q.len() <= 128 * 1024
+            && let Ok(re) = regex::RegexBuilder::new(&regex::escape(q))
+                .case_insensitive(true)
+                .size_limit(1024 * 1024)
+                .build()
+        {
+            find.ranges
+                .extend(re.find_iter(&d.text.text).take(2001).map(|m| m.range()))
         }
         let caret = d.text.anchor.min(d.text.focus);
         find.index = find
@@ -295,6 +289,7 @@ impl State {
             Key::Command('m') if e.mods.shift => self.comment_lines(None, tx),
             Key::Command('f') => {
                 self.edits.current().preview = false;
+                self.edits.notes.editing = true;
                 self.edits.find.get_or_insert_with(Default::default);
                 tx.focus_when_shown("file-find", true)
             }
@@ -326,6 +321,7 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                     }
                     d.preview = !d.preview;
                     s.edits.find = None;
+                    s.sync_source_notes()
                 }),
         );
     }
@@ -335,7 +331,7 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                 .on_press(|s: &mut State, tx: &mut Tx| s.comment_lines(None, tx)),
         );
     }
-    bar = bar.child(
+    bar = notes::toggle(s, t, bar).child(
         t.icon(
             "file-comment",
             "Comment on selection  ⇧⌘M",
@@ -402,7 +398,7 @@ fn find_bar(t: Theme, f: &Find) -> El {
                 .color(t.ink)
                 .w(0.)
                 .grow(1.)
-                .on_edit(|s: &mut State| &mut s.edits.find.as_mut().unwrap().query)
+                .on_edit_opt(|s: &mut State| Some(&mut s.edits.find.as_mut()?.query))
                 .on_key_preview(State::editor_key)
                 .on_submit(|s: &mut State, tx| s.file_step(1, tx))
                 .on_input_change(State::file_search),
@@ -510,6 +506,9 @@ pub fn view(s: &State, t: Theme) -> El {
                 .color(if d.stale { t.muted } else { t.error }),
         )
     }
+    if s.edits.notes.showing() {
+        return out.child(notes::view(s, t));
+    }
     let mut field = CodeEditor::new(&d.text)
         .key("file-editor")
         .label(format!("File contents: {}", key.1))
@@ -524,7 +523,9 @@ pub fn view(s: &State, t: Theme) -> El {
         .on_change(|s: &mut State, tx| {
             let d = s.edits.current();
             d.revision += 1;
+            d.starts.take();
             d.error = None;
+            s.edits.notes.invalidate();
             s.panel.files.pin_edit();
             if let Some(f) = &mut s.edits.find {
                 f.ranges.clear();
@@ -541,6 +542,11 @@ pub fn view(s: &State, t: Theme) -> El {
             }
             true
         });
+    for &(first, last, _) in &s.edits.notes.items {
+        field = field.gutter_line_fill(
+            rune_kit::code_editor::GutterLineFill::new(first, last).left_bar(2., t.accent),
+        )
+    }
     if let Some(f) = &s.edits.find {
         field = field.text_highlights(f.ranges.iter().take(2000).enumerate().map(|(i, r)| {
             rune::TextHighlight::new(

@@ -105,7 +105,7 @@ impl State {
                         }
                         s.store.dirty = true;
                         if s.drafts.key == key {
-                            s.sync_diff_annotations();
+                            s.sync_annotations();
                             s.thumbnails();
                         } else if s.panel.side_active() && s.children.id() == Some(&key) {
                             s.load_thumbs(Pane::Side)
