@@ -19,9 +19,11 @@ pub struct Board {
     filter: Option<String>,
     menu: Option<Menu>,
     refresh: Option<Instant>,
+    invalidated: Option<Instant>,
     checks: usize,
     drag: Option<(usize, usize)>,
     date: Option<chrono::NaiveDate>,
+    delayed: usize,
     version: u64,
 }
 #[derive(Copy, Clone, PartialEq)]
@@ -34,6 +36,7 @@ enum Menu {
 struct Drag(String);
 struct Edit {
     id: Option<String>,
+    original: Value,
     title: TextEdit,
     notes: TextEdit,
     agent: bool,
@@ -72,6 +75,13 @@ impl Board {
                     .total_cmp(&self.items[*b]["order"].as_f64().unwrap_or_default())
             })
         }
+        self.count_delays();
+    }
+    fn count_delays(&mut self) {
+        self.delayed = self.columns[0]
+            .iter()
+            .filter(|&&n| cards::delayed(&self.items[n], self.date) > 0)
+            .count();
     }
 }
 enum Write {
@@ -105,6 +115,15 @@ impl State {
         if self.board.title != Some("Tasks") {
             return false;
         }
+        if let Some(at) = self.board.invalidated {
+            let wait = at.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                tx.wake_after(wait);
+            } else if !self.board.busy && !self.board.read.is_pending() {
+                self.load_tasks();
+                return false;
+            }
+        }
         if let Some(at) = self.board.refresh {
             let wait = at.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
@@ -112,7 +131,7 @@ impl State {
                 return false;
             }
             self.board.refresh = None;
-            if self.board.plugin["state"] == "loading" {
+            if self.board.plugin["state"] == "loading" || self.stream.offline {
                 self.load_tasks()
             } else {
                 self.board.refresh = Some(Instant::now() + Duration::from_secs(60));
@@ -120,6 +139,7 @@ impl State {
                 let date = Some(Local::now().date_naive());
                 if self.board.date != date {
                     self.board.date = date;
+                    self.board.count_delays();
                     self.board.version += 1;
                     return true;
                 }
@@ -128,8 +148,10 @@ impl State {
         false
     }
     pub fn tasks_changed(&mut self) {
-        if self.board.title == Some("Tasks") && !self.board.busy {
-            self.load_tasks()
+        if self.board.title == Some("Tasks") {
+            self.board
+                .invalidated
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(120));
         }
     }
     pub fn board(&mut self, title: &'static str) {
@@ -152,10 +174,16 @@ impl State {
         self.load_tasks()
     }
     fn load_tasks(&mut self) {
+        let cached = (self.board.invalidated.is_some() && self.board.plugin["state"] == "active")
+            .then(|| self.board.plugin.clone());
+        self.board.invalidated = None;
         self.latest(
             |s| &s.board.read,
             move |api| {
-                let plugin: Value = api.get("/tasks/plugin", &[])?;
+                let plugin: Value = match cached {
+                    Some(p) => p,
+                    None => api.get("/tasks/plugin", &[])?,
+                };
                 let tasks = if matches!(plugin["state"].as_str(), Some("active" | "outdated")) {
                     api.get("/tasks", &[])?
                 } else {
@@ -181,7 +209,13 @@ impl State {
                         _ => None,
                     }
                 }
-                Err(e) => s.board.error = Some(e),
+                Err(e) => {
+                    s.board.error = Some(e);
+                    s.board.refresh = s
+                        .stream
+                        .offline
+                        .then(|| Instant::now() + Duration::from_secs(15));
+                }
             },
         )
     }
@@ -267,6 +301,9 @@ impl State {
         }
     }
     fn edit_task(&mut self, n: Option<usize>, bucket: usize, tx: &mut rune::Tx) {
+        if !self.finish_task_edit() {
+            return;
+        }
         let item = n.map(|n| &self.board.items[n]).unwrap_or(&Value::Null);
         let mut project = item["project"].clone();
         if n.is_none()
@@ -282,6 +319,7 @@ impl State {
         self.board.version += 1;
         self.board.edit = Some(Edit {
             id: item["id"].as_str().map(str::to_owned),
+            original: item.clone(),
             title: TextEdit::new(item["title"].as_str().unwrap_or_default()),
             notes: TextEdit::new(item["notes"].as_str().unwrap_or_default()),
             agent: item["assignee"] == "agent" || n.is_none() && self.prefs.task_assignee == 2,
@@ -294,9 +332,30 @@ impl State {
             tx.scroll_to_bottom(BUCKETS[bucket])
         }
     }
+    fn finish_task_edit(&mut self) -> bool {
+        let Some(e) = &self.board.edit else {
+            return true;
+        };
+        if self.board.busy {
+            return false;
+        }
+        if e.id.is_some() {
+            self.save_task();
+            if self.board.edit.is_some() && !self.board.busy {
+                return false;
+            }
+        } else if !e.title.text.trim().is_empty() {
+            return false;
+        }
+        if !self.board.busy {
+            self.board.edit = None;
+            self.board.version += 1;
+        }
+        true
+    }
     fn save_task(&mut self) {
         let Some(e) = &self.board.edit else { return };
-        if e.title.text.trim().is_empty() {
+        if e.id.is_none() && e.title.text.trim().is_empty() {
             return;
         }
         if e.title.text.encode_utf16().count() > 500 || e.notes.text.encode_utf16().count() > 10_000
@@ -307,19 +366,21 @@ impl State {
         }
         let mut body = json!({"title":e.title.text.trim(),"notes":e.notes.text.trim(),"project":e.project,"bucket":BUCKETS[e.bucket],"assignee":if e.agent{"agent"}else{"user"}});
         self.task(if let Some(id) = &e.id {
-            if let Some(before) = self.board.items.iter().find(|v| v["id"] == *id) {
-                body.as_object_mut()
-                    .unwrap()
-                    .retain(|key, value| match key.as_str() {
-                        "notes" => before[key].as_str().unwrap_or_default() != value,
-                        "assignee" => before[key].as_str().unwrap_or("user") != value,
-                        _ => before[key] != *value,
-                    });
-                if body.as_object().unwrap().is_empty() {
-                    self.board.edit = None;
-                    self.board.version += 1;
-                    return;
-                }
+            // Only patch fields touched in this editor. A live refresh may
+            // have already changed other fields on the same card.
+            let before = &e.original;
+            body.as_object_mut()
+                .unwrap()
+                .retain(|key, value| match key.as_str() {
+                    "title" if value == "" => false,
+                    "notes" => before[key].as_str().unwrap_or_default() != value,
+                    "assignee" => before[key].as_str().unwrap_or("user") != value,
+                    _ => before[key] != *value,
+                });
+            if body.as_object().unwrap().is_empty() {
+                self.board.edit = None;
+                self.board.version += 1;
+                return;
             }
             Write::Change(id.clone(), body)
         } else {
@@ -364,6 +425,7 @@ fn editor(s: &State, t: Theme) -> El {
     if e.id.is_none() {
         return row()
             .w_full()
+            .on_background_press(|_: &mut State| {})
             .px(12.)
             .h(42.)
             .gap(10.)
@@ -376,6 +438,7 @@ fn editor(s: &State, t: Theme) -> El {
     }
     col()
         .w_full()
+        .on_background_press(|_: &mut State| {})
         .gap(10.)
         .padding(12.)
         .radius(10.)

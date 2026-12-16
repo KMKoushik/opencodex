@@ -72,6 +72,9 @@ fn options(s: &State, t: Theme, menu: Menu) -> El {
             move |s: &mut State| {
                 s.board.menu = None;
                 if menu == Menu::Filter {
+                    if !s.finish_task_edit() {
+                        return;
+                    }
                     s.board.filter = (i != 0).then(|| dir.clone().unwrap_or_default());
                     s.board.edit = None;
                     s.board.index(s.prefs.task_assignee)
@@ -101,7 +104,7 @@ fn date(v: &Value) -> Option<chrono::NaiveDate> {
             .date_naive(),
     )
 }
-fn delayed(item: &Value, today: Option<chrono::NaiveDate>) -> i64 {
+pub(super) fn delayed(item: &Value, today: Option<chrono::NaiveDate>) -> i64 {
     today
         .zip(date(&item["time"]["moved"]))
         .map_or(0, |(now, start)| (now - start).num_days().max(0))
@@ -229,7 +232,22 @@ fn meta(s: &State, t: Theme, n: usize, i: usize) -> El {
         && let days = delayed(item, s.board.date)
         && days > 0
     {
-        out = out.child(label(&format!("{days}d delayed"), 11.5, 500., tint(0, t)))
+        let message = if days == 1 {
+            "From yesterday".into()
+        } else {
+            format!("Delayed {days} days")
+        };
+        out = out.child(
+            row()
+                .h(20.)
+                .px(7.)
+                .gap(5.)
+                .radius(5.)
+                .center_y()
+                .fill(t.warning.alpha(0.065))
+                .child(symbol(&glyph::Clock01, 12., t.warning))
+                .child(label(&message, 11.5, 500., t.warning)),
+        )
     }
     if i == 3
         && let (Some(today), Some(day)) = (s.board.date, date(&item["time"]["completed"]))
@@ -457,10 +475,7 @@ fn column(s: &State, t: Theme, i: usize, w: f32) -> El {
 pub(super) fn view(s: &State, t: Theme, space: f32, mut out: El) -> El {
     let b = &s.board;
     let open = b.columns[..3].iter().map(Vec::len).sum::<usize>();
-    let delayed = b.columns[0]
-        .iter()
-        .filter(|&&n| delayed(&b.items[n], b.date) > 0)
-        .count();
+    let delayed = b.delayed;
     let summary = if delayed == 0 {
         format!("{open} open")
     } else {
@@ -478,6 +493,9 @@ pub(super) fn view(s: &State, t: Theme, space: f32, mut out: El) -> El {
             .h(28.)
             .child(label(name, 12., 500., t.secondary))
             .on_press(move |s: &mut State| {
+                if !s.finish_task_edit() {
+                    return;
+                }
                 s.prefs.task_assignee = i as u8;
                 s.board.edit = None;
                 s.board.index(i as u8)
@@ -510,6 +528,11 @@ pub(super) fn view(s: &State, t: Theme, space: f32, mut out: El) -> El {
     let mut columns = row().w(width).h_full().gap(12.).items_start();
     for i in 0..4 {
         columns = columns.child(column(s, t, i, (width - 36.) / 4.))
+    }
+    if b.edit.is_some() {
+        out = out.on_background_press(|s: &mut State| {
+            s.finish_task_edit();
+        });
     }
     out = out.gap(18.).child(header).child(
         row()

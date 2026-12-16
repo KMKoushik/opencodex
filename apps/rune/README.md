@@ -77,7 +77,9 @@ thread at startup, also useful with `--snap`.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
   tasks plugin; external connections report it as unavailable. Filter by
   project or assignee, press Return to keep adding tasks, drag cards between
-  lists or select a title to edit. Start an agent task in its assigned project
+  lists or select a title to edit. Click the board background to save, or press
+  Escape to cancel. Changes from agents refresh the open board automatically.
+  Start an agent task in its assigned project
   and return to the linked chat from its card. Apps opens
   interactive views, run history, linked chats, code and settings. Choose
   an icon or override the model inherited from the creating chat.

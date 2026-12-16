@@ -293,6 +293,7 @@ fn read(
                     s.load_permissions();
                     s.load_inbox();
                     s.refresh_threads();
+                    s.tasks_changed();
                     s.sync_canvas(None, "reconnect");
                     s.refresh_apps();
                     s.children.invalidate(None);
@@ -326,6 +327,13 @@ fn read(
                 let Ok(mut event) = serde_json::from_str::<Event>(body) else {
                     continue;
                 };
+                if event.kind.starts_with("rpc.opencodex.tasks.") {
+                    if tx.send(Box::new(State::tasks_changed)).is_err() {
+                        return false;
+                    }
+                    wake();
+                    continue;
+                }
                 if matches!(
                     event.kind.as_str(),
                     "filesystem.changed" | "vcs.branch.updated"
