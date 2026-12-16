@@ -65,8 +65,10 @@ thread at startup, also useful with `--snap`.
   pinned threads to reorder. The title-bar menu adds rename, fork, compact
   and undo/redo.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
-  tasks plugin; external connections report it as unavailable. The app list
-  opens a canvas preview. Session details are in the title bar, with subagents,
+  tasks plugin; external connections report it as unavailable. Apps opens
+  interactive views, run history, linked chats, code and settings. Choose
+  an icon or override the model inherited from the creating chat.
+  Session details are in the title bar, with subagents,
   files, changes, terminals, browser, side chats and canvases in the right rail.
   The session popover shows context, Git totals, subagent costs, skills and MCP.
   Sign-in uses the system browser and the gateway's OAuth status and code routes.

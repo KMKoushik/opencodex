@@ -1,4 +1,4 @@
-use crate::{State, theme::*, workbench::Page};
+use crate::{State, theme::*};
 use rune::{El, ScrollSpec, TextEdit, TextStyle, col, el, row, text_input};
 use serde_json::{Value, json};
 
@@ -60,18 +60,22 @@ impl State {
     pub fn board(&mut self, title: &'static str) {
         self.close_panel();
         self.hide_terminal();
+        self.apps.reset();
         if self.board.title != Some(title) {
             self.board = Board {
                 title: Some(title),
                 ..Default::default()
             }
         }
+        if title == "Apps" {
+            if !self.apps.ready {
+                self.refresh_apps()
+            }
+            return;
+        }
         self.latest(
             |s| &s.board.read,
             move |api| {
-                if title == "Apps" {
-                    return Ok((Value::Null, api.get::<Vec<Value>>("/apps", &[])?));
-                }
                 let plugin: Value = api.get("/tasks/plugin", &[])?;
                 let tasks = if matches!(plugin["state"].as_str(), Some("active" | "outdated")) {
                     api.get("/tasks", &[])?
@@ -369,64 +373,29 @@ pub fn view(s: &State, t: Theme, space: f32) -> El {
                 .on_press(move |s: &mut State| s.board(title)),
         );
     }
-    if !b.ready {
+    if title == "Apps" {
+        if let Some(view) = crate::apps::view(s, t, space) {
+            return view;
+        }
+    } else if !b.ready {
         return out;
     }
     if title == "Apps" {
-        if b.items.is_empty() {
-            let mut empty = col()
-                .pt(120.)
-                .gap(4.)
-                .items_center()
-                .child(symbol(&glyph::GridView, 25., t.muted))
-                .child(label("No apps yet", 15., 600., t.ink).py(6.));
-            for line in [
-                "An app is a canvas with code behind it that can call OpenCode.",
-                "Ask for one in any chat, for example: “Every day, check open PRs",
-                "and issues in my repo, fix the easy ones, and show me a",
-                "dashboard of what needs my decision.”",
-            ] {
-                empty = empty.child(label(line, 13., 400., t.muted))
-            }
-            return out.child(empty);
+        let mut empty = col()
+            .pt(120.)
+            .gap(4.)
+            .items_center()
+            .child(symbol(&glyph::GridView, 25., t.muted))
+            .child(label("No apps yet", 15., 600., t.ink).py(6.));
+        for line in [
+            "An app is a canvas with code behind it that can call OpenCode.",
+            "Ask for one in any chat, for example: “Every day, check open PRs",
+            "and issues in my repo, fix the easy ones, and show me a",
+            "dashboard of what needs my decision.”",
+        ] {
+            empty = empty.child(label(line, 13., 400., t.muted))
         }
-        return out.child(
-            col()
-                .w_full()
-                .h_full()
-                .key("apps")
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    col()
-                        .w_full()
-                        .growth(Default::default())
-                        .virtual_rows(
-                            b.items.len(),
-                            38.,
-                            |s: &State, n| s.board.items[n]["id"].as_str().unwrap().into(),
-                            move |s: &State, n| {
-                                let a = &s.board.items[n];
-                                let id = a["id"].as_str().unwrap();
-                                let title = a["title"].as_str().unwrap();
-                                let page = Page::Canvas(id.into(), title.into());
-                                button(t, id, title)
-                                    .w_full()
-                                    .h(38.)
-                                    .child(spacer())
-                                    .child(label(
-                                        a["lastRun"]["status"].as_str().unwrap_or(""),
-                                        12.,
-                                        400.,
-                                        t.secondary,
-                                    ))
-                                    .on_press(move |s: &mut State| s.show(page.clone()))
-                            },
-                        )
-                        .virtual_rows_version(b.version),
-                ),
-        );
+        return out.child(empty);
     }
     let plugin = b.plugin["state"].as_str().unwrap_or_default();
     if !matches!(plugin, "active" | "outdated") {

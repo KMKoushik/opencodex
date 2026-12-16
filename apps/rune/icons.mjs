@@ -5,6 +5,8 @@ import { writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { presets } from '../web/src/features/theme/presets.ts';
 import { deriveTokens } from '../web/src/features/theme/theme.ts';
 import { commands, shortcutLabel } from '../web/src/features/shortcuts/commands.ts';
+import { GLYPHS } from '../web/src/features/apps/app-glyphs.ts';
+import { CANVAS_GLYPH_GROUPS } from '../../packages/contracts/src/canvas-glyphs.ts';
 const icons = createRequire(new URL('../web/package.json', import.meta.url))(
   '@hugeicons/core-free-icons',
 );
@@ -19,15 +21,14 @@ buildSync({
 const names =
   `Folder01 FolderOpen Search01 Settings01 DashboardSpeed01 CheckList GridView PencilEdit02
 ArrowLeft02 ArrowRight02 ArrowLeft01 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeftClose PanelRightOpen
-MaximizeScreen MinimizeScreen CommentAdd01 LinkSquare02
+MaximizeScreen MinimizeScreen CommentAdd01 LinkSquare02 Message01 Play
 Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet
 FileEdit Bot BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal
 Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch
 Link01 Layers01 Coins01 FolderGit2 Keyboard PaintBoard Settings02 Sun03 Moon02 Computer`.split(
     /\s+/,
   );
-const output = names.map((name) => {
-  const nodes = icons[name + 'Icon'];
+function geometry(name, nodes) {
   if (!nodes) throw Error(`Missing icon ${name}`);
   const paths = nodes.map(([tag, values]) => {
     const attrs = Object.entries(values)
@@ -36,7 +37,18 @@ const output = names.map((name) => {
     return `<${tag} ${attrs.join(' ')}/>`;
   });
   return `pub static ${name}:rune::Icon=rune::Icon::svg("${name}",r##"<svg viewBox="0 0 24 24" fill="none">${paths.join('')}</svg>"##);`;
-});
+}
+const output = names.map((name) => geometry(name, icons[name + 'Icon']));
+const groups = [];
+for (const [group, keys] of Object.entries(CANVAS_GLYPH_GROUPS)) {
+  const entries = keys.map((key) => {
+    const id = 'app_' + key.replaceAll('-', '_');
+    output.push(geometry(id, GLYPHS[key]));
+    return `("${key}",&${id})`;
+  });
+  groups.push(`("${group}",&[${entries.join(',')}])`);
+}
+output.push(`pub const APP_GROUPS:&[(&str,&[(&str,&rune::Icon)])]=&[${groups.join(',')}];`);
 const dir = new URL('../web/src/features/chat/provider-logos/', import.meta.url);
 output.push("pub fn provider(id:&str)->&'static rune::Icon{match id {");
 for (const file of readdirSync(dir).filter((f) => f.endsWith('.svg'))) {

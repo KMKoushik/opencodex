@@ -9,6 +9,7 @@ use serde_json::Value;
 mod canvases;
 mod files;
 pub use canvases::delete_dialog;
+pub use files::preview::code_line;
 
 #[derive(Clone, PartialEq)]
 pub enum Page {

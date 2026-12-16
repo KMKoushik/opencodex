@@ -268,6 +268,7 @@ fn read(
                     s.load_inbox();
                     s.refresh_threads();
                     s.sync_canvas(None, "reconnect");
+                    s.refresh_apps();
                 }
                 s.invalidate()
             }),
@@ -276,11 +277,18 @@ fn read(
                 let Ok(event) = serde_json::from_str::<serde_json::Value>(body) else {
                     continue;
                 };
-                let Some(id) = event["id"].as_str().map(str::to_owned) else {
-                    continue;
-                };
                 Box::new(move |s| {
-                    s.sync_canvas(Some(&id), event["type"].as_str().unwrap_or_default())
+                    let kind = event["type"].as_str().unwrap_or_default();
+                    if matches!(kind, "source" | "app" | "list") {
+                        s.refresh_apps()
+                    }
+                    if let Some(id) = event["id"].as_str() {
+                        if kind == "app" {
+                            s.refresh_runs(id)
+                        } else {
+                            s.sync_canvas(Some(id), kind)
+                        }
+                    }
                 })
             }
             "opencode" => {

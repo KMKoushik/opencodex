@@ -50,7 +50,9 @@ impl State {
         if self.api.is_none() || self.settings.busy {
             return;
         }
-        self.close_panel();
+        if self.apps.detail.is_none() {
+            self.close_panel()
+        }
         self.hide_terminal();
         self.settings = Settings {
             section,
@@ -385,13 +387,13 @@ fn heading(t: Theme, name: &str) -> El {
         .child(label(name, 13., 600., t.ink))
         .child(spacer())
 }
-fn section(t: Theme, name: &str) -> El {
+pub(crate) fn section(t: Theme, name: &str) -> El {
     group(t).child(heading(t, name))
 }
 fn field(t: Theme, name: &str, hint: &str) -> El {
     setting(t, name, hint, el())
 }
-fn setting(t: Theme, name: &str, hint: &str, control: El) -> El {
+pub(crate) fn setting(t: Theme, name: &str, hint: &str, control: El) -> El {
     let mut copy = col()
         .w(0.)
         .grow(1.)

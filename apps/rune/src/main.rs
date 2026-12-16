@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod apps;
 mod board;
 mod browser;
 mod chat;
@@ -30,6 +31,7 @@ struct State {
     link_read: rune::Latest<Update>,
     details: details::Details,
     board: board::Board,
+    apps: apps::Apps,
     hero: Pixels,
     history: Vec<(usize, Option<Thread>)>,
     future: Vec<(usize, Option<Thread>)>,
@@ -79,6 +81,7 @@ impl State {
             link_read: Default::default(),
             details: Default::default(),
             board: Default::default(),
+            apps: Default::default(),
             history: vec![],
             future: vec![],
             hero: Pixels::from_rgba(hw, hh, hbytes),
@@ -145,6 +148,7 @@ impl State {
                     s.status = status;
                     let focused = s.sidebar.focused;
                     s.sidebar = sidebar;
+                    s.refresh_apps();
                     s.sidebar.restore(&s.prefs);
                     s.sidebar.focused = focused;
                     s.sync_sidebar();
@@ -246,6 +250,9 @@ impl State {
             return;
         }
         if self.board.title.is_some() {
+            if self.board.title == Some("Apps") && self.apps.detail.is_some() {
+                return self.board("Apps");
+            }
             self.board = Default::default();
             self.close_panel();
             return;
@@ -272,6 +279,7 @@ impl State {
         self.leave_settings();
         self.link_read.cancel();
         self.board = Default::default();
+        self.apps.reset();
         self.close_panel();
         self.reset_canvas_tabs();
         self.generation += 1;
@@ -300,6 +308,10 @@ impl State {
         let mut changed = self.poll_terminal(tx);
         changed |= self.poll_browser(tx);
         for update in [
+            self.apps.read.take(),
+            self.apps.detail_read.take(),
+            self.apps.preview.take(),
+            self.apps.logs.take(),
             self.snapshot.take(),
             self.sidebar.live_read.take(),
             self.sidebar.focus_read.take(),
@@ -425,6 +437,11 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         );
         if s.panel.active() {
             root = root.child(workbench::panel(s, t, panel_width))
+        }
+        if page == "Apps"
+            && let Some(dialog) = apps::dialog(s, t, cx.window_size())
+        {
+            return root.child(dialog);
         }
         return sidebar::overlay(s, t, cx, root);
     }
@@ -628,6 +645,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.app_key(e) {
+            return true;
+        }
         if s.canvas_key(e, tx) {
             return true;
         }

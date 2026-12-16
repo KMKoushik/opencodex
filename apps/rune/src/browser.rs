@@ -47,6 +47,19 @@ fn allowed(input: &str) -> bool {
     })
 }
 impl Browser {
+    // A native child is above the Rune surface. Show its last frame instead
+    // while an app dialog owns pointer and keyboard interaction.
+    pub fn freeze(&self, wake: rune::Waker) {
+        if !self.snap
+            && let Some(web) = &self.web
+        {
+            let updates = self.updates.clone();
+            opencodex_webkit::snapshot(web, None, move |png| {
+                updates.lock().unwrap().frame = png;
+                wake()
+            })
+        }
+    }
     pub fn new(headless: bool, canvas: Option<Canvas>) -> Self {
         Self {
             url: canvas
@@ -167,10 +180,11 @@ pub fn view(s: &State, t: Theme) -> El {
         .w_full()
         .h(0.)
         .grow(1.);
-    if let Some(host) = &b.host {
+    if let Some(host) = &b.host
+        && !s.apps.dialog_open()
+    {
         slot = slot.native_view(host)
-    }
-    if let Some(frame) = &b.frame {
+    } else if let Some(frame) = &b.frame {
         slot = slot.pixels_fit(frame, rune::SurfaceFit::Fit)
     }
     out.child(slot.on_layout_tx(move |s: &mut State, [_, _, w, h], tx| {

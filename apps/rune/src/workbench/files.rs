@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 mod diff;
-mod preview;
+pub(super) mod preview;
 pub(super) use preview::Document;
 
 impl Page {

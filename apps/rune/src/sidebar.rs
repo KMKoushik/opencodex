@@ -642,7 +642,18 @@ pub fn view(s: &State, t: Theme) -> El {
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
         )
         .child(nav("tasks", "Tasks", &glyph::CheckList).on_press(|s: &mut State| s.board("Tasks")))
-        .child(nav("apps", "Apps", &glyph::GridView).on_press(|s: &mut State| s.board("Apps")))
+        .child(
+            nav("apps", "Apps", &glyph::GridView)
+                .fill(
+                    if s.board.title == Some("Apps") && s.apps.detail.is_none() {
+                        t.selected
+                    } else {
+                        t.under
+                    },
+                )
+                .on_press(|s: &mut State| s.board("Apps")),
+        )
+        .child(crate::apps::sidebar(s, t))
         .child(el().h(12.))
         .child(
             row()

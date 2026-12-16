@@ -4,6 +4,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../packages/canvas/src/annotation-overlay.ts");
     println!("cargo:rerun-if-changed=../web/src/features/chat/provider-logos");
     println!("cargo:rerun-if-changed=../web/src/features/theme");
+    println!("cargo:rerun-if-changed=../web/src/features/apps/app-glyphs.ts");
+    println!("cargo:rerun-if-changed=../../packages/contracts/src/canvas-glyphs.ts");
     println!("cargo:rerun-if-changed=../web/src/features/shortcuts/commands.ts");
     println!("cargo:rerun-if-changed=../../bun.lock");
     let status = Command::new("node")

@@ -35,6 +35,7 @@ const PORT: &str = r#"
 
 enum Command {
     Input(String),
+    Running(Value),
     Sync,
     Theme(Value),
     Post(Value),
@@ -259,6 +260,15 @@ fn reply(call: u64, result: Result<Value>) -> Value {
 impl Worker {
     fn process(&mut self, cmd: Command, emit: &impl Fn(Output)) -> Result<()> {
         let raw = match cmd {
+            Command::Running(names) => {
+                if names != self.running {
+                    self.running = names;
+                    if self.ready {
+                        post(json!({"type":"running","names":self.running}), emit)
+                    }
+                }
+                return Ok(());
+            }
             Command::Sync => unreachable!(),
             Command::Post(mut msg) => {
                 if msg["type"] == "annotate" {
@@ -476,6 +486,15 @@ impl Worker {
             }
         }
         Ok(())
+    }
+}
+impl Browser {
+    pub fn running(&self, apps: &[Value]) {
+        if let Some(c) = &self.canvas
+            && let Some(app) = apps.iter().find(|a| a["id"] == c.id)
+        {
+            c.enqueue(Command::Running(app["running"].clone()))
+        }
     }
 }
 impl State {
