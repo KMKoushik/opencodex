@@ -168,6 +168,8 @@ thread at startup, also useful with `--snap`.
   Zoom images or play video in-window. PDF pages scroll continuously. Enter a
   page number, use the arrows, zoom, rotate or download the original. Rasterization
   runs one page at a time, with a 48 MiB cache target and a 64 MiB input limit.
+  Zooming in refines low-resolution pages. Documents up to 16 MiB and 1,024
+  pages keep relative paper sizes and orientations across cache evictions.
   The virtual DOCX preview
   supports headings, styled runs, lists, nested tables, embedded raster images
   and ⌘F. It reflows content rather than reproducing Word's print layout.
