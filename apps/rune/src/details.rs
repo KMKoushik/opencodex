@@ -17,7 +17,7 @@ pub struct Details {
     pub cost_read: rune::Latest<Update>,
     cost: Option<Result<Costs>>,
     cancel: Arc<AtomicBool>,
-    auth: Option<Auth>,
+    auth: HashMap<String, Auth>,
 }
 impl Drop for Details {
     fn drop(&mut self) {
@@ -30,16 +30,35 @@ struct Data {
     skills: Result<Vec<Value>>,
     canvases: Result<Vec<Value>>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Start,
+    Status,
+    Complete,
+    Cancel,
+}
+#[derive(Default)]
 struct Auth {
-    server: String,
+    owner: Arc<()>,
     path: String,
     url: String,
     open: bool,
     paste: bool,
+    code_mode: bool,
+    pasting: bool,
     code: TextEdit,
     next: Option<Instant>,
-    busy: bool,
+    busy: Option<Action>,
+    retries: u8,
     error: Option<String>,
+}
+impl Auth {
+    fn failed(&mut self, error: String) {
+        *self = Self {
+            error: Some(error),
+            ..Default::default()
+        }
+    }
 }
 #[derive(Default)]
 struct Costs {
@@ -127,7 +146,24 @@ impl State {
                     }),
                 })
             },
-            |s, r| s.details.data = r.ok(),
+            |s, r| {
+                if let Ok(Data {
+                    servers: Ok(servers),
+                    ..
+                }) = &r
+                    && !s.details.auth.is_empty()
+                {
+                    let pending: HashSet<_> = servers
+                        .iter()
+                        .filter(|v| v["status"]["status"] == "needs_auth")
+                        .filter_map(|v| v["name"].as_str())
+                        .collect();
+                    s.details
+                        .auth
+                        .retain(|name, _| pending.contains(name.as_str()))
+                }
+                s.details.data = r.ok()
+            },
         )
     }
     fn context(&self) -> (Option<f32>, String) {
@@ -161,35 +197,39 @@ impl State {
         if self
             .details
             .auth
-            .as_ref()
-            .is_some_and(|a| a.busy || !a.path.is_empty())
+            .get(&server)
+            .is_some_and(|a| a.busy.is_some() || !a.path.is_empty())
         {
             return;
         }
         let dir = self.directory().unwrap_or_default().to_owned();
-        let cancel = self.details.cancel.clone();
-        self.details.auth = Some(Auth {
-            server: server.clone(),
-            path: String::new(),
-            url: String::new(),
-            open: false,
-            paste: false,
-            code: Default::default(),
-            next: None,
-            busy: true,
-            error: None,
-        });
+        let auth = Auth {
+            busy: Some(Action::Start),
+            ..Default::default()
+        };
+        let owner = auth.owner.clone();
+        let name = server.clone();
+        self.details.auth.insert(name.clone(), auth);
         self.request(
             move |api| {
                 let v = api.post("/mcp/sign-in", json!({"directory":dir,"server":server}))?;
                 let url = v["url"].as_str().ok_or("Missing browser address")?;
-                if !url.starts_with("https://") && !url.starts_with("http://") {
+                if !url::Url::parse(url)
+                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+                {
                     return Err("Invalid browser address".into());
                 }
                 let part = |key: &str| {
                     v[key]
                         .as_str()
-                        .map(|v| form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>())
+                        .filter(|v| {
+                            !matches!(*v, "" | "." | "..") && v.encode_utf16().count() <= 512
+                        })
+                        .map(|v| {
+                            form_urlencoded::byte_serialize(v.as_bytes())
+                                .collect::<String>()
+                                .replace('+', "%20")
+                        })
                         .ok_or("Invalid authorization attempt")
                 };
                 Ok((
@@ -199,105 +239,145 @@ impl State {
                         part("attemptID")?
                     ),
                     url.to_owned(),
-                    v["paste"] == true || v["mode"] == "code",
+                    v["paste"] == true,
+                    v["mode"] == "code",
                 ))
             },
             move |s, r| {
-                if cancel.load(Ordering::Relaxed) {
+                let Some(a) = s
+                    .details
+                    .auth
+                    .get_mut(&name)
+                    .filter(|a| Arc::ptr_eq(&owner, &a.owner))
+                else {
                     return;
-                }
-                let Some(a) = &mut s.details.auth else { return };
-                a.busy = false;
+                };
+                a.busy = None;
                 match r {
                     Err(e) => a.error = Some(e),
-                    Ok((path, url, paste)) => {
+                    Ok((path, url, paste, code_mode)) => {
                         a.path = path;
                         a.url = url;
                         a.open = true;
                         a.paste = paste;
+                        a.code_mode = code_mode;
+                        a.pasting = code_mode;
                         a.next = Some(Instant::now())
                     }
                 }
             },
         )
     }
-    pub fn poll_sign_in(&mut self, tx: &mut Tx) {
-        let Some(a) = &mut self.details.auth else {
-            return;
-        };
-        if std::mem::take(&mut a.open)
-            && !self.headless
-            && let Err(e) = tx.open_url_redacted(&a.url)
-        {
-            a.error = Some(e.to_string())
-        }
-        if let Some(at) = a.next
-            && !a.busy
-        {
-            if at <= Instant::now() {
-                self.auth_action("status")
-            } else {
-                tx.wake_after(at.saturating_duration_since(Instant::now()))
+    pub fn poll_sign_in(&mut self, tx: &mut Tx) -> bool {
+        let mut due = Vec::new();
+        for (name, a) in &mut self.details.auth {
+            if std::mem::take(&mut a.open)
+                && !self.headless
+                && let Err(e) = tx.open_url_redacted(&a.url)
+            {
+                a.error = Some(e.to_string())
+            }
+            if let Some(at) = a.next {
+                let wait = at.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    due.push(name.clone())
+                } else {
+                    tx.wake_after(wait)
+                }
             }
         }
+        let changed = !due.is_empty();
+        for name in due {
+            self.auth_action(&name, Action::Status)
+        }
+        changed
     }
-    fn auth_action(&mut self, action: &'static str) {
+    fn auth_action(&mut self, name: &str, action: Action) {
         let dir = self.directory().unwrap_or_default().to_owned();
-        let Some(a) = &mut self.details.auth else {
+        let Some(a) = self.details.auth.get_mut(name) else {
             return;
         };
-        if a.busy || a.path.is_empty() {
+        if a.busy.is_some_and(|op| op != Action::Status) || a.path.is_empty() {
             return;
         }
-        let code = a.code.text.trim().to_string();
-        if action == "complete" && code.is_empty() {
-            return;
+        let mut code = String::new();
+        if action == Action::Complete {
+            let value = a.code.text.trim();
+            if value.is_empty() {
+                return;
+            }
+            if value.encode_utf16().take(8193).count() > 8192 {
+                a.error = Some("Paste the full address from your browser’s address bar.".into());
+                return;
+            }
+            code = value.to_owned()
         }
+        // Cancel and Finish supersede a pending status read. A late response
+        // must never settle a newer attempt or a different details popover.
+        a.owner = Arc::new(());
+        let owner = a.owner.clone();
+        let name = name.to_owned();
         let path = a.path.clone();
-        let cancel = self.details.cancel.clone();
-        a.busy = true;
+        a.busy = Some(action);
         a.next = None;
-        if action != "status" {
+        if action != Action::Status {
+            a.retries = 0;
             a.error = None
         }
         self.request(
             move |api| match action {
-                "complete" => api.post(
+                Action::Complete => api.post(
                     &format!("{path}/complete"),
                     json!({"directory":dir,"code":code}),
                 ),
-                "cancel" => api.delete(&format!(
+                Action::Cancel => api.delete(&format!(
                     "{path}?{}",
                     form_urlencoded::Serializer::new(String::new())
                         .append_pair("directory", &dir)
                         .finish()
                 )),
-                _ => api.get(&path, &[("directory", &dir)]),
+                Action::Status => api.get(&path, &[("directory", &dir)]),
+                Action::Start => unreachable!(),
             },
             move |s, r| {
-                if cancel.load(Ordering::Relaxed) {
+                let Some(a) = s
+                    .details
+                    .auth
+                    .get_mut(&name)
+                    .filter(|a| Arc::ptr_eq(&a.owner, &owner))
+                else {
                     return;
-                }
-                let Some(a) = &mut s.details.auth else { return };
-                a.busy = false;
+                };
+                a.busy = None;
                 match r {
-                    Err(e) => a.error = Some(e),
-                    Ok(v) if action == "cancel" || v["status"] == "complete" => {
-                        s.details.auth = None;
-                        s.load_details()
+                    Err(_) if action == Action::Status && a.retries < 2 => {
+                        a.next = Some(Instant::now() + Duration::from_secs(1 << a.retries));
+                        a.retries += 1
                     }
-                    Ok(v) if action == "complete" || v["status"] == "pending" => {
+                    Err(e) if action == Action::Status => a.failed(e),
+                    Err(e) => {
+                        a.error = Some(e);
                         a.next = Some(Instant::now() + Duration::from_secs(1))
                     }
-                    Ok(v) => {
-                        a.path.clear();
-                        a.error = Some(
-                            v["message"]
-                                .as_str()
-                                .unwrap_or("Sign-in expired. Try again.")
-                                .into(),
-                        )
+                    Ok(_) if action == Action::Cancel => {
+                        s.details.auth.remove(&name);
                     }
+                    Ok(_) if action == Action::Complete => a.next = Some(Instant::now()),
+                    Ok(v) if v["status"] == "complete" => {
+                        s.details.auth.remove(&name);
+                        s.reload_details()
+                    }
+                    Ok(v) if v["status"] == "pending" => {
+                        a.retries = 0;
+                        a.next = Some(Instant::now() + Duration::from_secs(1))
+                    }
+                    Ok(v) if v["status"] == "expired" => {
+                        a.failed("The sign-in timed out. Try again.".into())
+                    }
+                    Ok(v) => a.failed(format!(
+                        "Sign-in failed: {}",
+                        v["message"].as_str().unwrap_or("Unknown sign-in status.")
+                    )),
                 }
             },
         )
@@ -320,76 +400,168 @@ fn pair(t: Theme, k: &str, v: &str) -> El {
         .child(label(v, 12., 400., t.secondary))
 }
 fn auth(s: &State, t: Theme, name: &str) -> El {
-    let mut out = col().w_full().gap(4.);
-    if let Some(a) = &s.details.auth {
-        if a.server != name {
-            return out;
-        }
-        if let Some(e) = &a.error {
-            out = out.child(note(t, e).color(t.error))
-        }
-        if !a.path.is_empty() {
-            out = out
-                .child(note(t, "Waiting for sign-in in your browser…"))
+    let mut out = col().w_full().gap(6.);
+    let button = |key: &str, title: &str| {
+        t.button(&format!("{key}-{name}"), title)
+            .h(28.)
+            .center()
+            .child(label(title, 12., 400., t.ink))
+    };
+    let link = |key: &str, title: &str, color: rune::Color| {
+        t.button(&format!("{key}-{name}"), title)
+            .h(18.)
+            .px(0.)
+            .child(
+                col()
+                    .child(label(title, 12., 400., color))
+                    .child(el().w_full().h(1.).fill(color.alpha(0.6))),
+            )
+    };
+    let auth = s.details.auth.get(name);
+    let Some(a) = auth.filter(|a| !a.path.is_empty()) else {
+        let busy = auth.is_some_and(|a| a.busy.is_some());
+        let (title, width) = if let Some(e) = auth.and_then(|a| a.error.as_ref()) {
+            out = out.child(note(t, e).color(t.error));
+            ("Try again", 73.)
+        } else if busy {
+            ("Starting…", 78.)
+        } else {
+            ("Sign in", 59.)
+        };
+        let server = name.to_owned();
+        return out.child(
+            button("signin", title)
+                .w(width)
+                .border(1., t.border)
+                .disabled(busy)
+                .fill(t.hover)
+                .on_press(move |s: &mut State| s.sign_in(server.clone())),
+        );
+    };
+    let busy = matches!(a.busy, Some(Action::Complete | Action::Cancel));
+    let open = name.to_owned();
+    let cancel = open.clone();
+    out = out
+        .child(note(
+            t,
+            if a.code_mode {
+                "Sign in in your browser, then paste the code it shows."
+            } else {
+                "Waiting for sign-in in your browser…"
+            },
+        ))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(link("reopen-auth", "Open sign-in page", t.ink).on_press(
+                    move |s: &mut State| {
+                        if let Some(a) = s.details.auth.get_mut(&open) {
+                            a.open = true
+                        }
+                    },
+                ))
                 .child(
-                    t.button("reopen-auth", "Open browser")
-                        .child(label("Open browser ↗", 12., 500., t.ink))
-                        .on_press(|s: &mut State| {
-                            if let Some(a) = &mut s.details.auth {
-                                a.open = true
-                            }
-                        }),
-                );
-            if a.paste {
-                out = out.child(
-                    text_input(&a.code, TextStyle::new(12., 400.))
-                        .key("auth-code")
-                        .label("Sign-in code")
-                        .placeholder("Paste code or redirect address", t.muted)
-                        .w_full()
-                        .h(30.)
-                        .px(8.)
-                        .color(t.ink)
-                        .border(1., t.border)
-                        .radius(6.)
-                        .on_edit(|s: &mut State| &mut s.details.auth.as_mut().unwrap().code)
-                        .on_submit(|s: &mut State, _| s.auth_action("complete")),
-                )
-            }
-            let mut buttons = row().w_full();
-            if a.paste {
-                buttons = buttons.child(
-                    t.button("finish-auth", "Continue")
-                        .child(label("Continue", 12., 500., t.ink))
-                        .on_press(|s: &mut State| s.auth_action("complete")),
-                )
-            }
-            if a.error.is_some() {
-                buttons = buttons.child(
-                    t.button("check-auth", "Retry")
-                        .child(label("Retry", 12., 500., t.ink))
-                        .on_press(|s: &mut State| s.auth_action("status")),
-                )
-            }
-            return out.child(
-                buttons.child(
-                    t.button("cancel-auth", "Cancel")
-                        .child(label("Cancel", 12., 500., t.secondary))
-                        .on_press(|s: &mut State| s.auth_action("cancel")),
+                    button("cancel-auth", "Cancel")
+                        .disabled(busy)
+                        .on_press(move |s: &mut State| s.auth_action(&cancel, Action::Cancel)),
                 ),
-            );
-        }
-        if a.busy {
-            return out.child(note(t, "Starting…"));
-        }
+        );
+    if a.pasting {
+        let mut form = col()
+            .pt(6.)
+            .w(if a.code_mode { 212. } else { 262. })
+            .gap(6.);
+        let (title, hint) = if a.code_mode {
+            ("Sign-in code", "Code")
+        } else {
+            form = form.child(note(
+                t,
+                "If the browser shows a page that can’t load, copy its address and paste it here.",
+            ));
+            (
+                "Address from the browser",
+                "http://127.0.0.1:…/callback?code=…",
+            )
+        };
+        let edit = name.to_owned();
+        let submit = edit.clone();
+        let finish = edit.clone();
+        let change = edit.clone();
+        let disabled = busy || a.code.text.trim().is_empty();
+        out = out.child(
+            form.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .child(
+                        text_input(&a.code, TextStyle::new(12., 400.))
+                            .single_line()
+                            .key(format!("auth-code-{name}"))
+                            .label(title)
+                            .placeholder(hint, t.muted)
+                            .w(0.)
+                            .grow(1.)
+                            .h(28.)
+                            .px(8.)
+                            .py(6.)
+                            .color(t.ink)
+                            .fill(t.hover)
+                            .border(1., t.border)
+                            .radius(6.)
+                            .disabled(busy)
+                            .on_edit_opt(move |s: &mut State| {
+                                Some(&mut s.details.auth.get_mut(&edit)?.code)
+                            })
+                            .on_input_change(move |s: &mut State, _| {
+                                if let Some(a) = s.details.auth.get_mut(&change) {
+                                    a.error = None
+                                }
+                            })
+                            .on_submit(move |s: &mut State, _| {
+                                s.auth_action(&submit, Action::Complete)
+                            }),
+                    )
+                    .child(
+                        button(
+                            "finish-auth",
+                            if a.busy == Some(Action::Complete) {
+                                "Finishing…"
+                            } else {
+                                "Finish"
+                            },
+                        )
+                        .w(if a.busy == Some(Action::Complete) {
+                            84.
+                        } else {
+                            54.
+                        })
+                        .border(1., t.border)
+                        .disabled(disabled)
+                        .opacity(if disabled { 0.5 } else { 1. })
+                        .fill(t.hover)
+                        .on_press(move |s: &mut State| s.auth_action(&finish, Action::Complete)),
+                    ),
+            ),
+        );
+    } else if a.paste {
+        let paste = name.to_owned();
+        out = out.child(
+            link("paste-auth", "Browser can’t reach this computer?", t.muted).on_press(
+                move |s: &mut State| {
+                    if let Some(a) = s.details.auth.get_mut(&paste) {
+                        a.pasting = true
+                    }
+                },
+            ),
+        )
     }
-    let name = name.to_owned();
-    out.child(
-        t.button(&format!("signin-{name}"), "Sign in")
-            .fill(t.hover)
-            .child(label("Sign in", 12., 500., t.ink))
-            .on_press(move |s: &mut State| s.sign_in(name.clone())),
-    )
+    if let Some(e) = &a.error {
+        out = out.child(note(t, e).color(t.error))
+    }
+    out
 }
 pub fn view(s: &State, t: Theme) -> El {
     let d = &s.details;
@@ -663,21 +835,50 @@ pub fn view(s: &State, t: Theme) -> El {
                                     let Some(v) = list.as_ref().ok().and_then(|v| v.get(n)) else {
                                         return col();
                                     };
-                                    let mut body = col().w_full().gap(5.).pb(10.);
+                                    let mut body = col().w_full().gap(6.);
                                     if n > 0 {
-                                        body = body.child(el().w_full().h(1.).fill(t.hover))
+                                        body = body.pt(10.).child(
+                                            el().w_full()
+                                                .h(5.)
+                                                .child(el().w_full().h(1.).fill(t.hover)),
+                                        )
                                     }
                                     let name = v["name"].as_str().unwrap_or_default();
                                     let state = v["status"]["status"].as_str().unwrap_or_default();
-                                    body = body.child(pair(
-                                        t,
-                                        v["title"].as_str().unwrap_or(name),
-                                        if state == "needs_auth" {
-                                            "Needs sign-in"
-                                        } else {
-                                            state
-                                        },
-                                    ));
+                                    let status = match state {
+                                        "needs_auth" => "Needs Sign-In",
+                                        "connected" => "Connected",
+                                        "disabled" => "Disabled",
+                                        "failed" => "Failed",
+                                        _ => state,
+                                    };
+                                    body = body.child(
+                                        row()
+                                            .w_full()
+                                            .h(18.)
+                                            .gap(8.)
+                                            .center_y()
+                                            .child(
+                                                label(
+                                                    v["title"].as_str().unwrap_or(name),
+                                                    12.,
+                                                    400.,
+                                                    if i == 1 { t.secondary } else { t.ink },
+                                                )
+                                                .w(0.)
+                                                .grow(1.),
+                                            )
+                                            .child(label(
+                                                status,
+                                                12.,
+                                                400.,
+                                                if state == "connected" {
+                                                    t.success
+                                                } else {
+                                                    t.secondary
+                                                },
+                                            )),
+                                    );
                                     if let Some(desc) = v["description"].as_str() {
                                         body = body.child(note(t, desc))
                                     }

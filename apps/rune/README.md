@@ -148,7 +148,9 @@ thread at startup, also useful with `--snap`.
   Session details are in the title bar, with subagents,
   files, changes, terminals, browser, side chats and canvases in the right rail.
   The session popover shows context, Git totals, subagent costs, skills and MCP.
-  Sign-in uses the system browser and the gateway's OAuth status and code routes.
+  MCP sign-in opens the system browser. Paste a code when prompted, or use
+  **Browser can’t reach this computer?** to paste the redirect address when
+  the server supports it. Each server tracks its own progress and retries.
   Escape restores an expanded panel, then closes it. ⌘W closes the active document.
   ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
   The wordmark menu links to settings sections. Control+⌘F toggles macOS
