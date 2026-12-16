@@ -1,7 +1,7 @@
 use super::*;
 use crate::docx::Word;
 use base64::prelude::*;
-use rune::{PdfPreview, Pixels, Player, PlayerState, SurfaceFit};
+use rune::{Pixels, Player, PlayerState, SurfaceFit};
 use rune_kit::{
     Markdown, MarkdownStyle,
     syntax::{Highlighter, SyntaxTheme, lang_for_path},
@@ -12,25 +12,10 @@ pub enum Document {
     Diff(Box<diff::Prepared>),
     Directory(Vec<(String, bool)>),
     Image(Pixels),
-    Pdf {
-        bytes: Arc<[u8]>,
-        index: usize,
-        count: usize,
-        image: Pixels,
-    },
+    Pdf(Box<pdf::Book>),
     Video(Player),
     Word(Box<Word>),
     Binary(u64),
-}
-fn pdf(bytes: Arc<[u8]>, index: usize) -> Result<Document> {
-    let pdf = PdfPreview::open(bytes.clone()).map_err(|e| e.to_string())?;
-    let page = pdf.rasterize(index, 1800).map_err(|e| e.to_string())?;
-    Ok(Document::Pdf {
-        bytes,
-        index,
-        count: pdf.page_count(),
-        image: Pixels::from_rgba(page.width, page.height, page.rgba),
-    })
 }
 pub fn load(
     api: &Api,
@@ -67,7 +52,7 @@ pub fn load(
                 .map_err(|e| e.to_string())?;
             Ok(Document::Image(Pixels::from_rgba(w, h, pixels)))
         }
-        Some("pdf") => pdf(api.media(dir, path)?.into(), 0),
+        Some("pdf") => pdf::Book::open(api.media(dir, path)?.into()).map(Document::Pdf),
         Some("video") => {
             let query = form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(params)
@@ -118,31 +103,6 @@ impl State {
             self.show(Page::Document(path, false));
         }
     }
-    fn next_pdf(&mut self, next: bool) {
-        let Some(Document::Pdf {
-            bytes,
-            count,
-            index,
-            ..
-        }) = self.document()
-        else {
-            return;
-        };
-        let index = if next {
-            (index + 1).min(count.saturating_sub(1))
-        } else {
-            index.saturating_sub(1)
-        };
-        let bytes = bytes.clone();
-        self.latest(
-            |s| &s.panel_read,
-            move |_| pdf(bytes, index),
-            |s, res| {
-                s.panel.revision += 1;
-                s.panel.data = Some(res.map(|d| Content::Document(Box::new(d))))
-            },
-        )
-    }
 }
 pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
     if s.edits.active() {
@@ -161,19 +121,7 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| s.comment(target.clone(), tx)),
         )
     }
-    if let Some(doc @ (Document::Image(_) | Document::Pdf { .. })) = s.document() {
-        if let Document::Pdf { index, count, .. } = doc {
-            bar = bar
-                .child(
-                    t.icon("prev-page", "Previous page", &glyph::ArrowLeft02)
-                        .on_press(|s: &mut State| s.next_pdf(false)),
-                )
-                .child(label(&format!("{} / {count}", index + 1), 12., 400., t.ink))
-                .child(
-                    t.icon("next-page", "Next page", &glyph::ArrowRight02)
-                        .on_press(|s: &mut State| s.next_pdf(true)),
-                )
-        }
+    if let Some(Document::Image(_)) = s.document() {
         for (key, value, step) in [("smaller", "−", -0.25), ("larger", "+", 0.25)] {
             bar = bar.child(
                 t.button(key, value)
@@ -334,13 +282,14 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                 .on_press(move |s: &mut State| s.show(Page::Document(path.clone(), false)))
         }),
         Document::Word(doc) => doc.view(t, path, width, false),
-        Document::Image(image) | Document::Pdf { image, .. } => {
+        Document::Pdf(book) => book.view(t, width, s.panel.revision),
+        Document::Image(image) => {
             let (iw, ih) = image.size();
             let w = (width - 28.) * s.panel.files.zoom;
             let h = w * ih as f32 / iw.max(1) as f32;
             let mut picture = el().size(w, h).pixels_fit(image, SurfaceFit::Fit);
             let f = &s.panel.files;
-            if matches!(doc, Document::Image(_)) && f.annotate {
+            if f.annotate {
                 let target = crate::composer::review::Comment::file(&f.directory, path, None);
                 picture=picture.key("image-point").label("Choose an image point").on_press(move|s:&mut State,tx:&mut Tx|{
                     if let Some(pt)=tx.press_point(){
@@ -352,7 +301,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                     }
                 })
             }
-            if matches!(doc, Document::Image(_)) && s.panel.files.zoom <= 1. {
+            if s.panel.files.zoom <= 1. {
                 return col()
                     .w_full()
                     .h(0.)

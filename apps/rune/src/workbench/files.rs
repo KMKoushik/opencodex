@@ -10,6 +10,7 @@ use std::{
 };
 pub(super) mod diff;
 pub(super) mod inline;
+mod pdf;
 pub(super) mod preview;
 pub(super) use preview::Document;
 
@@ -64,6 +65,7 @@ pub struct Workspace {
     compact_tree: bool,
     refreshing: bool,
     pub read: rune::Latest<crate::Update>,
+    pub raster: rune::Latest<crate::Update>,
     pub(super) directory: String,
     changes: bool,
     pub(super) branch: bool,
@@ -430,6 +432,7 @@ impl State {
         f.video_full = false;
         f.annotate = false;
         f.review = Default::default();
+        f.raster.cancel();
         f.zoom = 1.;
         if refresh {
             self.load_tree(true)
@@ -469,6 +472,7 @@ impl State {
                     return;
                 }
                 s.panel.revision += 1;
+                s.panel.files.raster.cancel();
                 if let Ok(Document::Diff(prepared)) = res {
                     s.panel.files.review.adopt(*prepared, s.prefs.diff_split);
                     s.sync_diff_annotations();

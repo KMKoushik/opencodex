@@ -139,7 +139,10 @@ thread at startup, also useful with `--snap`.
   Select lines in either gutter and use the comment button to attach a review
   to the draft. Click a note in the diff to edit it, or × to remove it.
   Switch Markdown to source,
-  zoom images, page PDFs or play video in-window. The virtual DOCX preview
+  zoom images or play video in-window. PDF pages scroll continuously. Enter a
+  page number, use the arrows, zoom, rotate or download the original. Rasterization
+  runs one page at a time, with a 48 MiB cache target and a 64 MiB input limit.
+  The virtual DOCX preview
   supports headings, styled runs, lists, simple tables, embedded raster images
   and ⌘F. It reflows content rather than reproducing Word's print layout.
   Video, PDF and large image streaming require the gateway's local-file support.

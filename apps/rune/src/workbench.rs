@@ -280,6 +280,7 @@ impl State {
         self.panel.remove_canvas = None;
         self.panel.files.video_full = false;
         self.panel.files.read.cancel();
+        self.panel.files.raster.cancel();
         if self.panel.details() {
             self.details = Default::default()
         }
@@ -319,6 +320,7 @@ impl State {
         } else {
             self.edits.hide();
             self.panel_read.cancel();
+            self.panel.files.raster.cancel();
             self.panel.data = None;
         }
         self.panel.revision += 1;

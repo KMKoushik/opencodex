@@ -340,6 +340,7 @@ impl State {
             self.models.take(),
             self.panel_read.take(),
             self.panel.files.read.take(),
+            self.panel.files.raster.take(),
             self.terminal.read.take(),
             self.details.cost_read.take(),
             self.chat.permissions.take(),
