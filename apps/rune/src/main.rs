@@ -724,6 +724,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
 }
 fn main() {
     let mut spec = AppSpec::new("OpenCodex", (1280., 800.), State::new, view);
+    spec.families = ("System Font, Inter", "ui-monospace");
     spec.setup = Some(|s, waker| {
         s.wake = waker;
         if !s.headless {
