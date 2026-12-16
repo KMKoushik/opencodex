@@ -32,9 +32,7 @@ impl State {
         let p = &self.sidebar.projects[i];
         match key {
             "open" => {
-                self.register_project(p.clone());
                 self.new_thread(i);
-                self.refresh_threads()
             }
             "copy" => tx.copy(p.canonical.clone()),
             "close" => self.close_project(i),
@@ -368,10 +366,7 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
                     t.button("add-project", "Add project")
                         .child(symbol(&glyph::PlusSign, 16., t.secondary))
                         .child(label("Add project", 13., 500., t.ink))
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.leave_settings();
-                            s.lookup(true, tx)
-                        }),
+                        .on_press(State::add_folder),
                 ),
         )
         .child(
@@ -396,9 +391,7 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
                 ),
         );
     let mut list = group(t);
-    let mut projects: Vec<_> = s.sidebar.projects.iter().enumerate().collect();
-    projects.sort_by_key(|(_, p)| p.title().to_lowercase());
-    for (i, p) in projects {
+    for (i, p) in s.sidebar.projects.iter().enumerate() {
         if !filter.is_empty()
             && !p.title().to_lowercase().contains(&filter)
             && !p.canonical.to_lowercase().contains(&filter)
@@ -447,6 +440,9 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
                 ("copy", "Copy path"),
                 ("close", "Close project"),
             ] {
+                if id == "close" && !s.sidebar.is_open(i) {
+                    continue;
+                }
                 menu = menu.child(
                     t.button(&format!("project-{id}"), name)
                         .w_full()

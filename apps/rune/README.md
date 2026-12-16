@@ -31,7 +31,9 @@ The development app uses `dev.opencodex.rune` and accepts `opencodex://session/�
 links. It has no update feed. For an offscreen bundle check use
 `"apps/rune/target/OpenCodex Rune.app/Contents/MacOS/OpenCodexRune" --snap /tmp/rune.png`.
 
-Open a folder with ⌘O or search threads with ⌘K. Click a thread or use **+**
+Open a folder with ⌘O or search threads with ⌘K. Type an absolute path or `~/`,
+use Tab to enter a suggested folder and Return to open it. The folder button
+opens the native macOS chooser. Click a thread or use **+**
 beside a project. A new conversation is created on
 first send. Return or ⌘Return sends, Shift+Return inserts a line. Click the model or thinking
 level to change the next prompt. `OPENCODEX_SESSION=ses_…` opens a specific
@@ -74,6 +76,11 @@ thread at startup, also useful with `--snap`.
   reader polls, using byte cursors and keeping the last 64 KiB. **Stop command**
   asks for confirmation and stops only that OpenCode shell. The disclosure
   preference is shared across chats.
+- The sidebar remembers open folders in order and the current selection.
+  Closing the last one returns to the folder form. The project name on a
+  new thread opens a searchable list of recent OpenCode projects, including
+  closed ones. Project images load as they enter view; failed URL icons
+  fall back to the project's initial.
 - New threads have starter prompts. For Git projects, choose **Local** or
   **New worktree** below the composer and search for a starting branch.
   The gateway moves the empty session before the first prompt is sent.

@@ -133,6 +133,9 @@ pub struct Drafts {
     menu: Option<Menu>,
 }
 impl Drafts {
+    pub fn sending(&self) -> bool {
+        self.current.sending
+    }
     pub fn access_busy(&self) -> bool {
         self.changing
     }

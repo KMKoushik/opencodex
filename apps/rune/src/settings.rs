@@ -50,6 +50,7 @@ impl State {
         if self.api.is_none() || self.settings.busy {
             return;
         }
+        self.sidebar.picker.reset();
         if self.apps.detail.is_none() {
             self.suspend_workspace()
         }
@@ -72,6 +73,7 @@ impl State {
     }
     pub fn leave_settings(&mut self) {
         if self.settings.active() {
+            self.sidebar.picker.reset();
             self.settings = Settings {
                 version: self.settings.version + 1,
                 ..Default::default()

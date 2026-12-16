@@ -151,7 +151,7 @@ impl State {
                     let focused = s.sidebar.focused;
                     s.sidebar = sidebar;
                     s.refresh_apps();
-                    s.sidebar.restore(&s.prefs);
+                    let current = s.sidebar.restore(&s.prefs);
                     s.sidebar.focused = focused;
                     s.sync_sidebar();
                     if !s.headless
@@ -159,10 +159,10 @@ impl State {
                     {
                         s.listen();
                     }
-                    if let Some(thread) = selected {
-                        s.open(0, thread)
+                    if let Some((index, thread)) = selected {
+                        s.open(index, thread)
                     } else {
-                        s.new_thread(0)
+                        s.new_thread(current)
                     }
                     if let Some(url) = s.pending_link.take() {
                         s.session_link(&url);
@@ -232,9 +232,6 @@ impl State {
         self.child_reader = false;
         self.thread = None;
         self.project = i;
-        if self.sidebar.ensure_open(i) {
-            self.refresh_threads()
-        }
         self.navigate();
     }
     fn remember(&mut self) {
@@ -274,6 +271,7 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        self.select_folder();
         self.sidebar.seen = Default::default();
         if self.directory() != Some(&self.terminal.directory) {
             self.hide_terminal()
@@ -314,6 +312,7 @@ impl State {
         let mut changed = self.poll_terminal(tx);
         changed |= self.poll_browser(tx);
         for update in [
+            self.sidebar.picker.read.take(),
             self.chat.image_read.take(),
             self.drafts.thumbs.take(),
             self.drafts.side_thumbs.take(),
@@ -446,14 +445,19 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .thread
         .as_ref()
         .map(|v| v.title.as_str())
-        .unwrap_or("New thread");
+        .unwrap_or(if s.directory().is_some() {
+            "New thread"
+        } else {
+            "OpenCodex Dev"
+        });
     if s.settings.active() {
-        return sidebar::overlay(
+        let root = sidebar::overlay(
             s,
             t,
             cx,
             settings::view(s, t, space, cx.window_size().1, root),
         );
+        return sidebar::projects::overlay(s, t, cx, root);
     }
     if let Some(page) = s.board.title {
         bar = bar.child(label(page, 13., 500., t.ink));
@@ -476,7 +480,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         }
         return sidebar::overlay(s, t, cx, root);
     }
-    if s.api.is_some() {
+    if s.api.is_some() && s.directory().is_some() {
         if space - panel_width < 460. {
             bar = bar
                 .gap(4.)
@@ -535,7 +539,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 .child(label("Retry", 13., 500., t.ink))
                 .on_press(State::connect),
         );
-    } else if s.api.is_some() && !s.sidebar.projects.is_empty() {
+    } else if s.api.is_some() && s.directory().is_none() {
+        center = sidebar::projects::welcome(s, t);
+    } else if s.api.is_some() {
         let width = space - panel_width - if s.thread.is_some() { 44. } else { 0. };
         center = chat::view(s, t, width);
     } else {
@@ -668,7 +674,12 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(preview) = chat::prompt::overlay(s, t, cx.window_size()) {
         return root.child(preview);
     }
-    sidebar::overlay(s, t, cx, composer::review::overlay(s, t, cx, root))
+    sidebar::projects::overlay(
+        s,
+        t,
+        cx,
+        sidebar::overlay(s, t, cx, composer::review::overlay(s, t, cx, root)),
+    )
 }
 fn main() {
     let mut spec = AppSpec::new("OpenCodex", (1280., 800.), State::new, view);
@@ -687,7 +698,7 @@ fn main() {
             }
             return true;
         }
-        if s.activity_key(e, tx) {
+        if s.project_key(e, tx) || s.activity_key(e, tx) {
             return true;
         }
         if s.preview_open() {

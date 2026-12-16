@@ -1140,18 +1140,18 @@ pub fn view(s: &State, t: Theme, viewport: f32) -> El {
                 .pb(10.),
             )
             .child(
-                t.button("project-picker", "Choose project")
+                t.button("project-picker", "Switch project")
                     .h(44.)
-                    .border(1., t.hover)
+                    .max_w(width.min(480.))
                     .radius(10.)
                     .child(label(
                         s.sidebar.projects[s.project].title(),
-                        19.,
+                        20.,
                         400.,
                         t.secondary,
                     ))
                     .child(symbol(&glyph::ArrowDown01, 12., t.muted))
-                    .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
+                    .on_press(State::switch_folder),
             );
         if width >= 610. {
             let mut starters = row().w_full().gap(12.).pt(28.);

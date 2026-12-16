@@ -113,10 +113,10 @@
       "color": "#7bb8ff",
       "align": "left",
       "lines": [
-        "Rune + Ghostty VT; workspace.json: drafts, prefs, layouts",
+        "Rune + Ghostty; workspace.json: drafts, folders, prefs, layouts",
         "Node /api; PTY via WS; SSE → UI + macOS notifications",
         "Pipe EOF → child exits; attached gateway stays running",
-        "Web + local HTML tabs, canvas frames ↔ /api workers"
+        "Web + local HTML, canvas ↔ /api; icons ← public HTTP(S)"
       ]
     },
     {

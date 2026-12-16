@@ -20,7 +20,6 @@ pub use side::side_dialog;
 #[derive(Clone, PartialEq)]
 pub enum Page {
     Actions,
-    Project,
     Search(String, Option<String>),
     Children(Option<String>),
     Browser,
@@ -38,7 +37,6 @@ impl Page {
     fn title(&self) -> &str {
         match self {
             Self::Actions => "Thread actions",
-            Self::Project => "Open project",
             Self::Search(..) => "Search threads",
             Self::Children(_) => "Subagents",
             Self::Browser => "Browser",
@@ -138,7 +136,7 @@ fn list(api: &Api, path: &str, query: &[(&str, &str)]) -> Result<Vec<Value>> {
 }
 fn read(api: &Api, page: Page, id: String) -> Result<Content> {
     match page {
-        Page::Search(..) | Page::Project | Page::Actions => unreachable!(),
+        Page::Search(..) | Page::Actions => unreachable!(),
         Page::Children(_) => unreachable!(),
         Page::Browser | Page::Canvas(..) => unreachable!(),
         Page::Terminals => unreachable!(),
@@ -200,46 +198,18 @@ impl State {
         if self.api.is_none() {
             return;
         }
+        if project {
+            self.new_thread(usize::MAX);
+            tx.focus_when_shown("directory", true);
+            return;
+        }
         self.panel.query = Default::default();
-        self.show(if project {
-            Page::Project
-        } else {
-            Page::Search(String::new(), None)
-        });
+        self.show(Page::Search(String::new(), None));
         tx.focus_when_shown("query", true)
     }
     fn submit_lookup(&mut self) {
         let query = self.panel.query.text.trim().to_owned();
-        if self.panel.page != Some(Page::Project) {
-            self.show(Page::Search(query, None));
-            return;
-        }
-        if self.panel.creating || query.is_empty() {
-            return;
-        }
-        self.panel.creating = true;
-        let revision = self.panel.revision;
-        self.request(
-            move |api| {
-                let result = api.post("/projects", serde_json::json!({"directory":query}))?;
-                serde_json::from_value::<crate::sidebar::Project>(result).map_err(|e| e.to_string())
-            },
-            move |s, res| {
-                s.panel.creating = false;
-                let active = s.panel.revision == revision && s.panel.page == Some(Page::Project);
-                match res {
-                    Ok(project) => {
-                        let i = s.register_project(project);
-                        if active {
-                            s.new_thread(i);
-                            s.refresh_threads()
-                        }
-                    }
-                    Err(e) if active => s.panel.data = Some(Err(e)),
-                    _ => {}
-                }
-            },
-        )
+        self.show(Page::Search(query, None));
     }
     fn search(&mut self, query: String, cursor: Option<String>) {
         self.latest(
@@ -376,9 +346,6 @@ impl State {
         }
         if let Page::Search(query, cursor) = page {
             self.search(query, cursor);
-            return;
-        }
-        if page == Page::Project {
             return;
         }
         if page == Page::Browser {
@@ -753,7 +720,7 @@ pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
         bar = bar.child(action(t, "back", "‹ Back", back))
     }
     bar = bar.child(label(page.title(), 14., 600., t.ink).grow(1.));
-    if !matches!(page, Page::Browser | Page::Search(..) | Page::Project) {
+    if !matches!(page, Page::Browser | Page::Search(..)) {
         bar = bar.child(action(t, "reload", "Refresh", page.clone()))
     }
     bar = bar.child(
@@ -772,22 +739,9 @@ pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
         .child(bar);
     match page {
         Page::Actions => return out.child(actions(s, t)),
-        Page::Project | Page::Search(..) => {
-            let project = *page == Page::Project;
-            let placeholder = if project {
-                "Absolute folder path or ~/…"
-            } else {
-                "Search all projects"
-            };
-            let title = if project {
-                if s.panel.creating {
-                    "Opening…"
-                } else {
-                    "Open"
-                }
-            } else {
-                "Search"
-            };
+        Page::Search(..) => {
+            let placeholder = "Search all projects";
+            let title = "Search";
             out = out.child(
                 row()
                     .w_full()
@@ -815,9 +769,6 @@ pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
                             .on_press(State::submit_lookup),
                     ),
             );
-            if project && s.panel.data.is_none() {
-                return out;
-            }
             if let Some(notice) = &s.panel.notice {
                 out = out.child(label(notice, 12., 450., t.muted).wrap().pb(6.))
             }

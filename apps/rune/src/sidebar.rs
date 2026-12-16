@@ -8,11 +8,14 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 mod actions;
+pub mod projects;
 pub use actions::overlay;
 use actions::{Live, Menu, append, merge};
 
 #[derive(Clone, Deserialize)]
 pub struct Project {
+    #[serde(default)]
+    time: ProjectTime,
     pub vcs: Option<String>,
     pub id: String,
     pub canonical: String,
@@ -20,10 +23,14 @@ pub struct Project {
     #[serde(default)]
     pub icon: serde_json::Value,
 }
+#[derive(Clone, Default, Deserialize)]
+struct ProjectTime {
+    active: Option<i64>,
+    updated: Option<i64>,
+}
 impl Project {
-    fn bitmap(&self) -> Option<rune::Pixels> {
-        use base64::prelude::*;
-        let url = self.icon["override"]
+    fn image(&self) -> Option<&str> {
+        self.icon["override"]
             .as_str()
             .filter(|s| !s.is_empty())
             .or_else(|| {
@@ -32,14 +39,7 @@ impl Project {
                 } else {
                     None
                 }
-            })?;
-        let data = url.strip_prefix("data:image/")?.split_once(";base64,")?.1;
-        if data.len() > 4 * 1024 * 1024 {
-            return None;
-        }
-        let bytes = BASE64_STANDARD.decode(data).ok()?;
-        let (w, h, rgba) = rune::raster_rgba_contain(&bytes, 72, 72, Default::default()).ok()?;
-        Some(rune::Pixels::from_rgba(w, h, rgba))
+            })
     }
     pub fn color(&self, default: rune::Color) -> rune::Color {
         crate::settings::COLORS
@@ -112,8 +112,8 @@ struct Page {
 }
 #[derive(Default)]
 struct Group {
+    epoch: u64,
     visible: usize,
-    closed: bool,
     open: bool,
     loading: bool,
     error: Option<String>,
@@ -124,6 +124,7 @@ enum Item {
     Pinned,
     EmptyFocus,
     EmptyInactive,
+    EmptyProjects,
     Project,
     Thread(usize),
     Focus(usize),
@@ -157,20 +158,22 @@ pub struct Sidebar {
     excluded: HashSet<String>,
     filter: Option<Vec<String>>,
     brand_menu: Option<usize>,
-    icons: HashMap<String, rune::Pixels>,
+    icons: projects::Icons,
     busy: bool,
     notice: Option<String>,
     pub focused: bool,
     pub seen: actions::Seen,
     focus: bool,
     pub projects: Vec<Project>,
+    opened: Vec<usize>,
+    pub picker: projects::Picker,
     groups: Vec<Group>,
     rows: Vec<Entry>,
     version: u64,
 }
 
-fn page(api: &Api, project: &str, cursor: Option<&str>) -> Result<Page> {
-    let mut query = vec![("project", project)];
+fn page(api: &Api, scope: (&'static str, String), cursor: Option<&str>) -> Result<Page> {
+    let mut query = vec![(scope.0, scope.1.as_str())];
     if let Some(c) = cursor {
         query.push(("cursor", c));
     }
@@ -178,37 +181,64 @@ fn page(api: &Api, project: &str, cursor: Option<&str>) -> Result<Page> {
 }
 
 impl Sidebar {
-    pub fn ensure_open(&mut self, i: usize) -> bool {
-        let Some(g) = self.groups.get_mut(i) else {
-            return false;
-        };
-        let load = g.page.is_none() && !g.loading;
-        if !g.open || g.closed {
-            g.open = true;
-            g.closed = false;
-            self.rebuild()
+    fn scope(&self, i: usize) -> (&'static str, String) {
+        let p = &self.projects[i];
+        if p.vcs.is_some() {
+            ("project", p.id.clone())
+        } else {
+            ("directory", p.canonical.clone())
         }
-        load
     }
-    pub fn restore(&mut self, prefs: &crate::composer::Preferences) {
+    pub fn restore(&mut self, prefs: &crate::composer::Preferences) -> usize {
         self.focus = prefs.focus;
         self.recheck_pins = true;
         self.excluded = prefs.excluded.iter().cloned().collect();
-        self.rebuild()
+        let index: HashMap<_, _> = self
+            .projects
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, p)| (p.canonical.as_str(), i))
+            .collect();
+        let mut seen = HashSet::new();
+        self.opened = prefs
+            .opened
+            .iter()
+            .filter_map(|path| index.get(path.as_str()).copied())
+            .filter(|i| seen.insert(*i))
+            .collect();
+        let current = prefs
+            .selected
+            .as_ref()
+            .and_then(|path| index.get(path.as_str()))
+            .copied()
+            .unwrap_or(usize::MAX);
+        self.rebuild();
+        current
     }
     pub fn icon(&self, i: usize, _t: Theme, size: f32) -> El {
         let p = &self.projects[i];
-        if let Some(pixels) = self.icons.get(&p.id) {
+        if let Some(pixels) = self.icons.get(i) {
             return el()
                 .size(size, size)
                 .radius(size * 0.25)
                 .pixels_fit(pixels, rune::SurfaceFit::Fit);
         }
-        Self::initial(
+        let fallback = Self::initial(
             p.title(),
             size,
             p.color(rune::Color::srgb(crate::settings::COLORS[0].1)),
-        )
+        );
+        if p.image().is_none() {
+            return fallback;
+        }
+        fallback
+            .key(format!("icon-{i}-{}", self.icons.revision(i)))
+            .on_intersection(Default::default(), move |s: &mut State, e, _| {
+                if e.is_intersecting {
+                    s.fetch_icon(i)
+                }
+            })
     }
     fn initial(name: &str, size: f32, color: rune::Color) -> El {
         let initial = name
@@ -253,9 +283,8 @@ impl Sidebar {
         }
     }
     pub fn replace_project(&mut self, i: usize, p: Project) {
-        self.icons.remove(&p.id);
-        if let Some(bitmap) = p.bitmap() {
-            self.icons.insert(p.id.clone(), bitmap);
+        if self.projects[i].image() != p.image() {
+            self.icons.invalidate(i)
         }
         self.projects[i] = p;
         self.rebuild()
@@ -270,8 +299,8 @@ impl Sidebar {
         }
         self.rebuild();
     }
-    pub fn load(api: &Api) -> Result<(Self, Option<Thread>)> {
-        let mut projects: Vec<Project> = api.get("/projects", &[])?;
+    pub fn load(api: &Api) -> Result<(Self, Option<(usize, Thread)>)> {
+        let projects: Vec<Project> = api.get("/projects", &[])?;
         let mut selected = None;
         if let Ok(id) = std::env::var("OPENCODEX_SESSION") {
             if !id.starts_with("ses_")
@@ -284,19 +313,10 @@ impl Sidebar {
                 .iter()
                 .position(|p| info["projectID"] == p.id)
                 .ok_or("Thread project not available")?;
-            projects.swap(0, index);
-            selected = Some(crate::composer::thread_info(info)?);
+            selected = Some((index, crate::composer::thread_info(info)?));
         }
-        let mut groups: Vec<_> = projects.iter().map(|_| Group::default()).collect();
-        if let Some(first) = projects.first() {
-            groups[0].open = true;
-            groups[0].page = Some(page(api, &first.id, None)?);
-        }
+        let groups: Vec<_> = projects.iter().map(|_| Group::default()).collect();
         let mut sidebar = Self {
-            icons: projects
-                .iter()
-                .filter_map(|p| p.bitmap().map(|v| (p.id.clone(), v)))
-                .collect(),
             projects,
             groups,
             ..Self::default()
@@ -330,10 +350,15 @@ impl Sidebar {
         if self.focus {
             return;
         }
-        for (i, g) in self.groups.iter().enumerate() {
-            if g.closed {
-                continue;
-            }
+        if self.opened.is_empty() {
+            self.rows.push(Entry {
+                key: "no-projects".into(),
+                group: 0,
+                item: Item::EmptyProjects,
+            });
+        }
+        for &i in &self.opened {
+            let g = &self.groups[i];
             let id = &self.projects[i].id;
             let mut push = |key, item| {
                 self.rows.push(Entry {
@@ -381,6 +406,31 @@ impl Sidebar {
     }
 }
 impl State {
+    pub fn select_folder(&mut self) {
+        let sb = &mut self.sidebar;
+        sb.picker.reset();
+        let i = self.project;
+        self.prefs.selected = sb.projects.get(i).map(|p| p.canonical.clone());
+        let Some(group) = sb.groups.get_mut(i) else {
+            return;
+        };
+        if !sb.opened.contains(&i) {
+            sb.opened.insert(0, i);
+            self.prefs.opened = sb
+                .opened
+                .iter()
+                .map(|&n| sb.projects[n].canonical.clone())
+                .collect();
+        }
+        let load = group.page.is_none() && !group.loading;
+        if !group.open {
+            group.open = true;
+            sb.rebuild()
+        }
+        if load {
+            self.refresh_group(i)
+        }
+    }
     pub fn quick_thread(&mut self, n: usize) {
         if let Some((index, e)) = self
             .sidebar
@@ -396,15 +446,17 @@ impl State {
         }
     }
     pub fn close_project(&mut self, i: usize) {
-        self.sidebar.groups[i].closed = true;
+        self.sidebar.groups[i] = Group {
+            epoch: self.sidebar.groups[i].epoch + 1,
+            ..Group::default()
+        };
+        self.sidebar.opened.retain(|&n| n != i);
+        self.prefs
+            .opened
+            .retain(|p| *p != self.sidebar.projects[i].canonical);
         self.sidebar.rebuild();
         if self.project == i {
-            let next = self
-                .sidebar
-                .groups
-                .iter()
-                .position(|g| !g.closed)
-                .unwrap_or(self.sidebar.projects.len());
+            let next = self.sidebar.opened.first().copied().unwrap_or(usize::MAX);
             self.new_thread(next)
         }
     }
@@ -415,17 +467,12 @@ impl State {
             .iter()
             .position(|p| p.id == project.id)
         {
-            self.sidebar.groups[index].open = true;
-            self.sidebar.groups[index].closed = false;
-            self.sidebar.rebuild();
+            self.sidebar.replace_project(index, project);
             return index;
         }
         let index = self.sidebar.projects.len();
         self.sidebar.projects.push(project);
-        self.sidebar.groups.push(Group {
-            open: true,
-            ..Group::default()
-        });
+        self.sidebar.groups.push(Group::default());
         self.sidebar.rebuild();
         index
     }
@@ -441,11 +488,15 @@ impl State {
             return;
         }
         group.loading = true;
-        let id = self.sidebar.projects[i].id.clone();
+        let epoch = group.epoch;
+        let scope = self.sidebar.scope(i);
         self.request(
-            move |api| page(api, &id, None),
+            move |api| page(api, scope, None),
             move |s, result| {
                 let g = &mut s.sidebar.groups[i];
+                if g.epoch != epoch {
+                    return;
+                }
                 g.loading = false;
                 match result {
                     Ok(page) => {
@@ -460,6 +511,9 @@ impl State {
         )
     }
     fn expand(&mut self, i: usize, toggle: bool) {
+        if toggle && !self.sidebar.groups[i].open && i != self.project {
+            return self.new_thread(i);
+        }
         let group = &mut self.sidebar.groups[i];
         if toggle {
             group.open = !group.open;
@@ -482,13 +536,17 @@ impl State {
             return;
         }
         group.loading = true;
+        let epoch = group.epoch;
         let cursor = group.page.as_ref().and_then(|p| p.next.clone());
-        let id = self.sidebar.projects[i].id.clone();
+        let scope = self.sidebar.scope(i);
         self.sidebar.rebuild();
         self.request(
-            move |api| page(api, &id, cursor.as_deref()),
+            move |api| page(api, scope, cursor.as_deref()),
             move |s, result| {
                 let group = &mut s.sidebar.groups[i];
+                if group.epoch != epoch {
+                    return;
+                }
                 group.loading = false;
                 group.error = None;
                 match result {
@@ -520,6 +578,12 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
             .center_y()
             .child(label("Pinned", 12., 500., t.muted)),
         Item::Heading => heading(s, t),
+        Item::EmptyProjects => row().h(32.).pl(8.).center_y().child(label(
+            "Open a project to get started.",
+            12.,
+            400.,
+            t.muted,
+        )),
         Item::EmptyInactive => {
             row()
                 .h(32.)
@@ -535,7 +599,6 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                 .child(label("Nothing needs focus", 13., 400., t.muted))
         }
         Item::Project => {
-            let group = &s.sidebar.groups[i];
             let name = s.sidebar.projects[i].title();
             row()
                 .w_full()
@@ -547,33 +610,31 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                         .grow(1.)
                         .shrink()
                         .min_w(0.)
-                        .child(
-                            if let Some(pixels) = s.sidebar.icons.get(&s.sidebar.projects[i].id) {
-                                el().size(16., 16.).radius(4.).pixels(pixels)
-                            } else {
-                                symbol(
-                                    if group.open {
-                                        &glyph::Folder01
-                                    } else {
-                                        &glyph::ArrowRight01
-                                    },
-                                    16.,
-                                    s.sidebar.projects[i].color(t.secondary),
-                                )
-                            },
-                        )
+                        .child(if s.sidebar.projects[i].icon.is_object() {
+                            s.sidebar.icon(i, t, 16.)
+                        } else {
+                            symbol(
+                                &glyph::Folder01,
+                                16.,
+                                s.sidebar.projects[i].color(t.secondary),
+                            )
+                        })
                         .child(label(name, 13., 400., t.secondary))
                         .on_press(move |s: &mut State| s.expand(i, true)),
                 )
                 .child(
-                    t.icon(&format!("new-{i}"), "New thread", &glyph::Add01)
-                        .group_opacity(0., 1.)
-                        .on_press(move |s: &mut State| s.new_thread(i)),
+                    t.icon(
+                        &format!("new-{i}"),
+                        &format!("New chat in {name}"),
+                        &glyph::Add01,
+                    )
+                    .group_opacity(0., 1.)
+                    .on_press(move |s: &mut State| s.new_thread(i)),
                 )
                 .child(
                     t.icon(
                         &format!("close-project-{i}"),
-                        "Close project",
+                        &format!("Close project {name}"),
                         &glyph::Cancel01,
                     )
                     .group_opacity(0., 1.)
@@ -623,7 +684,7 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                 if group.loading {
                     "Loading…"
                 } else {
-                    "No threads"
+                    "No threads yet"
                 },
                 12.,
                 400.,
@@ -754,11 +815,14 @@ pub fn view(s: &State, t: Theme, leading: f32) -> El {
     }
     header
         .child(
-            nav("new-thread", "New thread", &glyph::PencilEdit02).on_press(|s: &mut State| {
-                if s.directory().is_some() {
-                    s.new_thread(s.project)
-                }
-            }),
+            nav("new-thread", "New thread", &glyph::PencilEdit02)
+                .disabled(s.directory().is_none())
+                .opacity(if s.directory().is_none() { 0.45 } else { 1. })
+                .on_press(|s: &mut State| {
+                    if s.directory().is_some() {
+                        s.new_thread(s.project)
+                    }
+                }),
         )
         .child(
             nav("open-project", "Open project", &glyph::FolderOpen)
