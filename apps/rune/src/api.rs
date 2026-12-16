@@ -26,14 +26,29 @@ pub struct Api {
 }
 
 impl Api {
+    fn launcher() -> Result<Command> {
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let dir = exe.parent().ok_or("Missing executable directory")?;
+        if dir.ends_with("Contents/MacOS") {
+            let resources = dir.parent().unwrap().join("Resources");
+            let mut cmd = Command::new(dir.join("node"));
+            cmd.current_dir(&resources)
+                .arg(resources.join("gateway.mjs"));
+            cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+            Ok(cmd)
+        } else {
+            let mut cmd = Command::new("node");
+            cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
+                .args(["--import", "tsx", "gateway.mjs"]);
+            Ok(cmd)
+        }
+    }
     pub fn connect() -> Result<(Self, Option<Sidecar>)> {
         let (origin, child) = if let Ok(origin) = env::var("OPENCODEX_GATEWAY") {
             (origin, None)
         } else {
             let mut child = Sidecar(
-                Command::new("node")
-                    .current_dir(env!("CARGO_MANIFEST_DIR"))
-                    .args(["--import", "tsx", "gateway.mjs"])
+                Self::launcher()?
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .spawn()

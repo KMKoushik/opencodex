@@ -21,6 +21,8 @@ use theme::*;
 
 type Update = Box<dyn FnOnce(&mut State) + Send>;
 struct State {
+    pending_link: Option<String>,
+    link_read: rune::Latest<Update>,
     details: details::Details,
     board: board::Board,
     hero: Pixels,
@@ -64,6 +66,8 @@ impl State {
             rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/dev-384.png"))
                 .unwrap();
         let mut s = Self {
+            pending_link: std::env::args().find(|v| v.starts_with("opencodex://session/")),
+            link_read: Default::default(),
             details: Default::default(),
             board: Default::default(),
             history: vec![],
@@ -135,6 +139,9 @@ impl State {
                         s.open(0, thread)
                     } else {
                         s.new_thread(0)
+                    }
+                    if let Some(url) = s.pending_link.take() {
+                        s.session_link(&url);
                     }
                 }
                 Err(e) => {
@@ -235,6 +242,7 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        self.link_read.cancel();
         self.board = Default::default();
         self.close_panel();
         self.generation += 1;
@@ -265,6 +273,7 @@ impl State {
         }
         for update in [
             self.snapshot.take(),
+            self.link_read.take(),
             self.models.take(),
             self.panel_read.take(),
             self.details.cost_read.take(),
@@ -525,6 +534,9 @@ fn main() {
         true
     });
     App::new(spec)
+        .on_open_url(|s, url, _| {
+            s.session_link(url);
+        })
         .font_smoothing(rune::FontSmoothing::Off)
         .titlebar(rune::Titlebar::new(40.))
         .chrome(rune::Chrome {

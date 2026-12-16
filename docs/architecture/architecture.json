@@ -114,7 +114,7 @@
       "align": "left",
       "lines": [
         "Rune views + drafts; Ghostty VT; private WebKit children",
-        "Loopback Node gateway: HTTP /api, SSE, visible PTY via WS",
+        "Bundled or attached Node gateway: /api, SSE, PTY via WS",
         "Pipe EOF → child exits; attached gateway stays running",
         "Browser → HTTP(S); read-only canvas → sandboxed frame"
       ]

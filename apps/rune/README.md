@@ -18,7 +18,17 @@ OPENCODEX_GATEWAY=http://127.0.0.1:4310 cargo run --locked --manifest-path apps/
 
 Append `-- --snap /tmp/rune.png --scale 1` for an offscreen frame. Snapshot mode
 waits for initial reads; interactive launch does them on a worker. The binary expects
-the source tree and installed dependencies. See [PLAN.md](PLAN.md) for parity work.
+the source tree and installed dependencies unless packaged. See [PLAN.md](PLAN.md) for parity work.
+
+## Build the standalone app
+
+Run `node apps/rune/package.mjs` from the repository root on macOS with an official
+Node 24 installation (including its LICENSE). This stages a private Node executable,
+the bundled gateway and the release binary in `apps/rune/target/OpenCodex Rune.app`.
+It signs ad hoc by default, or with `RUNE_SIGN_IDENTITY`, then verifies the signature.
+The development app uses `dev.opencodex.rune` and accepts `opencodex://session/…`
+links. It has no update feed. For an offscreen bundle check use
+`"apps/rune/target/OpenCodex Rune.app/Contents/MacOS/OpenCodexRune" --snap /tmp/rune.png`.
 
 Open a folder with ⌘O or search threads with ⌘K. Click a thread or use **+**
 beside a project. A new conversation is created on
@@ -64,5 +74,5 @@ thread at startup, also useful with `--snap`.
 - Usage periods use UTC. The gateway may decline plan limits for an externally
   configured OpenCode service. Appearance follows macOS until changed in settings.
 
-This is a source-tree client. Packaging, updates, remote pairing, notifications,
+Updates, remote pairing, notifications,
 and full web feature parity are still pending.

@@ -559,19 +559,27 @@ impl State {
         }
     }
 }
-pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
-    if let Some(id) = url
-        .strip_prefix("opencodex://session/")
-        .map(|v| v.trim_end_matches('/'))
-        .filter(|v| {
-            !v.is_empty()
-                && v.len() <= 128
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        })
-    {
+impl State {
+    pub fn session_link(&mut self, url: &str) -> bool {
+        let Some(id) = url
+            .strip_prefix("opencodex://session/")
+            .map(|v| v.strip_suffix('/').unwrap_or(v))
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 128
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+        else {
+            return false;
+        };
+        if self.api.is_none() {
+            self.pending_link = Some(url.to_owned());
+            return true;
+        }
         let path = format!("/sessions/{id}");
-        s.request(
+        self.latest(
+            |s| &s.link_read,
             move |api| api.get::<Value>(&path, &[]),
             |s, r| {
                 let result = r.and_then(|v| {
@@ -584,15 +592,22 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
                     Ok((i, composer::thread_info(v)?))
                 });
                 match result {
-                    Ok((i, t)) => s.open(i, t),
+                    Ok((i, t)) => {
+                        s.open(i, t);
+                        s.refresh_threads()
+                    }
                     Err(e) => s.chat.failure = Some(e),
                 }
             },
-        )
-    } else if url.starts_with("http://")
-        || url.starts_with("https://")
-        || url.starts_with("mailto:")
-    {
+        );
+        true
+    }
+}
+pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
+    if s.session_link(url) {
+        return;
+    }
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         if !s.headless
             && let Err(e) = tx.open_url(url)
         {
