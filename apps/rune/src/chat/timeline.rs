@@ -288,12 +288,23 @@ impl Chat {
         self.project(true)
     }
     pub fn tick(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if let Some((_, Some(until))) = &self.copy {
+            let wait = until.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                self.copy = None;
+                self.feedback_version += 1;
+                changed = true
+            } else {
+                tx.wake_after(wait)
+            }
+        }
         if !self.active {
-            return false;
+            return changed;
         }
         let time = now();
         tx.wake_after(Duration::from_millis(1000 - time % 1000));
-        std::mem::replace(&mut self.ticker, time / 1000) != time / 1000
+        std::mem::replace(&mut self.ticker, time / 1000) != time / 1000 || changed
     }
     // A page boundary can split a turn. Reuse the closed history prefix and
     // rebuild only the boundary turn and the latest page on snapshots. Deltas

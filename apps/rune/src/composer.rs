@@ -610,7 +610,7 @@ pub fn provider_icon(id: &str) -> &'static rune::Icon {
         _ => id,
     })
 }
-fn title(value: &str) -> String {
+pub(crate) fn title(value: &str) -> String {
     let mut chars = value.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()

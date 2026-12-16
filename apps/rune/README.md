@@ -48,8 +48,9 @@ thread at startup, also useful with `--snap`.
   live alert while keeping errors in earlier turns. Usage, read receipts and
   sidebar markers update from native events without reloading the transcript.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
-  A detached timeline offers **Jump to latest**. Click a response's copy icon
-  for its original Markdown. Select part of a response to quote it, add a
+  Scrolling near the beginning loads earlier messages. If a page fails, retry
+  it in place. **Jump to latest** resumes following the reply. Hover over a
+  response to copy its original Markdown. Select part of a response to quote it, add a
   comment or ask in a side chat. File selections and image points can also
   be attached to the next message. Review chips above the composer let you
   edit or remove these comments before sending.

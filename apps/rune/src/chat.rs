@@ -75,6 +75,9 @@ pub struct Chat {
     older: Option<String>,
     seeking_revert: bool,
     loading_older: bool,
+    history_error: Option<String>,
+    copy: Option<(String, Option<Instant>)>,
+    feedback_version: u64,
     version: u64,
     expanded: HashSet<String>,
     display: Vec<Display>,
@@ -264,7 +267,7 @@ fn page(
                         m["model"]["id"].as_str().unwrap_or_default(),
                         m["model"]["variant"]
                             .as_str()
-                            .map(|v| format!(" · {v}"))
+                            .map(|v| format!(" · {}", crate::composer::title(v)))
                             .unwrap_or_default()
                     ),
                     "location-switched" => format!(
@@ -384,6 +387,7 @@ impl Chat {
         let missing = boundary.is_some_and(|id| page.before(id));
         if changed {
             self.seeking_revert = missing;
+            self.history_error = None;
             self.clear_overlay();
             if missing || self.info["revert"].is_object() {
                 self.history.clear();
@@ -604,6 +608,8 @@ impl State {
             return;
         };
         chat.loading_older = true;
+        chat.history_error = None;
+        chat.feedback_version += 1;
         let since = side_start(&chat.info);
         let boundary = chat.info["revert"]["messageID"].clone();
         let generation = self.generation;
@@ -617,12 +623,16 @@ impl State {
                 }
                 let chat = scope.get_mut(s);
                 chat.loading_older = false;
+                chat.feedback_version += 1;
                 if chat.older.as_ref() != Some(&anchor)
                     || chat.info["revert"]["messageID"] != boundary
                 {
                     return;
                 }
                 match res {
+                    Ok(p) if p.older.as_ref() == Some(&anchor) => {
+                        chat.history_error = Some("OpenCode repeated a message page.".into());
+                    }
                     Ok(mut p) => {
                         if chat.seeking_revert
                             && let Some(id) = boundary.as_str()
@@ -634,7 +644,7 @@ impl State {
                         chat.older = p.older;
                         chat.project(true);
                     }
-                    Err(e) => chat.failure = Some(e),
+                    Err(e) => chat.history_error = Some(e),
                 }
             },
         );
@@ -651,26 +661,38 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
     let c = scope.get(s);
     if n == 0 {
         if c.older.is_none() {
-            return row().w_full().h(43.).center().child(label(
+            return row().w_full().h(44.).center().child(label(
                 "Beginning of conversation",
                 11.,
                 400.,
                 t.muted,
             ));
         }
-        return t
-            .button("older", "Earlier messages")
-            .child(label(
-                if c.loading_older {
-                    "Loading…"
-                } else {
-                    "Load earlier messages"
-                },
-                13.,
-                500.,
-                t.secondary,
-            ))
-            .on_press(move |s: &mut State| s.older(scope));
+        let mut header = row().w_full().h(44.).center().no_scroll_anchor();
+        if let Some(e) = &c.history_error {
+            return header.child(
+                t.button("older", "Retry loading history")
+                    .help(e.clone())
+                    .child(label("Retry loading history", 13., 500., t.secondary))
+                    .on_press(move |s: &mut State| s.older(scope)),
+            );
+        }
+        if c.loading_older {
+            header = header.child(label("Loading earlier messages…", 11., 400., t.muted))
+        }
+        let session = scope.id(s).to_owned();
+        let root = format!("timeline-{session}");
+        let spec = rune::IntersectionSpec::new()
+            .root(root)
+            .root_margin([196., 0., 0., 0.]);
+        return header.on_intersection(spec, move |s: &mut State, entry, _| {
+            if entry.is_intersecting
+                && scope.id(s) == session
+                && scope.get(s).history_error.is_none()
+            {
+                s.older(scope)
+            }
+        });
     }
     let Some(display) = c.display.get(n - 1) else {
         return col();
@@ -680,6 +702,11 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
     };
     let Some(b) = c.block(*i) else { return col() };
     let expanded = c.expanded.contains(&b.key);
+    let feedback = c
+        .copy
+        .as_ref()
+        .filter(|(k, _)| k == &b.key)
+        .map(|(_, end)| end.is_some());
     let body = c
         .live
         .get(&b.key)
@@ -700,17 +727,17 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                 s.prefs.contrast,
             ),
             width.to_bits(),
-            (*answer, c.find.as_ref().map(|f| f.current)),
+            (*answer, c.find.as_ref().map(|f| f.current), feedback),
         ),
         || {
             let matches = c.find.as_ref().map(|f| f.highlights(b)).unwrap_or_default();
-            let item = col().w_full().pb(16.);
+            let item = col().w_full().pb(20.);
             match &b.kind {
                 Kind::User(_, context) => {
                     let mut bubble = col()
-                        .max_w(width * 0.82)
+                        .max_w((width * 0.7).min(456.))
                         .shrink()
-                        .px(13.)
+                        .px(12.)
                         .py(8.)
                         .radius(16.)
                         .fill(t.user);
@@ -731,7 +758,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                                     })
                                 }))
                                 .font(font)
-                                .wrap()
+                                .wrap_anywhere()
                                 .color(t.ink)
                                 .selectable(true),
                         )
@@ -787,14 +814,63 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     };
                     if *answer {
                         let index = *i;
-                        item.child(
-                            t.icon(&format!("copy-{}", b.key), "Copy response", &glyph::Copy01)
-                                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                                    if let Some(block) = scope.get(s).block(index) {
-                                        tx.copy(block.body.clone())
+                        let key = b.key.clone();
+                        let mut controls = row().h(28.).gap(8.).center_y().child(
+                            t.icon(
+                                &format!("copy-{key}"),
+                                "Copy response",
+                                if feedback == Some(true) {
+                                    &glyph::Tick02
+                                } else {
+                                    &glyph::Copy01
+                                },
+                            )
+                            .help(if feedback == Some(true) {
+                                "Copied"
+                            } else {
+                                "Copy response"
+                            })
+                            .on_press(
+                                move |s: &mut State, tx: &mut rune::Tx| {
+                                    if feedback == Some(true) {
+                                        return;
                                     }
-                                }),
-                        )
+                                    let Some(block) =
+                                        scope.get(s).block(index).filter(|v| v.key == key)
+                                    else {
+                                        return;
+                                    };
+                                    let id = scope.id(s).to_owned();
+                                    let copied = key.clone();
+                                    tx.copy_then(
+                                        block.body.clone(),
+                                        move |s: &mut State, result, tx| {
+                                            if scope.id(s) != id {
+                                                return;
+                                            }
+                                            let c = scope.get_mut(s);
+                                            let until = result.ok().map(|_| {
+                                                tx.wake_after(Duration::from_secs(2));
+                                                Instant::now() + Duration::from_secs(2)
+                                            });
+                                            c.copy = Some((copied, until));
+                                            c.feedback_version += 1;
+                                        },
+                                    )
+                                },
+                            ),
+                        );
+                        controls = match feedback {
+                            Some(true) => controls.child(label("Copied", 12., 400., t.muted)),
+                            Some(false) => controls.child(label(
+                                "Could not copy. Try again.",
+                                12.,
+                                400.,
+                                t.error,
+                            )),
+                            None => controls.group_opacity(0., 1.),
+                        };
+                        item.hover_group().gap(14.).child(controls)
                     } else {
                         item
                     }
@@ -803,7 +879,11 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     text(body.clone())
                         .w_full()
                         .wrap()
-                        .font(TextStyle::new(13., 400.))
+                        .font(if matches!(b.kind, Kind::Note) {
+                            TextStyle::new(12., 400.).lh(18.)
+                        } else {
+                            font
+                        })
                         .selectable(true)
                         .color(if matches!(b.kind, Kind::Note) {
                             t.muted
@@ -833,7 +913,7 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
             72.,
             move |s: &State, i| {
                 if i == 0 {
-                    "earlier".into()
+                    scope.get(s).older.as_deref().unwrap_or("earlier").into()
                 } else {
                     let c = scope.get(s);
                     c.display[i - 1].key(c).into()
@@ -841,7 +921,7 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
             },
             move |s: &State, i| render(s, i, t, dark, width, scope),
         )
-        .virtual_rows_version((s.generation, c.version));
+        .virtual_rows_version((s.generation, c.version, c.feedback_version));
     let mut scroll = col()
         .key(format!("timeline-{id}"))
         .w(width)
@@ -850,7 +930,7 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
         .scroll(ScrollSpec {
             stick_bottom: !c.detached,
         })
-        .on_scroll_tail_gap_if(8., move |s: &mut State, far| {
+        .on_scroll_tail_gap_if(40., move |s: &mut State, far| {
             std::mem::replace(&mut scope.get_mut(s).detached, far) != far
         })
         .child(stack);
@@ -932,7 +1012,8 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
                 .pb(16.),
         )
     }
-    center = center.child(scroll);
+    let footer = if scope == Scope::Main { 58. } else { 20. };
+    center = center.child(scroll.child(el().h(footer)));
     if let Some(err) = &c.inbox_error {
         center = center.child(
             t.button("inbox-retry", "Refresh pending messages")
