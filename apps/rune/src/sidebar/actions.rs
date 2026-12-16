@@ -24,9 +24,24 @@ pub(super) struct Bulk {
     undo: Vec<String>,
 }
 pub(super) struct Menu {
-    at: (f32, f32),
+    at: Option<(f32, f32)>,
     target: Thread,
     cursor: Option<usize>,
+    readonly: bool,
+    copied: Option<Instant>,
+    copy_error: bool,
+}
+impl Menu {
+    fn new(target: Thread, at: Option<(f32, f32)>, readonly: bool) -> Self {
+        Self {
+            at,
+            target,
+            cursor: None,
+            readonly,
+            copied: None,
+            copy_error: false,
+        }
+    }
 }
 #[derive(Default)]
 pub struct Seen {
@@ -183,7 +198,7 @@ impl Sidebar {
         self.bulk = Bulk::default();
         self.version += 1;
     }
-    fn dismiss(&mut self) {
+    pub fn dismiss(&mut self) {
         self.brand_menu = None;
         self.menu = None;
         self.filter = None;
@@ -448,6 +463,15 @@ impl State {
     pub fn poll_sidebar(&mut self, tx: &mut Tx) -> bool {
         let sb = &mut self.sidebar;
         let mut changed = false;
+        if let Some(until) = sb.menu.as_ref().and_then(|m| m.copied) {
+            let delay = until.saturating_duration_since(Instant::now());
+            if delay.is_zero() {
+                sb.dismiss();
+                changed = true
+            } else {
+                tx.wake_after(delay)
+            }
+        }
         if sb.focus && !self.hidden {
             let now = Instant::now();
             if sb.next_minute.is_some_and(|t| now >= t) {
@@ -690,10 +714,52 @@ impl State {
     fn bulk_done(&mut self) {
         self.thread_write(self.sidebar.ready(), "focus", json!({"action":"done"}))
     }
-    fn menu_action(&mut self, key: &str, tx: &mut Tx) {
+    fn title_menu(&mut self, tx: &mut Tx) {
+        if self.panel.details() {
+            self.close_panel()
+        }
+        let Some(thread) = self.thread.as_ref() else {
+            return;
+        };
+        self.sidebar.menu = Some(Menu::new(thread.clone(), None, self.child_reader));
+        tx.focus_when_shown(
+            if self.child_reader {
+                "context-copy"
+            } else {
+                "context-pin"
+            },
+            false,
+        );
+    }
+    fn menu_action(&mut self, key: &'static str, tx: &mut Tx) {
+        if key == "copy" {
+            let Some(menu) = self.sidebar.menu.as_ref() else {
+                return;
+            };
+            let id = menu.target.id.clone();
+            tx.copy_then(
+                format!("opencodex://session/{id}"),
+                move |s: &mut State, result, tx| {
+                    if let Some(menu) = &mut s.sidebar.menu
+                        && menu.target.id == id
+                    {
+                        menu.copy_error = result.is_err();
+                        menu.copied = result.ok().map(|_| {
+                            let delay = Duration::from_millis(600);
+                            tx.wake_after(delay);
+                            Instant::now() + delay
+                        });
+                    }
+                },
+            );
+            return;
+        }
         let Some(menu) = self.sidebar.menu.take() else {
             return;
         };
+        if matches!(key, "markdown" | "json") {
+            return State::export_session(&menu.target, key, tx);
+        }
         let t = menu.target;
         let settled = t.settled();
         let id = t.id;
@@ -706,9 +772,6 @@ impl State {
             "unread" => ("unread", json!({"action":"mark"})),
             "mute" => ("mute", json!({"muted":!t.muted})),
             "retitle" => ("action", json!({"action":"regenerate-title"})),
-            "copy" => return tx.copy(format!("opencodex://session/{id}")),
-            "markdown" => return self.export_session(id, "markdown", tx),
-            "json" => return self.export_session(id, "json", tx),
             "pick" => return self.sidebar.pick(id, false, None),
             "bulk" => return self.bulk_done(),
             "clear" => return self.sidebar.clear(),
@@ -739,28 +802,50 @@ impl State {
             self.sidebar.brand_menu = Some(next);
             return true;
         }
+        if self.sidebar.menu.is_none()
+            && tx.focused() == Some("thread-actions")
+            && matches!(e.key, Key::Down | Key::Up)
+        {
+            self.title_menu(tx);
+            return true;
+        }
         if let Some(menu) = &self.sidebar.menu {
-            let items = options(&self.sidebar, &menu.target);
-            let i = menu.cursor;
-            let n = items.len();
+            let items = options(&self.sidebar, menu);
+            let enabled = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| item.2.then_some(i))
+                .collect::<Vec<_>>();
+            let n = enabled.len();
+            let i = menu
+                .cursor
+                .and_then(|i| enabled.iter().position(|&j| j == i))
+                .unwrap_or(0);
             let next = match e.key {
-                Key::Escape => {
+                Key::Escape | Key::Tab => {
+                    if menu.at.is_none() {
+                        tx.focus("thread-actions", false)
+                    }
                     self.sidebar.dismiss();
-                    return true;
+                    return e.key != Key::Tab;
                 }
-                Key::Down => i.map_or(0, |v| (v + 1) % n),
-                Key::Up => i.map_or(n - 1, |v| (v + n - 1) % n),
+                Key::Down => (i + 1) % n,
+                Key::Up => (i + n - 1) % n,
                 Key::Home => 0,
                 Key::End => n - 1,
                 Key::Enter => {
-                    if let Some((key, _, true)) = i.and_then(|i| items.get(i)) {
-                        self.menu_action(key, tx)
+                    if !tx.key_repeat() {
+                        self.menu_action(items[enabled[i]].0, tx)
                     }
                     return true;
                 }
                 _ => return true,
             };
+            let next = enabled[next];
             self.sidebar.menu.as_mut().unwrap().cursor = Some(next);
+            let key = format!("context-{}", items[next].0);
+            tx.focus(key.clone(), false);
+            tx.scroll_into_view(key);
             return true;
         }
         if let Some(dirs) = &self.sidebar.filter {
@@ -939,11 +1024,7 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
     let target = thread.clone();
     let current = thread.clone();
     b.on_secondary_press(move |s: &mut State, p, _| {
-        s.sidebar.menu = Some(Menu {
-            at: (p.x, p.y),
-            target: target.clone(),
-            cursor: None,
-        });
+        s.sidebar.menu = Some(Menu::new(target.clone(), Some((p.x, p.y)), false));
     })
     .on_press(move |s: &mut State| {
         if focus && !s.sidebar.bulk.picked.is_empty() {
@@ -953,8 +1034,23 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
         }
     })
 }
-fn options(sb: &Sidebar, target: &Thread) -> Vec<(&'static str, String, bool)> {
-    if sb.bulk.picked.contains(&target.id) {
+pub fn thread_actions(s: &State, t: Theme) -> El {
+    let b = t
+        .icon("thread-actions", "Thread actions", &glyph::MoreHorizontal)
+        .on_press(State::title_menu);
+    if s.sidebar
+        .menu
+        .as_ref()
+        .is_some_and(|menu| menu.at.is_none())
+    {
+        b.fill(t.selected)
+    } else {
+        b
+    }
+}
+fn options(sb: &Sidebar, menu: &Menu) -> Vec<(&'static str, String, bool)> {
+    let target = &menu.target;
+    if menu.at.is_some() && sb.bulk.picked.contains(&target.id) {
         let count = sb.bulk.picked.len();
         let n = sb.ready().len();
         return vec![
@@ -1003,11 +1099,22 @@ fn options(sb: &Sidebar, target: &Thread) -> Vec<(&'static str, String, bool)> {
             !sb.busy,
         ),
         ("retitle", "Regenerate title".into(), !sb.busy),
-        ("copy", "Copy link".into(), true),
+        (
+            "copy",
+            if menu.copied.is_some() {
+                "Link copied"
+            } else {
+                "Copy link"
+            }
+            .into(),
+            true,
+        ),
         ("markdown", "Export as Markdown".into(), true),
         ("json", "Export as JSON".into(), true),
     ];
-    if sb.focus || target.pinned.is_some() {
+    if menu.readonly {
+        items.drain(..5);
+    } else if menu.at.is_some() && (sb.focus || target.pinned.is_some()) {
         items.push(("pick", "Select".into(), true))
     }
     items
@@ -1056,19 +1163,29 @@ pub fn overlay(s: &State, t: Theme, cx: &rune::Cx<State>, root: El) -> El {
             })
         }
     } else if let Some(menu) = &sb.menu {
-        let entries = options(sb, &menu.target);
-        let height = entries.len() as f32 * 32. + 10.;
+        let entries = options(sb, menu);
+        let height = entries.len() as f32 * 32. + 10. + if menu.copy_error { 50. } else { 0. };
         let width = if entries.len() < 3 { 210. } else { 180. };
+        let (left, top) = menu.at.unwrap_or_else(|| {
+            let [x, y, w, h] =
+                cx.window_layout("thread-actions")
+                    .unwrap_or([w - 168., 6., 28., 28.]);
+            (x + w - width, y + h + 4.)
+        });
         panel = panel
+            .role("menu")
+            .label(format!("{} actions", menu.target.title))
             .absolute(
-                menu.at.0.min(w - width - 8.).max(8.),
-                menu.at.1.min(h - height - 8.).max(8.),
+                left.min(w - width - 8.).max(8.),
+                top.min(h - height - 8.).max(8.),
             )
             .w(width)
             .max_h(h - 16.);
         for (i, (key, name, enabled)) in entries.into_iter().enumerate() {
             let mut b = t
                 .button(&format!("context-{key}"), &name)
+                .role("menuitem")
+                .radius(4.)
                 .h(32.)
                 .px(10.)
                 .w_full()
@@ -1081,13 +1198,22 @@ pub fn overlay(s: &State, t: Theme, cx: &rune::Cx<State>, root: El) -> El {
             if menu.cursor == Some(i) {
                 b = b.fill(t.hover)
             }
-            if sb.focus && key == "done" && !menu.target.settled() {
+            if menu.at.is_some() && sb.focus && key == "done" && !menu.target.settled() {
                 b = b.child(spacer()).child(label("⌘↵", 12., 400., t.muted))
             }
             if enabled {
                 b = b.on_press(move |s: &mut State, tx: &mut Tx| s.menu_action(key, tx))
             }
-            panel = panel.child(b)
+            panel = panel.child(b.disabled(!enabled))
+        }
+        if menu.copy_error {
+            panel = panel.child(
+                label("Could not copy the link. Try again.", 12., 400., t.error)
+                    .wrap()
+                    .w_full()
+                    .px(10.)
+                    .py(6.),
+            )
         }
     } else if let Some(dirs) = &sb.filter {
         let [x, y, width, height] = cx

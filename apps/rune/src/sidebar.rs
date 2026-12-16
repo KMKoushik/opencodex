@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 mod actions;
 pub mod projects;
-pub use actions::overlay;
 use actions::{Live, Menu, append, merge};
+pub use actions::{overlay, thread_actions};
 
 #[derive(Clone, Deserialize)]
 pub struct Project {

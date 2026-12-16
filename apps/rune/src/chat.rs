@@ -15,6 +15,7 @@ pub mod children;
 mod forms;
 pub mod prompt;
 mod timeline;
+pub mod title;
 use timeline::{Display, Find};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -44,6 +45,7 @@ impl Scope {
 }
 #[derive(Default)]
 pub struct Chat {
+    rename: Option<title::Rename>,
     pub image_read: rune::Latest<crate::Update>,
     preview: Option<prompt::Preview>,
     pub inbox: rune::Latest<crate::Update>,
@@ -586,7 +588,9 @@ impl State {
                         s.chat.failure = None;
                         if let Some(t) = s.thread.as_mut() {
                             let old_title = t.title.clone();
-                            if let Some(title) = info["title"].as_str() {
+                            if let Ok(updated) = composer::thread_summary(&info) {
+                                *t = updated
+                            } else if let Some(title) = info["title"].as_str() {
                                 t.title = title.to_owned()
                             }
                             t.updated = info["time"]["updated"].as_i64().unwrap_or(t.updated);

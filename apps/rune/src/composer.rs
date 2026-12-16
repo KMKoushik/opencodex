@@ -641,6 +641,9 @@ impl State {
     }
 }
 pub fn thread_info(v: Value) -> crate::Result<Thread> {
+    thread_summary(&v)
+}
+pub fn thread_summary(v: &Value) -> crate::Result<Thread> {
     Ok(Thread {
         project_id: v["projectID"].as_str().unwrap_or_default().into(),
         time: serde_json::from_value(v["time"].clone()).unwrap_or_default(),

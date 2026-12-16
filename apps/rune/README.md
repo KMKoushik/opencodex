@@ -102,8 +102,10 @@ thread at startup, also useful with `--snap`.
   In Focus, filter projects and worktrees independently and ⌘-click or Shift-click to select multiple
   threads. Mark finished threads done together or undo the change. Drag
   pinned threads to reorder. The sidebar remembers up to 50 pinned IDs,
-  fetching older pins outside the recent pages on reconnect. The title-bar menu adds rename, fork, compact
-  and undo/redo. `/undo` stages the last turn and restores its text, mentions
+  fetching older pins outside the recent pages on reconnect. Click the title
+  to rename a conversation. The title-bar menu offers the same actions as
+  right-clicking a thread without closing your workspace. Use `/compact` to
+  summarize history. `/undo` stages the last turn and restores its text, mentions
   and attachments in the composer. `/redo` restores the conversation; sending
   a replacement prompt instead applies the staged undo. `/fork` opens a
   keyboard-navigable list of earlier prompts. Choose the latest state or the

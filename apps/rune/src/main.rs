@@ -273,6 +273,7 @@ impl State {
     }
     fn navigate(&mut self) {
         self.select_folder();
+        self.sidebar.dismiss();
         self.sidebar.seen = Default::default();
         if self.directory() != Some(&self.terminal.directory) {
             self.hide_terminal()
@@ -389,6 +390,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.sidebar.focused = focused;
         if focused {
             s.acknowledge()
+        } else {
+            s.sidebar.dismiss()
         }
     })
 }
@@ -409,7 +412,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     };
     let term = s.terminal.visible && !s.settings.active() && s.board.title.is_none();
     let right = term && s.prefs.terminal_right;
-    let dock = s.panel.active() && !s.panel.popup() || right;
+    let dock = s.panel.active() && !s.panel.details() || right;
     let hide = !s.settings.active() && (s.hidden || (available < 800. && dock));
     let space = available - if hide { 0. } else { 301. };
     let panel_width = if dock {
@@ -516,18 +519,20 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(label("/", 13., 400., t.muted));
     }
-    bar = bar.child(label(title, 13., 500., t.ink)).child(spacer());
+    bar = bar.child(chat::title::view(s, t, title)).child(spacer());
+    if s.stream.offline && space - panel_width > 550. {
+        bar = bar.child(label("Live updates paused", 12., 400., t.muted).key("live-paused"))
+    }
     if s.thread.is_some() {
-        bar = bar
-            .child(
-                t.icon("thread-actions", "Thread actions", &glyph::MoreHorizontal)
-                    .on_press(|s: &mut State| s.toggle(workbench::Page::Actions)),
-            )
+        let tools = row()
+            .center_y()
+            .child(sidebar::thread_actions(s, t))
+            .child(el().w(8.))
             .child(
                 t.icon("details", "Session details", &glyph::InformationCircle)
                     .on_press(|s: &mut State| s.toggle(workbench::Page::Details)),
             )
-            .child(el().w(1.).h(14.).fill(t.border))
+            .child(el().w(12.).center().child(el().w(1.).h(12.).fill(t.border)))
             .child(
                 t.icon(
                     "toggle-panel",
@@ -542,6 +547,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                     }
                 }),
             );
+        bar = bar.child(tools);
     }
     let height = cx.window_size().1;
     let terminal_height = if term && !right {
@@ -649,24 +655,15 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     root = root.child(workspace);
-    if s.panel.popup() {
-        let popover = if s.panel.details() {
-            details::view(s, t)
-                .absolute((available - 344.).max(0.), 48.)
-                .w(288.)
-                .max_h((cx.window_size().1 - 65.).max(120.))
-                .px(12.)
-                .radius(12.)
-                .fill(t.surface)
-        } else {
-            workbench::actions(s, t)
-                .absolute((available - 390.).max(0.), 38.)
-                .w(250.)
-                .max_h((cx.window_size().1 - 55.).max(120.))
-                .padding(5.)
-                .radius(9.)
-                .fill(t.elevated)
-        };
+    root = chat::title::error(s, t, cx, root);
+    if s.panel.details() {
+        let popover = details::view(s, t)
+            .absolute((available - 344.).max(0.), 48.)
+            .w(288.)
+            .max_h((cx.window_size().1 - 65.).max(120.))
+            .px(12.)
+            .radius(12.)
+            .fill(t.surface);
         root = root
             .child(
                 el().absolute(0., 0.)
