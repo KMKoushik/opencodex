@@ -55,8 +55,12 @@ thread at startup, also useful with `--snap`.
   Pending prompts appear from the native inbox. Sending while blocked on
   a shell or subagent asks the gateway to background that work.
 - New threads have starter prompts. ⌘[ and ⌘] navigate thread history.
-  Right-click a thread or use its title-bar menu for rename, fork, compact,
-  undo/redo, metadata, links and Markdown/JSON export.
+  Right-click a thread to pin, mark done or unread, mute, regenerate its
+  title, copy a link or export Markdown/JSON without switching chats.
+  In Focus, filter projects and ⌘-click or Shift-click to select multiple
+  threads. Mark finished threads done together or undo the change. Drag
+  pinned threads to reorder. The title-bar menu adds rename, fork, compact
+  and undo/redo.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
   tasks plugin; external connections report it as unavailable. The app list
   opens a canvas preview. Session details are in the title bar, with subagents,

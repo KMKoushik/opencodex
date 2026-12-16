@@ -5,7 +5,11 @@ use crate::{
 };
 use rune::{El, ScrollSpec, col, el, row};
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+mod actions;
+pub use actions::overlay;
+use actions::{Live, Menu, append, merge};
 
 #[derive(Clone, Deserialize)]
 pub struct Project {
@@ -16,6 +20,26 @@ pub struct Project {
     pub icon: serde_json::Value,
 }
 impl Project {
+    fn bitmap(&self) -> Option<rune::Pixels> {
+        use base64::prelude::*;
+        let url = self.icon["override"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if self.icon["color"].is_null() {
+                    self.icon["url"].as_str()
+                } else {
+                    None
+                }
+            })?;
+        let data = url.strip_prefix("data:image/")?.split_once(";base64,")?.1;
+        if data.len() > 4 * 1024 * 1024 {
+            return None;
+        }
+        let bytes = BASE64_STANDARD.decode(data).ok()?;
+        let (w, h, rgba) = rune::raster_rgba_contain(&bytes, 72, 72, Default::default()).ok()?;
+        Some(rune::Pixels::from_rgba(w, h, rgba))
+    }
     pub fn color(&self, default: rune::Color) -> rune::Color {
         crate::settings::COLORS
             .iter()
@@ -32,6 +56,11 @@ impl Project {
 }
 #[derive(Clone, Deserialize)]
 pub struct Thread {
+    #[serde(default, rename = "projectID")]
+    pub project_id: String,
+    #[serde(default)]
+    pub time: Time,
+    pub fork: Option<serde_json::Value>,
     pub pinned: Option<f64>,
     pub done: Option<f64>,
     #[serde(default)]
@@ -43,6 +72,29 @@ pub struct Thread {
     #[serde(rename = "updatedAt")]
     pub updated: i64,
 }
+#[derive(Default, Clone, Deserialize)]
+pub struct Time {
+    #[serde(default)]
+    created: i64,
+    idle: Option<i64>,
+    viewed: Option<i64>,
+}
+impl Thread {
+    fn activity(&self) -> i64 {
+        self.time.idle.unwrap_or(if self.time.created > 0 {
+            self.time.created
+        } else {
+            self.updated
+        })
+    }
+    fn settled(&self) -> bool {
+        self.done.is_some_and(|d| d >= self.activity() as f64)
+    }
+    fn unread(&self) -> bool {
+        self.unread.is_some()
+            || self.time.idle.unwrap_or_default() > self.time.viewed.unwrap_or_default()
+    }
+}
 #[derive(Deserialize)]
 struct Page {
     sessions: Vec<Thread>,
@@ -51,6 +103,7 @@ struct Page {
 }
 #[derive(Default)]
 struct Group {
+    visible: usize,
     closed: bool,
     open: bool,
     loading: bool,
@@ -60,6 +113,9 @@ struct Group {
 enum Item {
     Project,
     Thread(usize),
+    Focus(usize),
+    Inactive,
+    FocusMore,
     More,
     Status,
 }
@@ -70,6 +126,21 @@ struct Entry {
 }
 #[derive(Default)]
 pub struct Sidebar {
+    pub live_read: rune::Latest<crate::Update>,
+    pub focus_read: rune::Latest<crate::Update>,
+    pub due: Option<std::time::Instant>,
+    live: Live,
+    menu: Option<Menu>,
+    bulk: actions::Bulk,
+    all: Option<Page>,
+    inactive: bool,
+    excluded: HashSet<String>,
+    filtering: bool,
+    icons: HashMap<String, rune::Pixels>,
+    busy: bool,
+    notice: Option<String>,
+    pub focused: bool,
+    pub seen: actions::Seen,
     focus: bool,
     pub projects: Vec<Project>,
     groups: Vec<Group>,
@@ -86,7 +157,38 @@ fn page(api: &Api, project: &str, cursor: Option<&str>) -> Result<Page> {
 }
 
 impl Sidebar {
+    pub fn restore(&mut self, prefs: &crate::composer::Preferences) {
+        self.focus = prefs.focus;
+        self.excluded = prefs.excluded.iter().cloned().collect();
+        self.rebuild()
+    }
+    pub fn icon(&self, i: usize, t: Theme, size: f32) -> El {
+        let p = &self.projects[i];
+        if let Some(pixels) = self.icons.get(&p.id) {
+            return el()
+                .size(size, size)
+                .radius(size * 0.25)
+                .pixels_fit(pixels, rune::SurfaceFit::Fit);
+        }
+        let initial = p
+            .title()
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
+        let color = p.color(t.secondary);
+        el().size(size, size)
+            .radius(size * 0.25)
+            .fill(color.alpha(0.16))
+            .center()
+            .child(label(&initial, size * 0.6, 550., color))
+    }
     pub fn replace_project(&mut self, i: usize, p: Project) {
+        self.icons.remove(&p.id);
+        if let Some(bitmap) = p.bitmap() {
+            self.icons.insert(p.id.clone(), bitmap);
+        }
         self.projects[i] = p;
         self.rebuild()
     }
@@ -123,6 +225,10 @@ impl Sidebar {
             groups[0].page = Some(page(api, &first.id, None)?);
         }
         let mut sidebar = Self {
+            icons: projects
+                .iter()
+                .filter_map(|p| p.bitmap().map(|v| (p.id.clone(), v)))
+                .collect(),
             projects,
             groups,
             ..Self::default()
@@ -133,6 +239,10 @@ impl Sidebar {
     fn rebuild(&mut self) {
         self.version += 1;
         self.rows.clear();
+        self.focus_rows();
+        if self.focus {
+            return;
+        }
         for (i, g) in self.groups.iter().enumerate() {
             if g.closed {
                 continue;
@@ -150,11 +260,26 @@ impl Sidebar {
                 continue;
             }
             if let Some(page) = &g.page {
-                for (n, t) in page.sessions.iter().enumerate() {
-                    if self.focus && (t.done.is_some() || t.muted) {
-                        continue;
-                    }
+                let mut items = page
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.pinned.is_none() || !self.live.pins.contains(&t.id))
+                    .collect::<Vec<_>>();
+                items.sort_by_key(|(_, t)| {
+                    std::cmp::Reverse(if self.live.running.contains(&t.id) {
+                        t.updated
+                    } else {
+                        t.activity()
+                    })
+                });
+                let limit = g.visible.max(4);
+                for &(n, t) in items.iter().take(limit) {
                     push(t.id.clone(), Item::Thread(n))
+                }
+                if items.len() > limit {
+                    push(format!("more-{id}"), Item::More);
+                    continue;
                 }
             }
             if g.loading
@@ -170,27 +295,11 @@ impl Sidebar {
 }
 impl State {
     pub fn quick_thread(&mut self, n: usize) {
-        let mut threads = self
-            .sidebar
-            .groups
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| !g.closed)
-            .flat_map(|(i, g)| {
-                g.page
-                    .iter()
-                    .flat_map(move |p| p.sessions.iter().map(move |v| (i, v)))
-            })
-            .filter(|(_, v)| v.pinned.is_some() || v.done.is_none() && !v.muted)
-            .collect::<Vec<_>>();
-        threads.sort_by(|(_, a), (_, b)| {
-            b.pinned
-                .partial_cmp(&a.pinned)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(b.updated.cmp(&a.updated))
-        });
-        if let Some((i, v)) = threads.get(n) {
-            self.open(*i, (*v).clone())
+        if let Some(e) = self.sidebar.rows.get(n)
+            && matches!(e.item, Item::Focus(_))
+            && let Some(v) = self.sidebar.row(n)
+        {
+            self.open(e.group, v.clone())
         }
     }
     pub fn close_project(&mut self, i: usize) {
@@ -228,7 +337,10 @@ impl State {
         index
     }
     pub fn refresh_threads(&mut self) {
-        let i = self.project;
+        self.refresh_group(self.project);
+        self.sidebar_due()
+    }
+    fn refresh_group(&mut self, i: usize) {
         let Some(group) = self.sidebar.groups.get_mut(i) else {
             return;
         };
@@ -244,7 +356,7 @@ impl State {
                 g.loading = false;
                 match result {
                     Ok(page) => {
-                        g.page = Some(page);
+                        g.page = Some(merge(g.page.take(), page));
                         g.error = None
                     }
                     Err(error) => g.error = Some(error),
@@ -257,6 +369,19 @@ impl State {
         let group = &mut self.sidebar.groups[i];
         if toggle {
             group.open = !group.open;
+        } else if group.error.is_none() {
+            let limit = group.visible.max(4);
+            group.visible = limit + 4;
+            if group.page.as_ref().is_some_and(|p| {
+                p.sessions
+                    .iter()
+                    .filter(|v| !self.sidebar.live.pins.contains(&v.id))
+                    .count()
+                    > limit
+            }) {
+                self.sidebar.rebuild();
+                return;
+            }
         }
         if !group.open || group.loading || (toggle && group.page.is_some()) {
             self.sidebar.rebuild();
@@ -276,7 +401,7 @@ impl State {
                     Ok(mut next) => {
                         if let Some(prev) = &mut group.page {
                             prev.next = next.next;
-                            prev.sessions.append(&mut next.sessions);
+                            append(prev, &mut next.sessions);
                         } else {
                             group.page = Some(next)
                         }
@@ -298,6 +423,7 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
             let name = s.sidebar.projects[i].title();
             row()
                 .w_full()
+                .hover_group()
                 .center_y()
                 .child(
                     t.button(&e.key, name)
@@ -305,20 +431,27 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                         .grow(1.)
                         .shrink()
                         .min_w(0.)
-                        .child(symbol(
-                            if group.open {
-                                &glyph::Folder01
+                        .child(
+                            if let Some(pixels) = s.sidebar.icons.get(&s.sidebar.projects[i].id) {
+                                el().size(16., 16.).radius(4.).pixels(pixels)
                             } else {
-                                &glyph::ArrowRight01
+                                symbol(
+                                    if group.open {
+                                        &glyph::Folder01
+                                    } else {
+                                        &glyph::ArrowRight01
+                                    },
+                                    16.,
+                                    s.sidebar.projects[i].color(t.secondary),
+                                )
                             },
-                            16.,
-                            s.sidebar.projects[i].color(t.secondary),
-                        ))
+                        )
                         .child(label(name, 13., 400., t.secondary))
                         .on_press(move |s: &mut State| s.expand(i, true)),
                 )
                 .child(
                     t.icon(&format!("new-{i}"), "New thread", &glyph::Add01)
+                        .group_opacity(0., 1.)
                         .on_press(move |s: &mut State| s.new_thread(i)),
                 )
                 .child(
@@ -327,50 +460,31 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                         "Close project",
                         &glyph::Cancel01,
                     )
+                    .group_opacity(0., 1.)
                     .on_press(move |s: &mut State| s.close_project(i)),
                 )
         }
-        Item::Thread(j) => {
-            let thread = &group.page.as_ref().unwrap().sessions[j];
-            let selected =
-                s.board.title.is_none() && s.thread.as_ref().is_some_and(|v| v.id == thread.id);
-            let b = button(&thread.title).pl(32.);
-            let b = if selected { b.fill(t.selected) } else { b };
-            let mut b = b
-                .child(
-                    label(
-                        &thread.title,
-                        13.,
-                        400.,
-                        if selected { t.ink } else { t.secondary },
-                    )
-                    .grow(1.),
-                )
-                .help(age(thread.updated));
-            if thread.pinned.is_some() {
-                b = b.child(symbol(&glyph::Pin, 14., t.muted))
-            }
-            if thread.done.is_some() {
-                b = b.child(symbol(&glyph::Tick02, 14., t.muted))
-            }
-            if selected && s.chat.active || !selected && thread.unread.is_some() {
-                b = b.child(el().size(6., 6.).radius(3.).fill(t.ink))
-            }
-            let copy = thread.clone();
-            b.on_secondary_press(move |s: &mut State, _, _| {
-                s.open(i, copy.clone());
-                s.show(crate::workbench::Page::Actions)
-            })
-            .on_press(move |s: &mut State| {
-                if let Some(thread) = s.sidebar.groups[i]
-                    .page
-                    .as_ref()
-                    .and_then(|p| p.sessions.get(j))
-                {
-                    s.open(i, thread.clone())
-                }
-            })
-        }
+        Item::Thread(_) | Item::Focus(_) => actions::thread(s, t, n),
+        Item::Inactive => button("Inactive")
+            .h(48.)
+            .pt(12.)
+            .child(label("Inactive", 12., 550., t.muted))
+            .child(symbol(
+                if s.sidebar.inactive {
+                    &glyph::ArrowDown01
+                } else {
+                    &glyph::ArrowRight01
+                },
+                13.,
+                t.muted,
+            ))
+            .on_press(|s: &mut State| {
+                s.sidebar.inactive = !s.sidebar.inactive;
+                s.sidebar.rebuild()
+            }),
+        Item::FocusMore => button("Show more")
+            .child(label("Show more", 12., 500., t.muted))
+            .on_press(|s: &mut State| s.load_focus(true)),
         Item::More => button("Show more")
             .pl(32.)
             .child(label("Show more", 12., 500., t.muted))
@@ -523,12 +637,29 @@ pub fn view(s: &State, t: Theme) -> El {
                 .w_full()
                 .pl(8.)
                 .center_y()
-                .child(label("Projects", 12., 550., t.muted))
+                .child(label(
+                    if s.sidebar.focus { "Focus" } else { "Projects" },
+                    12.,
+                    550.,
+                    t.muted,
+                ))
                 .child(spacer())
+                .child(if s.sidebar.focus {
+                    t.icon("filter-projects", "Filter projects", &glyph::Settings02)
+                        .on_press(|s: &mut State| s.sidebar.filtering = true)
+                } else {
+                    el()
+                })
                 .child(
                     t.icon("focus", "Focus view", &glyph::Inbox)
+                        .fill(if s.sidebar.focus { t.selected } else { t.under })
                         .on_press(|s: &mut State| {
                             s.sidebar.focus = !s.sidebar.focus;
+                            s.prefs.focus = s.sidebar.focus;
+                            s.sidebar.bulk = Default::default();
+                            if s.sidebar.all.is_none() {
+                                s.load_focus(false)
+                            }
                             s.sidebar.rebuild()
                         }),
                 ),
@@ -544,6 +675,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 })
                 .child(list),
         )
+        .child(actions::toolbar(s, t))
         .child(
             row()
                 .h(32.)

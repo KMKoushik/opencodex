@@ -483,6 +483,9 @@ impl State {
 }
 pub fn thread_info(v: Value) -> crate::Result<Thread> {
     Ok(Thread {
+        project_id: v["projectID"].as_str().unwrap_or_default().into(),
+        time: serde_json::from_value(v["time"].clone()).unwrap_or_default(),
+        fork: v.get("fork").filter(|v| v.is_object()).cloned(),
         pinned: v["metadata"]["opencodexPinned"].as_f64(),
         done: v["metadata"]["opencodexDone"].as_f64(),
         muted: v["metadata"]["opencodexMuted"] == true,

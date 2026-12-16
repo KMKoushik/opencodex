@@ -20,6 +20,8 @@ pub struct Preferences {
     pub terminal_right: bool,
     pub notifications: [bool; 3],
     pub sidebar_hidden: bool,
+    pub focus: bool,
+    pub excluded: Vec<String>,
     pub panel_width: u16,
     pub tree_width: u16,
     pub tree_hidden: bool,

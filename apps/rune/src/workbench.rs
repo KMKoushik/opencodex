@@ -523,7 +523,9 @@ impl State {
     }
     pub fn export_thread(&mut self, format: &'static str, tx: &mut rune::Tx) {
         let Some(thread) = &self.thread else { return };
-        let id = thread.id.clone();
+        self.export_session(thread.id.clone(), format, tx)
+    }
+    pub fn export_session(&mut self, id: String, format: &'static str, tx: &mut rune::Tx) {
         let ext = if format == "json" { "json" } else { "md" };
         tx.save_file(
             rune::FileDialogOptions {

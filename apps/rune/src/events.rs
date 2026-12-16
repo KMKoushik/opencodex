@@ -33,6 +33,15 @@ struct Form {
     #[serde(rename = "sessionID")]
     session: String,
 }
+fn affects_sidebar(kind: &str) -> bool {
+    kind.starts_with("session.execution.")
+        || kind.starts_with("permission.")
+        || kind.starts_with("form.")
+        || matches!(
+            kind,
+            "session.created" | "session.renamed" | "session.deleted"
+        )
+}
 fn alert(kind: &str) -> Option<(usize, &'static str)> {
     match kind {
         "session.execution.succeeded" => Some((0, "Reply finished")),
@@ -165,6 +174,9 @@ impl State {
         }
     }
     fn event(&mut self, event: Event) {
+        if affects_sidebar(&event.kind) {
+            self.sidebar_due()
+        }
         let d = event.data;
         if let Some(id) = d.session.as_deref()
             && let Some((n, title)) = alert(&event.kind)
@@ -276,7 +288,7 @@ fn read(
                     continue;
                 }
                 if event.data.session.as_deref() != Some(selected.read().unwrap().as_str())
-                    && alert(&event.kind).is_none()
+                    && !affects_sidebar(&event.kind)
                 {
                     continue;
                 }

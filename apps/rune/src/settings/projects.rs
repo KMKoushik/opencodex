@@ -415,24 +415,7 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
                     t.button(&format!("open-{i}"), name)
                         .w(0.)
                         .grow(1.)
-                        .child(
-                            row()
-                                .size(22., 22.)
-                                .radius(5.)
-                                .center()
-                                .fill(p.color(t.muted))
-                                .child(label(
-                                    &name
-                                        .chars()
-                                        .next()
-                                        .unwrap_or('?')
-                                        .to_uppercase()
-                                        .to_string(),
-                                    12.,
-                                    500.,
-                                    t.surface,
-                                )),
-                        )
+                        .child(s.sidebar.icon(i, t, 22.))
                         .child(label(name, 13., 500., t.ink))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             s.project_action(i, "open", tx)

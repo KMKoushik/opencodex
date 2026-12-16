@@ -483,6 +483,7 @@ impl State {
                         s.chat.info = info;
                         s.chat.active = active;
                         s.chat.replace(page);
+                        s.acknowledge();
                     }
                     Err(e) => s.chat.failure = Some(e),
                 }

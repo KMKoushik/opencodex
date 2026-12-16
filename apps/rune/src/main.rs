@@ -141,7 +141,11 @@ impl State {
                     s.api = Some(api);
                     s._child = child;
                     s.status = status;
+                    let focused = s.sidebar.focused;
                     s.sidebar = sidebar;
+                    s.sidebar.restore(&s.prefs);
+                    s.sidebar.focused = focused;
+                    s.sync_sidebar();
                     if !s.headless {
                         s.listen();
                     }
@@ -256,6 +260,7 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        self.sidebar.seen = Default::default();
         if self.directory() != Some(&self.terminal.directory) {
             self.hide_terminal()
         }
@@ -291,6 +296,8 @@ impl State {
         }
         for update in [
             self.snapshot.take(),
+            self.sidebar.live_read.take(),
+            self.sidebar.focus_read.take(),
             self.link_read.take(),
             self.models.take(),
             self.panel_read.take(),
@@ -321,6 +328,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        self.poll_sidebar(tx);
         self.persist(tx);
         self.poll_sign_in(tx);
         self.poll_remote(tx);
@@ -329,6 +337,19 @@ impl State {
     }
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let focused = cx.window_focused();
+    let frame = content(s, cx);
+    if s.sidebar.focused == focused {
+        return frame;
+    }
+    frame.on_layout_tx(move |s: &mut State, _, _| {
+        s.sidebar.focused = focused;
+        if focused {
+            s.acknowledge()
+        }
+    })
+}
+fn content(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.prefs.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::resolve(dark, &s.prefs);
     if let Some(player) = s.full_video(t) {
@@ -398,7 +419,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.panel.active() {
             root = root.child(workbench::panel(s, t, panel_width))
         }
-        return root;
+        return sidebar::overlay(s, t, cx, root);
     }
     if s.api.is_some() {
         if space - panel_width < 460. {
@@ -583,7 +604,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
-    composer::review::overlay(s, t, cx, root)
+    sidebar::overlay(s, t, cx, composer::review::overlay(s, t, cx, root))
 }
 fn main() {
     let mut spec = AppSpec::new("OpenCodex", (1280., 800.), State::new, view);
@@ -596,6 +617,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.sidebar_key(e, tx) {
+            return true;
+        }
         if s.video_key(e) {
             return true;
         }
