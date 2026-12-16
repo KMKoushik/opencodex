@@ -40,7 +40,9 @@ thread at startup, also useful with `--snap`.
 
 - The virtual transcript groups turns and nested tool and reasoning disclosures.
   Expand a tool to see its arguments, result, errors and historical file
-  patches when supplied by OpenCode. Subagent calls link to their conversation.
+  patches when supplied by OpenCode. Subagent calls open a second virtual
+  timeline in the panel, with independent history, streaming and permission
+  decisions. Use the panel's back arrow to filter the list by running status.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   A detached timeline offers **Jump to latest**. Click a response's copy icon
   for its original Markdown. Select part of a response to quote it, add a

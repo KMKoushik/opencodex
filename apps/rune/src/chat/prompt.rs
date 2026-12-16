@@ -389,7 +389,7 @@ impl Context {
         }
         text
     }
-    pub fn render(&self, body: Option<El>, t: Theme, key: &str, width: f32) -> El {
+    pub fn render(&self, body: Option<El>, t: Theme, key: &str, width: f32, scope: Scope) -> El {
         let mut bubble = col().items_end().gap(8.).max_w(width * 0.82).shrink();
         if let Some(id) = &self.side {
             let url = format!("opencodex://session/{id}");
@@ -458,7 +458,7 @@ impl Context {
                     .key(format!("attachment-{message}-{index}"))
                     .label(format!("{} {name}", if image { "Preview" } else { "Save" }))
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                        let session = s.drafts.key.clone();
+                        let session = scope.id(s).to_owned();
                         s.open_attachment(
                             name.clone(),
                             Bytes::Sent {

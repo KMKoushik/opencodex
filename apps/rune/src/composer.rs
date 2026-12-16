@@ -54,6 +54,17 @@ struct Provider {
     name: String,
 }
 impl Catalog {
+    pub fn display(&self, model: &Model) -> String {
+        let name = self
+            .data
+            .iter()
+            .find(|entry| entry.model.id == model.id && entry.model.provider == model.provider)
+            .map_or(&model.id, |c| &c.name);
+        model.variant.as_ref().map_or_else(
+            || name.clone(),
+            |variant| format!("{name} · {}", title(variant)),
+        )
+    }
     pub fn capacity(&self, m: &Model) -> Option<u64> {
         self.data
             .iter()
@@ -508,7 +519,7 @@ pub fn thread_info(v: Value) -> crate::Result<Thread> {
         updated: v["time"]["updated"].as_i64().unwrap_or(0),
     })
 }
-fn provider_icon(id: &str) -> &'static rune::Icon {
+pub fn provider_icon(id: &str) -> &'static rune::Icon {
     glyph::provider(match id {
         "codex" | "chatgpt" => "openai",
         "claude" | "claude-code" | "claude-agent" => "anthropic",

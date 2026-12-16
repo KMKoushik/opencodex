@@ -160,7 +160,7 @@ impl Display {
             Self::Turn { key, .. } | Self::Activity { key, .. } => key,
         }
     }
-    pub fn header(&self, c: &Chat, t: Theme) -> El {
+    pub fn header(&self, c: &Chat, t: Theme, scope: Scope) -> El {
         match self {
             Self::Turn {
                 key,
@@ -204,9 +204,10 @@ impl Display {
                             t.muted,
                         ))
                         .on_press(move |s: &mut State| {
-                            s.chat.detached |= next;
-                            s.chat.overrides.insert(key.clone(), next);
-                            s.chat.project(true)
+                            let c = scope.get_mut(s);
+                            c.detached |= next;
+                            c.overrides.insert(key.clone(), next);
+                            c.project(true)
                         }),
                 )
             }
@@ -229,7 +230,7 @@ impl Display {
                 col()
                     .w_full()
                     .pb(if open { 4. } else { 8. })
-                    .child(b.on_press(move |s: &mut State| s.chat.toggle(&k)))
+                    .child(b.on_press(move |s: &mut State| scope.get_mut(s).toggle(&k)))
             }
             _ => unreachable!(),
         }
@@ -450,13 +451,13 @@ fn pre(t: Theme, key: String, value: &str) -> El {
                 .color(t.ink),
         )
 }
-pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool) -> El {
+pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool, scope: Scope) -> El {
     let key = b.key.clone();
     let trigger = t
         .button(&format!("fold-{key}"), "Show details")
         .px(2.)
         .w_full()
-        .on_press(move |s: &mut State| s.chat.toggle(&key));
+        .on_press(move |s: &mut State| scope.get_mut(s).toggle(&key));
     let mut out = col().w_full().pl(20.);
     if let Kind::Shell(command, truncated) = &b.kind {
         let mut shell = col().w_full().child(
@@ -571,24 +572,13 @@ pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool) -> El {
                     content.child(patch.inline(format!("patch-{}-{i}", b.key), path.clone(), t))
             }
             if let Some(id) = &tool.child {
-                let path = format!("/sessions/{id}");
+                let id = id.clone();
                 content = content.child(
                     t.button("read-subagent", "Open subagent")
                         .child(symbol(&glyph::Bot, 14., t.secondary))
                         .child(label("Open subagent", 12., 500., t.ink))
                         .on_press(move |s: &mut State| {
-                            let path = path.clone();
-                            s.latest(
-                                |s| &s.link_read,
-                                move |api| composer::thread_info(api.get(&path, &[])?),
-                                |s, result| match result {
-                                    Ok(thread) => {
-                                        s.child_reader = true;
-                                        s.side(thread)
-                                    }
-                                    Err(e) => s.chat.failure = Some(e),
-                                },
-                            )
+                            s.show(crate::workbench::Page::Children(Some(id.clone())))
                         }),
                 )
             }
@@ -750,10 +740,23 @@ impl State {
                         .iter()
                         .position(|p| v["projectID"] == p.id)
                         .ok_or("Open the linked project first")?;
-                    Ok((i, composer::thread_info(v)?))
+                    Ok((
+                        i,
+                        v["parentID"].as_str().map(str::to_owned),
+                        composer::thread_info(v)?,
+                    ))
                 });
                 match result {
-                    Ok((i, t)) => {
+                    Ok((i, parent, t)) => {
+                        if let Some(parent) = parent {
+                            if parent == s.drafts.key {
+                                s.show(crate::workbench::Page::Children(Some(t.id)));
+                                return;
+                            }
+                            s.open(i, t);
+                            s.child_reader = true;
+                            return;
+                        }
                         s.open(i, t);
                         s.refresh_threads()
                     }

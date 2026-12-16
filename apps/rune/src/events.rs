@@ -9,7 +9,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Stream {
-    selected: Arc<RwLock<String>>,
+    selected: Arc<RwLock<(String, Option<String>)>>,
     pub offline: bool,
 }
 #[derive(Deserialize)]
@@ -139,6 +139,7 @@ impl State {
                     .send(Box::new(|s| {
                         s.stream.offline = true;
                         s.chat.clear_overlay();
+                        s.children.clear_overlay();
                         s.invalidate()
                     }))
                     .is_err()
@@ -151,7 +152,10 @@ impl State {
         });
     }
     pub fn select_stream(&self) {
-        *self.stream.selected.write().unwrap() = self.drafts.key.clone();
+        *self.stream.selected.write().unwrap() = (
+            self.drafts.key.clone(),
+            self.children.id().map(str::to_owned),
+        );
     }
     fn invalidate(&mut self) {
         self.chat
@@ -178,12 +182,16 @@ impl State {
             self.sidebar_due()
         }
         let d = event.data;
+        let child = d.session.is_some() && d.session.as_deref() == self.children.id();
+        if affects_sidebar(&event.kind) || child && !event.kind.ends_with(".delta") {
+            self.children.invalidate(d.session.as_deref())
+        }
         if let Some(id) = d.session.as_deref()
             && let Some((n, title)) = alert(&event.kind)
         {
             self.notify_event(id, n, title);
         }
-        if d.session.as_deref() != Some(self.drafts.key.as_str()) {
+        if !child && d.session.as_deref() != Some(self.drafts.key.as_str()) {
             return;
         }
         match event.kind.as_str() {
@@ -207,8 +215,17 @@ impl State {
                 } else {
                     None
                 };
-                self.chat
-                    .part(format!("{msg}:{kind}:{n}"), kind == "reasoning", delta);
+                let key = format!("{msg}:{kind}:{n}");
+                if child {
+                    self.children.part(key, kind == "reasoning", delta)
+                } else {
+                    self.chat.part(key, kind == "reasoning", delta)
+                }
+            }
+            ty if child => {
+                if ty == "session.step.started" {
+                    self.children.clear_overlay()
+                }
             }
             "session.step.started" => {
                 self.chat.clear_overlay();
@@ -238,7 +255,7 @@ impl State {
 // Hono sends one JSON data line per event. Ignore keepalives and retry fields.
 fn read(
     mut input: impl BufRead,
-    selected: &RwLock<String>,
+    selected: &RwLock<(String, Option<String>)>,
     tx: &SyncSender<Update>,
     wake: &Waker,
 ) -> bool {
@@ -269,6 +286,7 @@ fn read(
                     s.refresh_threads();
                     s.sync_canvas(None, "reconnect");
                     s.refresh_apps();
+                    s.children.invalidate(None);
                 }
                 s.invalidate()
             }),
@@ -307,10 +325,12 @@ fn read(
                     wake();
                     continue;
                 }
-                if event.data.session.as_deref() != Some(selected.read().unwrap().as_str())
-                    && !affects_sidebar(&event.kind)
-                {
-                    continue;
+                if !affects_sidebar(&event.kind) {
+                    let selected = selected.read().unwrap();
+                    let id = event.data.session.as_ref();
+                    if id != Some(&selected.0) && (id.is_none() || id != selected.1.as_ref()) {
+                        continue;
+                    }
                 }
                 Box::new(move |s| s.event(event))
             }

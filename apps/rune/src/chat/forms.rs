@@ -177,7 +177,7 @@ impl Field {
     }
 }
 impl Form {
-    fn new(v: Value, count: usize) -> Result<Self> {
+    pub(super) fn new(v: Value, count: usize) -> Result<Self> {
         Ok(Self {
             id: v["id"].as_str().ok_or("Missing form ID")?.into(),
             title: v["title"].as_str().unwrap_or("Questions").into(),

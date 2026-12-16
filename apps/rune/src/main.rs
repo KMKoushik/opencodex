@@ -43,6 +43,7 @@ struct State {
     panel_read: rune::Latest<Update>,
     parent: Option<Thread>,
     child_reader: bool,
+    children: chat::children::Children,
     chat: chat::Chat,
     drafts: composer::Drafts,
     stream: events::Stream,
@@ -93,6 +94,7 @@ impl State {
             panel_read: Default::default(),
             parent: None,
             child_reader: false,
+            children: Default::default(),
             chat: Default::default(),
             drafts: Default::default(),
             stream: Default::default(),
@@ -278,6 +280,7 @@ impl State {
             self.hide_terminal()
         }
         self.leave_workspace();
+        self.children = Default::default();
         self.leave_settings();
         self.link_read.cancel();
         self.board = Default::default();
@@ -351,6 +354,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        changed |= self.poll_children(tx);
         self.poll_sidebar(tx);
         self.persist(tx);
         self.poll_sign_in(tx);
@@ -515,7 +519,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         );
     } else if s.api.is_some() && !s.sidebar.projects.is_empty() {
         let width = space - panel_width - if s.thread.is_some() { 44. } else { 0. };
-        center = chat::view(s, t, dark, width);
+        center = chat::view(s, t, width);
     } else {
         center = center
             .child(el().size(64., 64.).pixels(&s.logo))

@@ -10,11 +10,37 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub mod children;
 mod forms;
 pub mod prompt;
 mod timeline;
 use timeline::{Display, Find};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Main,
+    Child,
+}
+impl Scope {
+    fn id(self, s: &State) -> &str {
+        match self {
+            Self::Main => &s.drafts.key,
+            Self::Child => s.children.id().unwrap_or_default(),
+        }
+    }
+    fn get(self, s: &State) -> &Chat {
+        match self {
+            Self::Main => &s.chat,
+            Self::Child => &s.children.chat,
+        }
+    }
+    fn get_mut(self, s: &mut State) -> &mut Chat {
+        match self {
+            Self::Main => &mut s.chat,
+            Self::Child => &mut s.children.chat,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Chat {
     pub image_read: rune::Latest<crate::Update>,
@@ -285,6 +311,15 @@ fn page(
     })
 }
 impl Chat {
+    fn cached_prompts(&self) -> HashMap<String, Arc<prompt::Context>> {
+        self.rows
+            .iter()
+            .filter_map(|block| match &block.kind {
+                Kind::User(_, context) => Some((block.key.clone(), context.clone())),
+                _ => None,
+            })
+            .collect()
+    }
     pub fn empty(&self) -> bool {
         self.info["id"].is_string()
             && self.rows.is_empty()
@@ -367,29 +402,30 @@ impl Chat {
         }
     }
 }
+fn inbox(api: &Api, id: &str) -> Result<Vec<Pending>> {
+    let items: Vec<Value> = api.get(&format!("/sessions/{id}/inbox"), &[])?;
+    Ok(items
+        .iter()
+        .filter(|v| v["type"] == "user")
+        .map(|v| Pending {
+            id: v["id"].as_str().unwrap_or_default().into(),
+            text: v["payload"]["text"].as_str().unwrap_or_default().into(),
+            files: v["payload"]["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["name"].as_str().map(str::to_owned))
+                .collect(),
+        })
+        .collect::<Vec<_>>())
+}
 impl State {
     pub fn load_inbox(&mut self) {
         let Some(thread) = &self.thread else { return };
-        let path = format!("/sessions/{}/inbox", thread.id);
+        let id = thread.id.clone();
         self.latest(
             |s| &s.chat.inbox,
-            move |api| {
-                let items: Vec<Value> = api.get(&path, &[])?;
-                Ok(items
-                    .iter()
-                    .filter(|v| v["type"] == "user")
-                    .map(|v| Pending {
-                        id: v["id"].as_str().unwrap_or_default().into(),
-                        text: v["payload"]["text"].as_str().unwrap_or_default().into(),
-                        files: v["payload"]["files"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v["name"].as_str().map(str::to_owned))
-                            .collect(),
-                    })
-                    .collect::<Vec<_>>())
-            },
+            move |api| inbox(api, &id),
             |s, r| match r {
                 Ok(mut items) => {
                     items.retain(|i| !s.chat.locations.contains_key(&i.id));
@@ -439,30 +475,35 @@ impl State {
             },
         );
     }
-    fn decide(&mut self, id: &str, decision: &str) {
-        if self.chat.deciding
-            || self.drafts.access_busy()
-            || self.chat.pending.as_ref().is_none_or(|p| p.id != id)
+    fn decide(&mut self, scope: Scope, id: &str, decision: &str) {
+        let c = scope.get(self);
+        if c.deciding || self.drafts.access_busy() || c.pending.as_ref().is_none_or(|p| p.id != id)
         {
             return;
         }
-        self.chat.deciding = true;
+        scope.get_mut(self).deciding = true;
         let generation = self.generation;
-        let path = format!("/sessions/{}/permissions/{id}", self.drafts.key);
+        let session = scope.id(self).to_owned();
+        let path = format!("/sessions/{session}/permissions/{id}");
         let input = serde_json::json!({"decision":decision});
         self.request(
             move |api| api.post(&path, input),
             move |s, res| {
-                if generation != s.generation {
+                if generation != s.generation || scope.id(s) != session {
                     return;
                 }
-                s.chat.deciding = false;
+                let c = scope.get_mut(s);
+                c.deciding = false;
                 match res {
                     Ok(_) => {
-                        s.chat.pending = None;
-                        s.load_permissions()
+                        c.pending = None;
+                        if scope == Scope::Child {
+                            s.load_children(false)
+                        } else {
+                            s.load_permissions()
+                        }
                     }
-                    Err(e) => s.chat.permission_error = Some(e),
+                    Err(e) => c.permission_error = Some(e),
                 }
             },
         )
@@ -476,15 +517,7 @@ impl State {
         self.chat.loading = true;
         // V2 user messages are immutable. Reuse only the newest page, so a
         // streaming refresh never decodes already-visible images again.
-        let cached = self
-            .chat
-            .rows
-            .iter()
-            .filter_map(|block| match &block.kind {
-                Kind::User(_, context) => Some((block.key.clone(), context.clone())),
-                _ => None,
-            })
-            .collect();
+        let cached = self.chat.cached_prompts();
         let id = thread.id.clone();
         let generation = self.generation;
         self.latest(
@@ -539,33 +572,39 @@ impl State {
             },
         );
     }
-    fn older(&mut self) {
-        if self.chat.loading_older {
+    fn older(&mut self, scope: Scope) {
+        let id = scope.id(self).to_owned();
+        let chat = scope.get_mut(self);
+        if chat.loading_older {
             return;
         }
-        let Some(t) = &self.thread else { return };
-        let Some(cursor) = self.chat.older.clone() else {
+        let Some(cursor) = chat.older.clone() else {
             return;
         };
-        self.chat.loading_older = true;
-        let id = t.id.clone();
-        let since = side_start(&self.chat.info);
+        chat.loading_older = true;
+        let since = side_start(&chat.info);
         let generation = self.generation;
+        let session = id.clone();
+        let anchor = cursor.clone();
         self.request(
             move |api| page(api, &id, Some(&cursor), since, HashMap::new()),
             move |s, res| {
-                if s.generation != generation {
+                if s.generation != generation || scope.id(s) != session {
                     return;
                 }
-                s.chat.loading_older = false;
+                let chat = scope.get_mut(s);
+                chat.loading_older = false;
+                if chat.older.as_ref() != Some(&anchor) {
+                    return;
+                }
                 match res {
                     Ok(mut p) => {
-                        p.blocks.append(&mut s.chat.history);
-                        s.chat.history = p.blocks;
-                        s.chat.older = p.older;
-                        s.chat.project(true);
+                        p.blocks.append(&mut chat.history);
+                        chat.history = p.blocks;
+                        chat.older = p.older;
+                        chat.project(true);
                     }
-                    Err(e) => s.chat.failure = Some(e),
+                    Err(e) => chat.failure = Some(e),
                 }
             },
         );
@@ -578,8 +617,8 @@ fn side_start(info: &Value) -> i64 {
         0
     }
 }
-fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
-    let c = &s.chat;
+fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -> El {
+    let c = scope.get(s);
     if n == 0 {
         if c.older.is_none() {
             return row().w_full().h(43.).center().child(label(
@@ -601,13 +640,13 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                 500.,
                 t.secondary,
             ))
-            .on_press(State::older);
+            .on_press(move |s: &mut State| s.older(scope));
     }
     let Some(display) = c.display.get(n - 1) else {
         return col();
     };
     let Display::Part(i, answer) = display else {
-        return display.header(c, t);
+        return display.header(c, t, scope);
     };
     let Some(b) = c.block(*i) else { return col() };
     let expanded = c.expanded.contains(&b.key);
@@ -672,6 +711,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                         t,
                         &b.key,
                         width,
+                        scope,
                     ))
                 }
                 Kind::Reply => {
@@ -707,16 +747,20 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                                     .prose_width(width),
                             ),
                     );
-                    let item = crate::composer::review::selectable(
-                        item,
-                        crate::composer::review::Comment::response(&b.key),
-                    );
+                    let item = if scope == Scope::Main {
+                        crate::composer::review::selectable(
+                            item,
+                            crate::composer::review::Comment::response(&b.key),
+                        )
+                    } else {
+                        item
+                    };
                     if *answer {
                         let index = *i;
                         item.child(
                             t.icon(&format!("copy-{}", b.key), "Copy response", &glyph::Copy01)
                                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                                    if let Some(block) = s.chat.block(index) {
+                                    if let Some(block) = scope.get(s).block(index) {
                                         tx.copy(block.body.clone())
                                     }
                                 }),
@@ -738,157 +782,162 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                         }),
                 ),
                 Kind::Tool(_) | Kind::Reasoning | Kind::Shell(..) => {
-                    timeline::detail(t, b, body, expanded)
+                    timeline::detail(t, b, body, expanded, scope)
                 }
                 Kind::End(..) => col(),
             }
         },
     )
 }
-pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
+fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> El {
+    let c = scope.get(s);
+    let dark = t.dark;
+    let id = scope.id(s);
+    let count = 1 + c.display.len();
+    let stack = col()
+        .key("blocks")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            count,
+            72.,
+            move |s: &State, i| {
+                if i == 0 {
+                    "earlier".into()
+                } else {
+                    let c = scope.get(s);
+                    c.display[i - 1].key(c).into()
+                }
+            },
+            move |s: &State, i| render(s, i, t, dark, width, scope),
+        )
+        .virtual_rows_version((s.generation, c.version));
+    let mut scroll = col()
+        .key(format!("timeline-{id}"))
+        .w(width)
+        .h(0.)
+        .grow(1.)
+        .scroll(ScrollSpec {
+            stick_bottom: !c.detached,
+        })
+        .on_scroll_tail_gap_if(8., move |s: &mut State, far| {
+            std::mem::replace(&mut scope.get_mut(s).detached, far) != far
+        })
+        .child(stack);
+    if !c.waiting.is_empty() {
+        scroll = scroll.child(
+            col()
+                .key("inbox")
+                .w_full()
+                .growth(Default::default())
+                .virtual_rows(
+                    c.waiting.len(),
+                    75.,
+                    move |s: &State, i| scope.get(s).waiting[i].id.as_str().into(),
+                    move |s: &State, i| {
+                        let v = &scope.get(s).waiting[i];
+                        let mut bubble = col()
+                            .max_w(width * 0.82)
+                            .fill(t.user)
+                            .radius(16.)
+                            .padding(12.)
+                            .gap(6.)
+                            .child(
+                                text(v.text.clone())
+                                    .font(TextStyle::new(14., 400.).lh(22.))
+                                    .wrap()
+                                    .color(t.ink),
+                            );
+                        for file in &v.files {
+                            bubble = bubble.child(label(file, 13., 400., t.secondary))
+                        }
+                        row()
+                            .w_full()
+                            .pb(12.)
+                            .child(spacer())
+                            .child(bubble.child(label("Pending in OpenCode", 12., 400., t.muted)))
+                    },
+                )
+                .virtual_rows_version(c.waiting.len()),
+        )
+    }
+    let status = if c.pending.is_some() {
+        "Waiting for permission"
+    } else if c.form.is_some() {
+        "Waiting for your answer"
+    } else if c.active {
+        ""
+    } else if !c.waiting.is_empty() {
+        "Message accepted; waiting to run…"
+    } else if c.info["outcome"] == "interrupted" {
+        "Stopped"
+    } else if scope == Scope::Child && c.info["id"].is_string() {
+        children::outcome(&c.info)
+    } else {
+        ""
+    };
+    if !status.is_empty() {
+        scroll = scroll.child(label(status, 12., 400., t.muted).pb(16.))
+    }
+    if !c.active && c.info["outcome"] == "failed" {
+        scroll = scroll.child(label(
+            "The run failed. Check OpenCode’s provider configuration and try again.",
+            13.,
+            400.,
+            t.error,
+        ))
+    }
+    center = center.child(scroll);
+    if let Some(err) = &c.inbox_error {
+        center = center.child(
+            t.button("inbox-retry", "Refresh pending messages")
+                .child(label(err, 13., 400., t.error))
+                .on_press(State::load_inbox),
+        )
+    }
+    if c.blocking && scope == Scope::Main {
+        center = center.child(
+            t.button("background", "Move to background")
+                .child(label(
+                    if c.moving {
+                        "Moving…"
+                    } else {
+                        "Move to background"
+                    },
+                    13.,
+                    500.,
+                    t.secondary,
+                ))
+                .on_press(State::background_work),
+        )
+    }
+    if c.detached {
+        let key = format!("timeline-{id}");
+        center = center.child(
+            el().w(width).h(0.).child(
+                t.ceramic(
+                    t.button("jump", "Jump to latest")
+                        .absolute(width / 2. - 61., -37.)
+                        .radius(14.)
+                        .h(27.),
+                )
+                .child(symbol(&glyph::ArrowDown01, 12., t.ink))
+                .child(label("Jump to latest", 12., 400., t.ink))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    scope.get_mut(s).detached = false;
+                    tx.scroll_to_bottom(key.clone())
+                }),
+            ),
+        )
+    }
+    center
+}
+pub fn view(s: &State, t: Theme, viewport: f32) -> El {
     let width = (viewport - 48.).clamp(160., 720.);
     let c = &s.chat;
     let mut center = col().w_full().h(0.).grow(1.).items_center().pb(12.);
-    if let Some(thread) = &s.thread {
-        let count = 1 + c.display.len();
-        let stack = col()
-            .key("blocks")
-            .w_full()
-            .growth(GrowthSpec::default())
-            .virtual_rows(
-                count,
-                72.,
-                |s: &State, i| {
-                    if i == 0 {
-                        "earlier".into()
-                    } else {
-                        s.chat.display[i - 1].key(&s.chat).into()
-                    }
-                },
-                move |s: &State, i| render(s, i, t, dark, width),
-            )
-            .virtual_rows_version((s.generation, c.version));
-        let mut scroll = col()
-            .key(format!("timeline-{}", thread.id))
-            .w(width)
-            .h(0.)
-            .grow(1.)
-            .scroll(ScrollSpec {
-                stick_bottom: !c.detached,
-            })
-            .on_scroll_tail_gap_if(8., |s: &mut State, far| {
-                std::mem::replace(&mut s.chat.detached, far) != far
-            })
-            .child(stack);
-        if !c.waiting.is_empty() {
-            scroll = scroll.child(
-                col()
-                    .key("inbox")
-                    .w_full()
-                    .growth(Default::default())
-                    .virtual_rows(
-                        c.waiting.len(),
-                        75.,
-                        |s: &State, i| s.chat.waiting[i].id.as_str().into(),
-                        move |s: &State, i| {
-                            let v = &s.chat.waiting[i];
-                            let mut bubble = col()
-                                .max_w(width * 0.82)
-                                .fill(t.user)
-                                .radius(16.)
-                                .padding(12.)
-                                .gap(6.)
-                                .child(
-                                    text(v.text.clone())
-                                        .font(TextStyle::new(14., 400.).lh(22.))
-                                        .wrap()
-                                        .color(t.ink),
-                                );
-                            for file in &v.files {
-                                bubble = bubble.child(label(file, 13., 400., t.secondary))
-                            }
-                            row()
-                                .w_full()
-                                .pb(12.)
-                                .child(spacer())
-                                .child(bubble.child(label(
-                                    "Pending in OpenCode",
-                                    12.,
-                                    400.,
-                                    t.muted,
-                                )))
-                        },
-                    )
-                    .virtual_rows_version(c.waiting.len()),
-            )
-        }
-        let status = if c.pending.is_some() {
-            "Waiting for permission"
-        } else if c.form.is_some() {
-            "Waiting for your answer"
-        } else if c.active {
-            ""
-        } else if !c.waiting.is_empty() {
-            "Message accepted; waiting to run…"
-        } else if c.info["outcome"] == "interrupted" {
-            "Stopped"
-        } else {
-            ""
-        };
-        if !status.is_empty() {
-            scroll = scroll.child(label(status, 12., 400., t.muted).pb(16.))
-        }
-        if !c.active && c.info["outcome"] == "failed" {
-            scroll = scroll.child(label(
-                "The run failed. Check OpenCode’s provider configuration and try again.",
-                13.,
-                400.,
-                t.error,
-            ))
-        }
-        center = center.child(scroll);
-        if let Some(err) = &c.inbox_error {
-            center = center.child(
-                t.button("inbox-retry", "Refresh pending messages")
-                    .child(label(err, 13., 400., t.error))
-                    .on_press(State::load_inbox),
-            )
-        }
-        if c.blocking {
-            center = center.child(
-                t.button("background", "Move to background")
-                    .child(label(
-                        if c.moving {
-                            "Moving…"
-                        } else {
-                            "Move to background"
-                        },
-                        13.,
-                        500.,
-                        t.secondary,
-                    ))
-                    .on_press(State::background_work),
-            )
-        }
-        if c.detached {
-            let key = format!("timeline-{}", thread.id);
-            center = center.child(
-                el().w(width).h(0.).child(
-                    t.ceramic(
-                        t.button("jump", "Jump to latest")
-                            .absolute(width / 2. - 61., -37.)
-                            .radius(14.)
-                            .h(27.),
-                    )
-                    .child(symbol(&glyph::ArrowDown01, 12., t.ink))
-                    .child(label("Jump to latest", 12., 400., t.ink))
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                        s.chat.detached = false;
-                        tx.scroll_to_bottom(key.clone())
-                    }),
-                ),
-            )
-        }
+    if s.thread.is_some() {
+        center = transcript(s, t, width, Scope::Main, center);
     } else {
         let mut hero = col()
             .w(width)
@@ -1031,6 +1080,23 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                 .on_press(State::load_forms),
         )
     }
+    center = permission(center, c, Scope::Main, t, width);
+    if s.child_reader {
+        center = center.child(label("Subagent · Read only", 13., 450., t.muted))
+    } else if let Some(form) = &c.form {
+        center = center.child(form.view(t, width))
+    } else {
+        center = center.child(composer::view(s, t, width));
+    }
+    if s.thread.is_none() {
+        center = center.child(spacer().key("below"))
+    }
+    if let Some(find) = &c.find {
+        center = center.child(find.view(t, viewport - 12.))
+    }
+    center
+}
+fn permission(mut center: El, c: &Chat, scope: Scope, t: Theme, width: f32) -> El {
     if let Some(request) = &c.pending {
         let mut actions = row().w_full().center_y().gap(6.);
         for (id, name) in [
@@ -1045,14 +1111,16 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
             actions = actions.child(
                 t.button(id, name)
                     .child(label(name, 13., 500., t.ink))
-                    .on_press(move |s: &mut State| s.decide(&key, id)),
+                    .on_press(move |s: &mut State| s.decide(scope, &key, id)),
             )
         }
-        actions = actions.child(
-            t.button("access-request", "Enable full access for this thread")
-                .child(label("Enable full access…", 13., 400., t.secondary))
-                .on_press(State::confirm_access),
-        );
+        if scope == Scope::Main {
+            actions = actions.child(
+                t.button("access-request", "Enable full access for this thread")
+                    .child(label("Enable full access…", 13., 400., t.secondary))
+                    .on_press(State::confirm_access),
+            );
+        }
         let description = format!(
             "{}\n{}",
             request.message.as_deref().unwrap_or_default(),
@@ -1085,19 +1153,6 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                 )
                 .child(actions),
         )
-    }
-    if s.child_reader {
-        center = center.child(label("Subagent · Read only", 13., 450., t.muted))
-    } else if let Some(form) = &c.form {
-        center = center.child(form.view(t, width))
-    } else {
-        center = center.child(composer::view(s, t, width));
-    }
-    if s.thread.is_none() {
-        center = center.child(spacer().key("below"))
-    }
-    if let Some(find) = &c.find {
-        center = center.child(find.view(t, viewport - 12.))
     }
     center
 }

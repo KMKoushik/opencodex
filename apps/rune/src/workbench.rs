@@ -51,7 +51,6 @@ impl Page {
     }
     fn back(&self) -> Option<Self> {
         match self {
-            Self::Children(_) => Some(Self::Details),
             Self::Document(_, true) => Some(Self::Changes),
             Self::Document(path, false) | Self::Files(path) if !path.is_empty() => {
                 let folder = path
@@ -88,7 +87,10 @@ impl Panel {
         self.files.expanded_panel
             && self.page.as_ref().is_some_and(|page| {
                 page.workspace()
-                    || matches!(page, Page::Browser | Page::Canvas(..) | Page::Canvases)
+                    || matches!(
+                        page,
+                        Page::Browser | Page::Canvas(..) | Page::Canvases | Page::Children(_)
+                    )
             })
     }
     pub fn popup(&self) -> bool {
@@ -115,7 +117,6 @@ enum Target {
     Thread(String, crate::Thread),
     Page(Page),
     Side(crate::Thread),
-    Child(crate::Thread),
 }
 fn string(v: &Value, k: &str) -> Result<String> {
     v[k].as_str()
@@ -128,30 +129,7 @@ fn list(api: &Api, path: &str, query: &[(&str, &str)]) -> Result<Vec<Value>> {
 fn read(api: &Api, page: Page, id: String) -> Result<Content> {
     match page {
         Page::Search(..) | Page::Project | Page::Actions => unreachable!(),
-        Page::Children(cursor) => {
-            let query = cursor.as_deref().map(|c| [("cursor", c)]);
-            let v: Value = api.get(
-                &format!("/sessions/{id}/subagents"),
-                query.as_ref().map_or(&[], |q| q.as_slice()),
-            )?;
-            let mut entries = vec![];
-            for child in v["data"].as_array().ok_or("Missing subagents")? {
-                let thread = thread_info(child.clone())?;
-                entries.push(Link {
-                    name: thread.title.clone(),
-                    note: "View  ›".into(),
-                    target: Target::Child(thread),
-                });
-            }
-            if let Some(next) = v["cursor"]["next"].as_str() {
-                entries.push(Link {
-                    name: "More subagents".into(),
-                    note: "›".into(),
-                    target: Target::Page(Page::Children(Some(next.into()))),
-                });
-            }
-            Ok(Content::List(entries))
-        }
+        Page::Children(_) => unreachable!(),
         Page::Browser | Page::Canvas(..) => unreachable!(),
         Page::Terminals => unreachable!(),
         Page::Details => unreachable!(),
@@ -314,6 +292,10 @@ impl State {
         )
     }
     pub fn close_panel(&mut self) {
+        if matches!(self.panel.page, Some(Page::Children(_))) {
+            self.children.hide();
+            self.select_stream()
+        }
         if self.panel.page.as_ref().is_some_and(layout::persistent) {
             self.panel.layouts.open = false;
             self.panel.layouts.dirty = true;
@@ -338,6 +320,7 @@ impl State {
                 (Some(Page::Document(_, false)), Page::Files(_))
                     | (Some(Page::Document(_, true)), Page::Changes)
                     | (Some(Page::Canvas(..)), Page::Canvases)
+                    | (Some(Page::Children(_)), Page::Children(None))
             )
         {
             self.close_panel()
@@ -364,6 +347,11 @@ impl State {
         self.panel.revision += 1;
         self.panel.layouts.select(&page);
         self.panel.page = Some(page.clone());
+        if let Page::Children(id) = page {
+            self.children.open(id);
+            self.select_stream();
+            return self.load_children(false);
+        }
         if page.workspace() {
             return self.show_workspace(page, !in_files);
         }
@@ -503,6 +491,7 @@ pub fn rail(s: &State, t: Theme) -> El {
         if Some(&page) == s.panel.page.as_ref()
             || page == Page::Terminals && s.terminal.visible
             || page == Page::Canvases && matches!(s.panel.page, Some(Page::Canvas(..)))
+            || page == Page::Children(None) && matches!(s.panel.page, Some(Page::Children(_)))
         {
             button = button.fill(t.selected)
         }
@@ -732,11 +721,6 @@ fn line(s: &State, n: usize, t: Theme) -> El {
                         }
                         Target::Page(p) => s.show(p.clone()),
                         Target::Side(thread) => s.side(thread.clone()),
-                        Target::Child(thread) => {
-                            let thread = thread.clone();
-                            s.child_reader = true;
-                            s.side(thread)
-                        }
                     }
                 })
         }
@@ -767,6 +751,9 @@ fn line(s: &State, n: usize, t: Theme) -> El {
 }
 pub fn panel(s: &State, t: Theme, width: f32) -> El {
     let page = s.panel.page.as_ref().unwrap();
+    if matches!(page, Page::Children(_)) {
+        return crate::chat::children::view(s, t, width);
+    }
     if page.workspace() {
         return files::view(s, t, width);
     }
