@@ -2,6 +2,8 @@ use super::*;
 use ghostty_vt::{
     error::Result,
     mouse::{self, Action, Button},
+    selection::{FormatOptions, SelectLineOptions, SelectWordOptions, Selection},
+    terminal::{Point, PointCoordinate},
 };
 use rune::{Phase, PointerButton};
 
@@ -87,8 +89,169 @@ pub(super) struct Pointer {
     held: Option<Button>,
     last: Option<(u32, u32, key::Mods)>,
     wheel: f32,
+    drag: Option<Drag>,
+}
+struct Drag {
+    anchor: PointCoordinate,
+    last: PointCoordinate,
+    extend: bool,
+    block: bool,
+    edge: Option<(i32, Instant)>,
+}
+pub(super) enum Select {
+    Clear,
+    All,
+    Word(PointCoordinate),
+    Line(PointCoordinate),
+    Range {
+        anchor: PointCoordinate,
+        end: PointCoordinate,
+        extend: bool,
+        block: bool,
+    },
+}
+impl Select {
+    // Resolve coordinates on the VT worker, never retaining an untracked
+    // grid reference across a write, a scroll, or a resize.
+    pub fn apply(self, vt: &Terminal) -> Result<()> {
+        let at = |point| vt.grid_ref(Point::Screen(point));
+        let selection = match self {
+            Self::Clear => None,
+            Self::All => vt.select_all()?,
+            Self::Word(p) => vt.select_word(SelectWordOptions::new(at(p)?))?,
+            Self::Line(p) => vt.select_line(SelectLineOptions::new(at(p)?))?,
+            Self::Range {
+                anchor,
+                end,
+                extend,
+                block,
+            } => {
+                let existing = if extend { vt.selection()? } else { None };
+                let start = match &existing {
+                    Some(sel) => sel.start(),
+                    None => at(anchor)?,
+                };
+                Some(Selection::new(start, at(end)?, block))
+            }
+        };
+        vt.set_selection(selection.as_ref())?;
+        Ok(())
+    }
+}
+pub(super) fn copy(vt: &Terminal) -> Result<Option<String>> {
+    use ghostty_vt::error::Error;
+    let format = || FormatOptions::new().with_trim(true).with_unwrap(true);
+    let mut bytes = vec![0; 4096];
+    let n = match vt.format_selection_buf(format(), &mut bytes) {
+        Err(Error::OutOfSpace { required }) if required <= 8 * 1024 * 1024 => {
+            bytes.resize(required, 0);
+            vt.format_selection_buf(format(), &mut bytes)?
+        }
+        result => result?,
+    };
+    Ok(n.filter(|n| *n != 0)
+        .map(|n| String::from_utf8_lossy(&bytes[..n]).into_owned()))
 }
 impl Session {
+    fn point(&self, x: f32, y: f32) -> PointCoordinate {
+        let (cols, rows) = self.size;
+        PointCoordinate {
+            x: ((x / CW) as u16).min(cols.saturating_sub(1)),
+            y: self.screen.above as u32 + ((y / CH) as u16).min(rows.saturating_sub(1)) as u32,
+        }
+    }
+    fn select_drag(&mut self, d: &rune::Drag, tx: &mut Tx) {
+        let end = self.point(d.x, d.y);
+        if d.phase == Phase::Down {
+            let extend = tx.mods().shift && d.clicks == 1 && self.screen.has_selection();
+            let block = tx.mods().alt;
+            self.pointer.drag = Some(Drag {
+                anchor: end,
+                last: end,
+                extend,
+                block,
+                edge: None,
+            });
+            let op = match d.clicks {
+                2 => Select::Word(end),
+                3.. => Select::Line(end),
+                _ if extend => Select::Range {
+                    anchor: end,
+                    end,
+                    extend,
+                    block,
+                },
+                _ => Select::Clear,
+            };
+            self.send(Input::Select(op));
+            return;
+        }
+        let Some(drag) = &mut self.pointer.drag else {
+            return;
+        };
+        if !d.cancelled() && d.dx.hypot(d.dy) > 3. {
+            let dir = if d.y < 0. {
+                -1
+            } else if d.y >= d.h {
+                1
+            } else {
+                0
+            };
+            if dir == 0 {
+                drag.edge = None
+            } else if drag.edge.is_none_or(|(prev, _)| prev != dir) {
+                drag.edge = Some((dir, Instant::now()));
+                tx.wake_after(Duration::ZERO)
+            }
+            if drag.last != end {
+                drag.last = end;
+                let op = Select::Range {
+                    anchor: drag.anchor,
+                    end,
+                    extend: drag.extend,
+                    block: drag.block,
+                };
+                self.send(Input::Select(op))
+            }
+        }
+        if d.phase == Phase::Up {
+            self.pointer.drag = None
+        }
+    }
+    pub(super) fn edge_scroll(&mut self, tx: &mut Tx) {
+        let Some(drag) = &mut self.pointer.drag else {
+            return;
+        };
+        let Some((dir, due)) = drag.edge else { return };
+        let now = Instant::now();
+        if due > now {
+            return;
+        }
+        let offset = self.screen.above;
+        let next = offset
+            .saturating_add_signed(dir as isize * 2)
+            .min(self.screen.history());
+        if next == offset {
+            return;
+        }
+        let delay = Duration::from_millis(45);
+        drag.edge = Some((dir, now + delay));
+        tx.scroll_to_instant("terminal", 0., next as f32 * CH);
+        tx.wake_after(delay);
+        drag.last.y = next as u32
+            + if dir > 0 {
+                self.size.1.saturating_sub(1) as u32
+            } else {
+                0
+            };
+        let op = Select::Range {
+            anchor: drag.anchor,
+            end: drag.last,
+            extend: drag.extend,
+            block: drag.block,
+        };
+        self.send(Input::Select(op));
+    }
     fn report(&mut self, action: Action, button: Option<Button>, x: f32, y: f32, m: rune::Mods) {
         let mut mods = key::Mods::empty();
         mods.set(key::Mods::SHIFT, m.shift);
@@ -167,13 +330,11 @@ pub(super) fn handlers(mut view: El, mode: Modes) -> El {
     if mode.tracking || mode.alternate_scroll {
         view = view.on_wheel(wheel)
     }
-    if !mode.tracking {
-        return view;
-    }
     if mode.motion {
         view = view.on_pointer_move_local(|s: &mut State, p, tx| {
             if let Some(session) = &mut s.terminal.session
                 && session.pointer.held.is_none()
+                && session.pointer.drag.is_none()
                 && !tx.mods().shift
             {
                 session.report(Action::Motion, None, p.x, p.y, tx.mods())
@@ -181,35 +342,42 @@ pub(super) fn handlers(mut view: El, mode: Modes) -> El {
             tx.live_only()
         });
     }
-    view.pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
-        .on_drag(|s: &mut State, d, tx| {
-            let Some(session) = &mut s.terminal.session else {
-                return;
-            };
-            let action = match d.phase {
-                Phase::Down => {
-                    tx.focus("terminal", false);
-                    if tx.mods().shift {
-                        return;
+    if mode.tracking {
+        view = view.pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
+    }
+    view.on_drag(|s: &mut State, d, tx| {
+        let Some(session) = &mut s.terminal.session else {
+            return;
+        };
+        let action = match d.phase {
+            Phase::Down => {
+                tx.focus("terminal", false);
+                if !session.screen.pointer.tracking || tx.mods().shift {
+                    if tx.button() == PointerButton::Primary {
+                        session.select_drag(d, tx)
                     }
-                    session.pointer.held = Some(match tx.button() {
-                        PointerButton::Middle => Button::Middle,
-                        PointerButton::Secondary => Button::Right,
-                        _ => Button::Left,
-                    });
-                    Action::Press
+                    return;
                 }
-                Phase::Move => Action::Motion,
-                Phase::Up => Action::Release,
-            };
-            if let Some(button) = session.pointer.held {
-                session.report(action, Some(button), d.x, d.y, tx.mods());
-                if action == Action::Release {
-                    session.pointer.held = None
-                }
+                session.pointer.held = Some(match tx.button() {
+                    PointerButton::Middle => Button::Middle,
+                    PointerButton::Secondary => Button::Right,
+                    _ => Button::Left,
+                });
+                Action::Press
             }
-            if d.phase != Phase::Down {
-                tx.live_only()
+            Phase::Move => Action::Motion,
+            Phase::Up => Action::Release,
+        };
+        if session.pointer.drag.is_some() {
+            session.select_drag(d, tx)
+        } else if let Some(button) = session.pointer.held {
+            session.report(action, Some(button), d.x, d.y, tx.mods());
+            if action == Action::Release {
+                session.pointer.held = None
             }
-        })
+        }
+        if d.phase != Phase::Down {
+            tx.live_only()
+        }
+    })
 }

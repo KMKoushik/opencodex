@@ -2,7 +2,7 @@ use super::*;
 use ghostty_vt::{
     render::{CellIterator, CursorViewport, Dirty, RenderState, RowIterator},
     screen::CellWide,
-    style::{RgbColor, Style, Underline},
+    style::{RgbColor, Style, StyleColor, Underline},
 };
 pub const CW: f32 = 7.83;
 pub const CH: f32 = 16.;
@@ -19,9 +19,10 @@ struct Run {
 pub struct Screen {
     pub(super) images: Vec<graphics::Placement>,
     pub(super) pointer: pointer::Modes,
-    above: usize,
+    pub(super) above: usize,
     below: usize,
     rows: Vec<Line>,
+    selected: Vec<Option<(u16, u16)>>,
     cursor: Option<CursorViewport>,
 }
 pub struct Render {
@@ -53,8 +54,10 @@ impl Render {
         self.lines
             .resize_with(snapshot.rows()? as usize, Default::default);
         let mut rows = self.rows.update(&snapshot)?;
+        let mut selected = Vec::with_capacity(self.lines.len());
         let mut y = 0;
         while let Some(row) = rows.next() {
+            selected.push(row.selection()?.map(|range| (range.start_x, range.end_x)));
             let line = &mut self.lines[y];
             y += 1;
             if !full && !row.dirty()? {
@@ -113,14 +116,44 @@ impl Render {
             above: history - below,
             below,
             rows: self.lines.clone(),
+            selected,
             cursor,
         })
     }
 }
-fn rgb(c: RgbColor) -> rune::Color {
-    rune::Color::srgb(u32::from_be_bytes([0, c.r, c.g, c.b]))
+fn color(
+    t: Theme,
+    style: StyleColor,
+    resolved: Option<RgbColor>,
+    fallback: rune::Color,
+) -> rune::Color {
+    if let StyleColor::Palette(index) = style
+        && index.0 < 16
+    {
+        return match index.0 {
+            0 => t.under,
+            1 | 9 => t.error,
+            2 | 10 => t.success,
+            3 | 11 => rune::Color::srgb(crate::settings::COLORS[3].1),
+            4 | 12 => t.ink,
+            5 | 13 => rune::Color::srgb(crate::settings::COLORS[5].1),
+            6 | 14 => rune::Color::srgb(crate::settings::COLORS[1].1),
+            7 => t.secondary,
+            8 => t.muted,
+            _ => t.ink,
+        };
+    }
+    resolved.map_or(fallback, |c| {
+        rune::Color::srgb(u32::from_be_bytes([0, c.r, c.g, c.b]))
+    })
 }
 impl Screen {
+    pub(super) fn history(&self) -> usize {
+        self.above + self.below
+    }
+    pub(super) fn has_selection(&self) -> bool {
+        self.selected.iter().any(Option::is_some)
+    }
     pub fn view(&self, t: Theme) -> El {
         let mut stack = col().w_full().child(el().h(self.above as f32 * CH));
         for image in self.images.iter().take_while(|p| p.z < 0) {
@@ -129,8 +162,8 @@ impl Screen {
         for (y, line) in self.rows.iter().enumerate() {
             let mut strip = row().w_full().h(CH);
             for r in line.iter() {
-                let mut fg = r.fg.map_or(t.ink, rgb);
-                let mut bg = r.bg.map_or(t.surface, rgb);
+                let mut fg = color(t, r.style.fg_color, r.fg, t.ink);
+                let mut bg = color(t, r.style.bg_color, r.bg, t.surface);
                 if r.style.inverse {
                     std::mem::swap(&mut fg, &mut bg)
                 }
@@ -146,7 +179,7 @@ impl Screen {
                 let mut cell = text(r.text.clone())
                     .font(font)
                     .color(fg)
-                    .selectable(!self.pointer.tracking)
+                    .selectable(false)
                     .h(CH);
                 if r.style.strikethrough {
                     cell = cell.strike(0, r.text.len(), Some(fg))
@@ -164,6 +197,14 @@ impl Screen {
                     piece = piece.child(el().absolute(0., CH - 1.).w_full().h(1.).fill(fg))
                 }
                 strip = strip.child(piece)
+            }
+            if let Some((start, end)) = self.selected[y] {
+                strip = strip.child(
+                    el().key("terminal-selection")
+                        .absolute(start as f32 * CW, 0.)
+                        .size((end - start + 1) as f32 * CW, CH)
+                        .fill(t.selected),
+                )
             }
             if let Some(cursor) = self.cursor
                 && cursor.y as usize == y

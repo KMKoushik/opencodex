@@ -33,9 +33,12 @@ pub fn query(dir: &str) -> String {
 struct Frame {
     screen: Option<Screen>,
     status: Option<String>,
+    copy: Option<ghostty_vt::error::Result<Option<String>>>,
 }
 type Mailbox = Arc<Mutex<Frame>>;
 enum Input {
+    Select(pointer::Select),
+    Copy,
     Pointer(pointer::Report),
     Text(String),
     Key(key::Key, key::Mods),
@@ -92,9 +95,14 @@ impl Session {
             status: "Connecting…".into(),
         })
     }
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let frame = std::mem::take(&mut *self.mailbox.lock().unwrap());
-        let changed = frame.screen.is_some() || frame.status.is_some();
+        let changed = frame.screen.is_some() || frame.status.is_some() || frame.copy.is_some();
+        match frame.copy {
+            Some(Ok(Some(text))) => tx.copy(text),
+            Some(Err(_)) => self.status = "Cannot copy selection · try a smaller range".into(),
+            _ => {}
+        }
         if let Some(screen) = frame.screen {
             if screen.pointer != self.screen.pointer {
                 self.pointer = Default::default()
@@ -104,6 +112,7 @@ impl Session {
         if let Some(status) = frame.status {
             self.status = status
         }
+        self.edge_scroll(tx);
         changed
     }
     fn send(&mut self, input: Input) {
@@ -160,6 +169,20 @@ fn run(
             match input.try_recv() {
                 Ok(input) => {
                     let data = match input {
+                        Input::Select(op) => {
+                            // A stale cell can leave the grid during resize.
+                            if op.apply(&vt).is_ok() {
+                                dirty = true;
+                                first = true;
+                            }
+                            continue;
+                        }
+                        Input::Copy => {
+                            let result = pointer::copy(&vt);
+                            out.lock().unwrap().copy = Some(result);
+                            wake();
+                            continue;
+                        }
                         Input::Resize(cols, rows) => {
                             vt.resize(cols, rows, CW.round() as u32, CH as u32)?;
                             mouse.resize(cols, rows);
@@ -170,10 +193,17 @@ fn run(
                         Input::Scroll(n) => {
                             distance = n;
                             dirty = true;
+                            first = true;
                             continue;
                         }
                         Input::Text(s) => s,
-                        Input::Pointer(report) => mouse.encode(&vt, report)?,
+                        Input::Pointer(report) => {
+                            let data = mouse.encode(&vt, report)?;
+                            if !data.is_empty() && !replay {
+                                ws.send(Message::Text(data.into()))?
+                            }
+                            continue;
+                        }
                         Input::Paste(s) => {
                             let mut bytes = s.into_bytes();
                             let mut buf = vec![0; bytes.len() + 16];
@@ -198,7 +228,16 @@ fn run(
                         }
                     };
                     if !data.is_empty() {
-                        ws.send(Message::Text(data.into()))?
+                        if vt.selection()?.is_some() {
+                            vt.set_selection(None)?;
+                            dirty = true;
+                        }
+                        let mut rest = data.as_str();
+                        while !rest.is_empty() {
+                            let n = rest.floor_char_boundary(64 * 1024);
+                            ws.send(Message::Text(rest[..n].into()))?;
+                            rest = &rest[n..]
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -227,7 +266,7 @@ fn run(
                 }
                 replay = false;
                 dirty = true;
-                out.lock().unwrap().status = Some("Connected".into());
+                out.lock().unwrap().status = Some(String::new());
                 wake()
             }
             Ok(Message::Close(_)) => return Ok(()),
@@ -521,7 +560,7 @@ impl State {
         if std::mem::take(&mut d.focus) {
             tx.focus_when_shown("terminal", false)
         }
-        let changed = session.poll();
+        let changed = session.poll(tx);
         let distance = session.scroll.load(std::sync::atomic::Ordering::Relaxed);
         if distance != session.distance {
             session.distance = distance;
@@ -557,7 +596,15 @@ impl State {
             return false;
         };
         if e.mods.cmd {
-            return false;
+            let input = match e.key {
+                Key::Command('c') => Input::Copy,
+                Key::Command('a') => Input::Select(pointer::Select::All),
+                _ => return false,
+            };
+            if !tx.key_repeat() {
+                session.send(input)
+            }
+            return true;
         }
         if e.mods.shift && matches!(e.key, Key::PageUp | Key::PageDown) {
             tx.scroll_page("terminal", if e.key == Key::PageUp { -1 } else { 1 });

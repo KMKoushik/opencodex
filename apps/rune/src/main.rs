@@ -731,7 +731,9 @@ fn main() {
         if s.settings.active() {
             return s.settings_key(e, tx);
         }
-        if tx.focused() == Some("terminal") && !e.mods.cmd {
+        if tx.focused() == Some("terminal")
+            && (!e.mods.cmd || matches!(e.key, rune::Key::Command('c' | 'a')))
+        {
             return s.terminal_key(e, tx);
         }
         if s.form_key(e, tx) {

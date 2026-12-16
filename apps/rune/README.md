@@ -148,7 +148,10 @@ thread at startup, also useful with `--snap`.
   other clients. Closing a terminal tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
   Ghostty encodes mouse buttons, motion and wheel reports when an application
-  requests them. Shift+wheel stays local. The terminal renders inline Kitty
+  requests them. Shift+drag selects local text even in mouse-aware programs;
+  Option+drag selects a rectangle. Double-click a word or triple-click a line,
+  then use ⌘C to copy. Ghostty joins soft wraps and preserves explicit newlines.
+  Shift+wheel stays local. The terminal renders inline Kitty
   images (10 MiB storage, up to 128 visible placements) without file or shared
   memory access. Virtual Unicode placeholders are not rendered.
 - Browser tabs accept HTTP(S) addresses, development servers, searches and
