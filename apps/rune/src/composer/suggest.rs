@@ -1,0 +1,505 @@
+use super::*;
+const COMMANDS: [(&str, &str); 8] = [
+    (
+        "undo",
+        "Stage undo of the last turn; apply when you next send",
+    ),
+    ("redo", "Cancel staged undo and restore the conversation"),
+    (
+        "side",
+        "Ask in a side chat without interrupting · /side question",
+    ),
+    ("fork", "Fork this conversation into a new thread"),
+    ("new", "Start a new thread in this project"),
+    ("compact", "Summarize the conversation to free context"),
+    (
+        "rename",
+        "Rename this thread · /rename New title, or alone for a new AI title",
+    ),
+    (
+        "export",
+        "Download this conversation as Markdown · /export json",
+    ),
+];
+#[derive(Clone)]
+pub(super) struct Mention {
+    kind: &'static str,
+    id: String,
+    name: String,
+    note: String,
+}
+#[derive(Default)]
+pub(super) struct Suggestions {
+    catalog: Vec<Mention>,
+    loaded: bool,
+    referenced: bool,
+    files: Vec<Mention>,
+    trigger: Option<(usize, usize, char, String)>,
+    visible: Vec<Mention>,
+    selected: usize,
+    version: u64,
+    loading: bool,
+}
+fn slash(text: &str) -> Option<(&str, &str)> {
+    let s = text.trim().strip_prefix('/')?;
+    let (name, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+    (!name.is_empty() && !name.contains('/')).then_some((name, rest.trim_start()))
+}
+fn token(edit: &TextEdit) -> Option<(usize, usize, char, String)> {
+    let before = edit.text.get(..edit.focus)?;
+    let start = before
+        .rfind(char::is_whitespace)
+        .map_or(0, |n| n + before[n..].chars().next().unwrap().len_utf8());
+    let word = &before[start..];
+    let prefix = word.chars().next()?;
+    if prefix != '@' && (prefix != '/' || start != 0) {
+        return None;
+    }
+    Some((start, edit.focus, prefix, word[1..].to_lowercase()))
+}
+fn catalog(api: &crate::Api, dir: &str) -> crate::Result<Vec<Mention>> {
+    let mut out = vec![];
+    for (kind, path) in [("skill", "/workspace/skills"), ("command", "/commands")] {
+        let items: Vec<Value> = api.get(path, &[("directory", dir)])?;
+        for v in items {
+            let Some(name) = v["name"].as_str() else {
+                continue;
+            };
+            if kind == "command" && out.iter().any(|m: &Mention| m.name == name) {
+                continue;
+            }
+            out.push(Mention {
+                kind,
+                id: v["id"].as_str().unwrap_or(name).into(),
+                name: name.into(),
+                note: v["description"].as_str().unwrap_or(kind).into(),
+            })
+        }
+    }
+    Ok(out)
+}
+fn references(api: &crate::Api, current: &str) -> crate::Result<Vec<Mention>> {
+    let chats: Value = api.get("/session-search", &[("search", "")])?;
+    let canvases: Vec<Value> = api.get("/canvases", &[])?;
+    let mut out = vec![];
+    for (kind, items) in [
+        (
+            "chat",
+            chats["sessions"].as_array().ok_or("Missing chat results")?,
+        ),
+        ("canvas", &canvases),
+    ] {
+        for item in items {
+            let (Some(id), Some(title)) = (item["id"].as_str(), item["title"].as_str()) else {
+                continue;
+            };
+            if id != current {
+                out.push(Mention {
+                    kind,
+                    id: id.into(),
+                    name: title.into(),
+                    note: kind.into(),
+                })
+            }
+        }
+    }
+    Ok(out)
+}
+impl Suggestions {
+    pub fn hide(&mut self) {
+        self.visible.clear();
+        self.trigger = None;
+        self.selected = 0;
+        self.version += 1
+    }
+    fn filter(&mut self) {
+        self.version += 1;
+        self.visible.clear();
+        self.selected = 0;
+        let Some((_, _, prefix, q)) = &self.trigger else {
+            return;
+        };
+        if *prefix == '/' {
+            for (name, note) in COMMANDS {
+                if name.contains(q) || note.to_lowercase().contains(q) {
+                    self.visible.push(Mention {
+                        kind: "local",
+                        name: name.into(),
+                        id: name.into(),
+                        note: note.into(),
+                    })
+                }
+            }
+        } else {
+            self.visible.extend(self.files.iter().cloned())
+        }
+        for item in &self.catalog {
+            if *prefix == '/' {
+                if !matches!(item.kind, "command" | "skill")
+                    || COMMANDS.iter().any(|(name, _)| item.name == *name)
+                {
+                    continue;
+                }
+            } else if item.kind == "command" {
+                continue;
+            }
+            if item.name.to_lowercase().contains(q) || item.id.to_lowercase().contains(q) {
+                self.visible.push(item.clone())
+            }
+        }
+        self.visible
+            .sort_by_key(|item| !item.name.to_lowercase().starts_with(q));
+        self.visible.truncate(50)
+    }
+}
+impl State {
+    pub(super) fn suggesting(&self) -> bool {
+        !self.drafts.suggestions.visible.is_empty()
+    }
+    pub(super) fn prompt_changed(&mut self, tx: &mut Tx) {
+        self.drafts.current.revision += 1;
+        self.drafts.current.error = None;
+        tx.follow_edge();
+        self.drafts.menu = None;
+        let input = token(&self.drafts.current.editor);
+        let suggestions = &mut self.drafts.suggestions;
+        if input == suggestions.trigger {
+            return;
+        }
+        suggestions.files.clear();
+        suggestions.trigger = input;
+        suggestions.filter();
+        let Some((_, _, prefix, q)) = suggestions.trigger.clone() else {
+            return;
+        };
+        if suggestions.loading {
+            return;
+        }
+        let initial = !suggestions.loaded;
+        if !initial && prefix == '/' {
+            return;
+        }
+        let refs = prefix == '@' && !suggestions.referenced;
+        if !initial && !refs {
+            self.search_files(q);
+            return;
+        }
+        let current = self.drafts.key.clone();
+        let dir = self.directory().unwrap_or_default().to_owned();
+        self.drafts.suggestions.loading = true;
+        self.latest(
+            |s| &s.drafts.lookup,
+            move |api| {
+                let commands = if initial { catalog(api, &dir)? } else { vec![] };
+                let extra = if refs {
+                    references(api, &current)?
+                } else {
+                    vec![]
+                };
+                Ok((commands, extra))
+            },
+            move |s, r| {
+                let suggestions = &mut s.drafts.suggestions;
+                suggestions.loading = false;
+                match r {
+                    Err(e) => s.drafts.current.error = Some(e),
+                    Ok((commands, extra)) => {
+                        suggestions.loaded = true;
+                        suggestions.referenced |= refs;
+                        suggestions.catalog.extend(commands);
+                        suggestions.catalog.extend(extra);
+                        suggestions.filter();
+                        if let Some((_, _, '@', query)) = suggestions.trigger.clone() {
+                            s.search_files(query)
+                        }
+                    }
+                }
+            },
+        );
+    }
+    fn search_files(&mut self, q: String) {
+        let dir = self.directory().unwrap_or_default().to_owned();
+        let expected = q.clone();
+        self.latest(
+            |s| &s.drafts.lookup,
+            move |api| {
+                let files: Vec<Value> =
+                    api.get("/workspace/files", &[("directory", &dir), ("query", &q)])?;
+                Ok(files
+                    .iter()
+                    .filter_map(|v| {
+                        let path = v["path"].as_str()?;
+                        Some(Mention {
+                            kind: "file",
+                            name: path.into(),
+                            id: path.into(),
+                            note: v["type"].as_str().unwrap_or("file").into(),
+                        })
+                    })
+                    .take(50)
+                    .collect())
+            },
+            move |s, r| {
+                let menu = &mut s.drafts.suggestions;
+                if !matches!(&menu.trigger,Some((_,_,'@',q)) if q==&expected) {
+                    return;
+                }
+                match r {
+                    Ok(items) => {
+                        menu.files = items;
+                        menu.filter()
+                    }
+                    Err(e) => s.drafts.current.error = Some(e),
+                }
+            },
+        )
+    }
+    fn choose(&mut self, i: usize, tx: &mut Tx) {
+        let menu = &mut self.drafts.suggestions;
+        let Some(entry) = menu.visible.get(i).cloned() else {
+            return;
+        };
+        let d = &mut self.drafts.current;
+        let Some((start, end, prefix, _)) = token(&d.editor) else {
+            return;
+        };
+        menu.hide();
+        d.editor.set_selection(start, end);
+        d.editor.insert(&format!("{prefix}{} ", entry.name));
+        if prefix == '@' {
+            d.mentions.push(entry)
+        }
+        d.revision += 1;
+        tx.focus(format!("draft-{}", self.drafts.key), false)
+    }
+    pub(super) fn suggest_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        let m = &mut self.drafts.suggestions;
+        let n = m.visible.len();
+        if n == 0 || e.mods.cmd || e.mods.shift {
+            return false;
+        }
+        match e.key {
+            rune::Key::Up => m.selected = (m.selected + n - 1) % n,
+            rune::Key::Down => m.selected = (m.selected + 1) % n,
+            rune::Key::Tab | rune::Key::Enter => {
+                let i = m.selected;
+                if matches!(e.key, rune::Key::Enter)
+                    && m.trigger.as_ref().is_some_and(|(_, _, p, q)| {
+                        *p == '/' && m.visible[i].name.to_lowercase() == *q
+                    })
+                {
+                    return false;
+                }
+                self.choose(i, tx);
+                return true;
+            }
+            _ => return false,
+        }
+        tx.scroll_into_view(format!("suggest-{}", m.selected));
+        true
+    }
+    pub(super) fn prompt_body(&self) -> Value {
+        let d = &self.drafts.current;
+        let mut text = &*d.editor.text;
+        let mut out = json!({});
+        if let Some((name, args)) = slash(text)
+            && let Some(cmd) = self
+                .drafts
+                .suggestions
+                .catalog
+                .iter()
+                .find(|v| v.name == name && matches!(v.kind, "command" | "skill"))
+        {
+            if cmd.kind == "skill" {
+                out["skill"] = json!(cmd.id)
+            } else {
+                out["command"] = json!(name)
+            }
+            text = args;
+        }
+        out["text"] = json!(text);
+        let mut mentions = vec![];
+        let mut taken = std::collections::HashSet::new();
+        for item in &d.mentions {
+            let word = format!("@{}", item.name);
+            let Some((start, _)) = text
+                .match_indices(&word)
+                .find(|(at, _)| !taken.contains(at))
+            else {
+                continue;
+            };
+            taken.insert(start);
+            let offset = text[..start].encode_utf16().count();
+            let mut m = json!({"type":item.kind,"mention":{"start":offset,"end":offset+word.encode_utf16().count(),"text":word}});
+            m[if item.kind == "file" { "path" } else { "id" }] = json!(item.id);
+            mentions.push(m)
+        }
+        if !mentions.is_empty() {
+            out["mentions"] = json!(mentions)
+        }
+        out
+    }
+    pub(super) fn local_command(&mut self, tx: &mut Tx) -> bool {
+        let Some((name, args)) = slash(&self.drafts.current.editor.text) else {
+            return false;
+        };
+        let name = name.to_owned();
+        let args = args.trim().to_owned();
+        if !COMMANDS.iter().any(|(n, _)| *n == name) {
+            if !self
+                .drafts
+                .suggestions
+                .catalog
+                .iter()
+                .any(|c| c.name == name && matches!(c.kind, "command" | "skill"))
+            {
+                self.drafts.current.error = Some(if self.drafts.suggestions.loading {
+                    "Loading commands…".into()
+                } else {
+                    format!("Unknown command /{name}. Type / to see available commands.")
+                });
+                return true;
+            }
+            return false;
+        }
+        self.drafts.suggestions.hide();
+        if self.thread.is_none() && name != "new" {
+            self.drafts.current.error = Some("Open a thread to use this command.".into());
+            return true;
+        }
+        if !args.is_empty() && !matches!(name.as_str(), "rename" | "side" | "export") {
+            self.drafts.current.error = Some(format!("/{name} takes no arguments."));
+            return true;
+        }
+        let action = match name.as_str() {
+            "new" => {
+                self.drafts.current.editor = Default::default();
+                self.new_thread(self.project);
+                return true;
+            }
+            "export" => {
+                self.export_thread(
+                    if args.eq_ignore_ascii_case("json") {
+                        "json"
+                    } else {
+                        "markdown"
+                    },
+                    tx,
+                );
+                self.drafts.current.editor = Default::default();
+                return true;
+            }
+            "side" => json!({}),
+            "rename" if args.is_empty() => json!({"action":"regenerate-title"}),
+            "rename" => json!({"action":"rename","title":args}),
+            "undo" => {
+                let Some(id) = self.chat.last_prompt() else {
+                    self.drafts.current.error = Some("No prompt to undo.".into());
+                    return true;
+                };
+                json!({"action":"undo","messageID":id})
+            }
+            _ => json!({"action":name}),
+        };
+        let key = self.drafts.key.clone();
+        let revision = self.drafts.current.revision;
+        let path = format!(
+            "/sessions/{key}/{}",
+            if name == "side" {
+                "side-chats"
+            } else {
+                "action"
+            }
+        );
+        self.drafts.current.sending = true;
+        self.request(
+            move |api| api.post(&path, action),
+            move |s, r| {
+                let d = s.drafts.get_mut(&key);
+                d.sending = false;
+                let v = match r {
+                    Ok(v) => v,
+                    Err(e) => {
+                        d.error = Some(e);
+                        return;
+                    }
+                };
+                if revision == d.revision {
+                    d.editor = Default::default();
+                    d.revision += 1;
+                    d.error = None
+                }
+                if s.drafts.key != key {
+                    return;
+                }
+                if matches!(name.as_str(), "fork" | "side") {
+                    match thread_info(v) {
+                        Ok(t) if name == "side" => {
+                            s.side(t);
+                            if !args.is_empty() {
+                                s.drafts.current.editor = TextEdit::new(args);
+                                s.drafts.current.revision += 1;
+                                s.drafts.current.sending = true;
+                                s.prompt(s.drafts.key.clone())
+                            }
+                        }
+                        Ok(t) => {
+                            s.sidebar.upsert(s.project, t.clone());
+                            s.open(s.project, t)
+                        }
+                        Err(e) => s.drafts.current.error = Some(e),
+                    }
+                } else {
+                    s.refresh();
+                    s.refresh_threads()
+                }
+            },
+        );
+        true
+    }
+}
+pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
+    let menu = &s.drafts.suggestions;
+    let h = menu.visible.len().min(7) as f32 * 39. + 12.;
+    col()
+        .key("suggestions")
+        .absolute(0., -h - 4.)
+        .w(width)
+        .h(h)
+        .radius(12.)
+        .fill(t.elevated)
+        .border(1., t.border)
+        .padding(6.)
+        .shadow(3., 9., t.shadow)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .w_full()
+                .growth(Default::default())
+                .virtual_rows(
+                    menu.visible.len(),
+                    39.,
+                    |_: &State, n| format!("suggest-{n}").into(),
+                    move |s: &State, n| {
+                        let m = &s.drafts.suggestions;
+                        let v = &m.visible[n];
+                        let prefix = m.trigger.as_ref().unwrap().2;
+                        let b = t
+                            .button(&format!("suggest-{n}"), &v.name)
+                            .h(39.)
+                            .w_full()
+                            .child(label(&format!("{prefix}{}", v.name), 13., 500., t.ink))
+                            .child(label(&v.note, 12., 400., t.muted).grow(1.))
+                            .on_press(move |s: &mut State, tx: &mut Tx| s.choose(n, tx));
+                        if m.selected == n {
+                            b.fill(t.selected)
+                        } else {
+                            b
+                        }
+                    },
+                )
+                .virtual_rows_version(menu.version),
+        )
+}

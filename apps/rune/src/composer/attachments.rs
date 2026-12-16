@@ -1,0 +1,225 @@
+use super::*;
+use base64::prelude::*;
+use std::{io::Read, path::PathBuf, sync::Arc};
+
+const MIB: usize = 1024 * 1024;
+#[derive(Clone)]
+pub(super) struct Attachment {
+    name: String,
+    mime: &'static str,
+    bytes: Arc<[u8]>,
+}
+impl Attachment {
+    fn file(path: PathBuf) -> crate::Result<Self> {
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("Invalid file name")?
+            .to_owned();
+        let mime = match path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "pdf" => "application/pdf",
+            _ => "",
+        };
+        let meta = path.metadata().map_err(|e| format!("{name}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{name} is not a regular file"));
+        }
+        let limit = if mime.starts_with("image/") { 10 } else { 20 };
+        let max = (limit * MIB) as u64;
+        let error = || format!("{name} exceeds the {limit} MiB limit");
+        if meta.len() > max {
+            return Err(error());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        std::fs::File::open(path)
+            .and_then(|f| f.take(max + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("{name}: {e}"))?;
+        if bytes.len() as u64 > max {
+            return Err(error());
+        }
+        let sample = &bytes[..bytes.len().min(8192)];
+        let controls = sample
+            .iter()
+            .filter(|&&v| v < 9 || (14..32).contains(&v))
+            .count();
+        let mime = if !mime.is_empty() {
+            mime
+        } else if sample.contains(&0)
+            || controls * 10 > sample.len()
+            || std::str::from_utf8(sample).is_err_and(|e| e.error_len().is_some())
+        {
+            "application/octet-stream"
+        } else {
+            "text/plain"
+        };
+        Ok(Self {
+            name,
+            mime,
+            bytes: bytes.into(),
+        })
+    }
+    pub fn payload(&self) -> Value {
+        let mut uri = format!("data:{};base64,", self.mime);
+        BASE64_STANDARD.encode_string(&self.bytes, &mut uri);
+        json!({"name":self.name,"uri":uri})
+    }
+}
+impl Draft {
+    fn add(&mut self, files: Vec<Attachment>) {
+        if self.files.len() + files.len() > 100 {
+            self.error = Some("Attach up to 100 files per message.".into());
+            return;
+        }
+        let images = self
+            .files
+            .iter()
+            .chain(&files)
+            .filter(|f| f.mime.starts_with("image/"))
+            .map(|f| f.bytes.len())
+            .sum::<usize>();
+        if images > 80 * MIB {
+            self.error = Some("Images must total 80 MiB or less per message.".into());
+            return;
+        }
+        self.files.extend(files);
+        self.revision += 1;
+        self.error = None;
+    }
+}
+impl State {
+    pub(super) fn attach(&mut self, paths: &[PathBuf], _: &mut Tx) {
+        let d = &mut self.drafts.current;
+        if paths.len() + d.files.len() > 100 {
+            d.error = Some("Attach up to 100 files per message.".into());
+            return;
+        }
+        if d.reading || d.sending {
+            return;
+        }
+        d.reading = true;
+        let paths = paths.to_vec();
+        let key = self.drafts.key.clone();
+        self.work(
+            move || {
+                let mut files = vec![];
+                let mut images = 0;
+                for path in paths {
+                    let file = Attachment::file(path)?;
+                    if file.mime.starts_with("image/") {
+                        images += file.bytes.len()
+                    }
+                    if images > 80 * MIB {
+                        return Err("Images must total 80 MiB or less per message.".into());
+                    }
+                    files.push(file)
+                }
+                Ok(files)
+            },
+            move |s, result| {
+                let d = s.drafts.get_mut(&key);
+                d.reading = false;
+                match result {
+                    Ok(files) => d.add(files),
+                    Err(e) => d.error = Some(e),
+                }
+            },
+        )
+    }
+    pub(super) fn paste_prompt(&mut self, content: &rune::ClipboardContent, tx: &mut Tx) {
+        if !content.files().is_empty() {
+            self.attach(content.files(), tx);
+            return;
+        }
+        let d = &mut self.drafts.current;
+        if let Some(img) = content.image()
+            && content.text().is_empty()
+        {
+            let bytes = img.png();
+            if bytes.len() > 10 * MIB {
+                d.error = Some("Pasted image exceeds the 10 MiB image limit.".into());
+                return;
+            }
+            d.add(vec![Attachment {
+                name: format!("image-{}.png", d.files.len() + 1),
+                mime: "image/png",
+                bytes: Arc::from(bytes),
+            }]);
+        } else {
+            d.editor.paste(content.text());
+            self.prompt_changed(tx)
+        }
+    }
+    pub(super) fn choose_files(&mut self, tx: &mut Tx) {
+        let key = self.drafts.key.clone();
+        tx.open_files(Default::default(), move |s: &mut State, r, tx| {
+            if key == s.drafts.key {
+                match r {
+                    Ok(Some(files)) => s.attach(&files, tx),
+                    Ok(None) => {}
+                    Err(e) => s.drafts.current.error = Some(e.to_string()),
+                }
+            }
+        })
+    }
+}
+pub(super) fn chips(d: &Draft, t: Theme) -> El {
+    let mut out = col()
+        .key("attachments")
+        .gap(5.)
+        .max_h(110.)
+        .w_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (i, f) in d.files.iter().enumerate() {
+        let size = match f.bytes.len() {
+            n if n < 1024 => format!("{n} B"),
+            n if n < MIB => format!("{} KB", n.div_ceil(1024)),
+            n => format!("{:.1} MB", n as f64 / MIB as f64),
+        };
+        out = out.child(
+            row()
+                .w(218.)
+                .h(48.)
+                .px(8.)
+                .radius(10.)
+                .fill(t.hover)
+                .gap(8.)
+                .center_y()
+                .child(symbol(&glyph::File01, 16., t.secondary))
+                .child(
+                    col()
+                        .w(0.)
+                        .grow(1.)
+                        .gap(3.)
+                        .child(label(&f.name, 13., 400., t.ink))
+                        .child(label(&size, 11., 400., t.muted)),
+                )
+                .child(
+                    t.icon(
+                        &format!("detach-{i}"),
+                        "Remove attachment",
+                        &glyph::Cancel01,
+                    )
+                    .on_press(move |s: &mut State| {
+                        let d = &mut s.drafts.current;
+                        if i < d.files.len() {
+                            d.files.remove(i);
+                            d.revision += 1
+                        }
+                    }),
+                ),
+        )
+    }
+    out
+}

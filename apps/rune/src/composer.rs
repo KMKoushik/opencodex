@@ -3,6 +3,11 @@ use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text_i
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+mod attachments;
+mod suggest;
+use attachments::Attachment;
+use suggest::Suggestions;
+type Capture = (u64, Value, Vec<Attachment>);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Model {
@@ -23,10 +28,14 @@ struct Choice {
     name: String,
     enabled: bool,
     #[serde(default)]
+    limit: Value,
+    #[serde(default)]
     variants: Vec<Variant>,
 }
 #[derive(Deserialize, Default)]
 pub struct Catalog {
+    #[serde(default)]
+    providers: Vec<Provider>,
     #[serde(skip)]
     directory: String,
     data: Vec<Choice>,
@@ -35,6 +44,11 @@ pub struct Catalog {
     #[serde(skip)]
     error: Option<String>,
 }
+#[derive(Deserialize)]
+struct Provider {
+    id: String,
+    name: String,
+}
 impl Catalog {
     pub fn valid(&self, dir: Option<&str>) -> bool {
         self.error.is_none() && dir == Some(self.directory.as_str())
@@ -42,6 +56,10 @@ impl Catalog {
 }
 #[derive(Default)]
 struct Draft {
+    reading: bool,
+    files: Vec<Attachment>,
+    mentions: Vec<suggest::Mention>,
+    full: bool,
     editor: TextEdit,
     model: Option<Model>,
     revision: u64,
@@ -52,9 +70,15 @@ struct Draft {
 enum Menu {
     Model,
     Thinking,
+    Access,
 }
 #[derive(Default)]
 pub struct Drafts {
+    suggestions: Suggestions,
+    pub lookup: rune::Latest<crate::Update>,
+    search: TextEdit,
+    selection: Vec<usize>,
+    changing: bool,
     pub key: String,
     current: Draft,
     others: HashMap<String, Draft>,
@@ -62,6 +86,9 @@ pub struct Drafts {
 }
 impl Drafts {
     pub fn switch(&mut self, key: String) {
+        self.lookup.cancel();
+        self.suggestions = Default::default();
+        self.changing = false;
         self.menu = None;
         if self.key == key {
             return;
@@ -70,7 +97,13 @@ impl Drafts {
             &mut self.current,
             self.others.remove(&key).unwrap_or_default(),
         );
-        if old.sending || old.error.is_some() || old.model.is_some() || !old.editor.text.is_empty()
+        if old.sending
+            || old.reading
+            || old.full
+            || !old.files.is_empty()
+            || old.error.is_some()
+            || old.model.is_some()
+            || !old.editor.text.is_empty()
         {
             self.others.insert(self.key.clone(), old);
         }
@@ -113,6 +146,12 @@ impl State {
                 let mut catalog: Catalog = api.get("/models", &[("directory", &dir)])?;
                 catalog.directory = dir;
                 catalog.data.retain(|v| v.enabled);
+                catalog.data.sort_by(|a, b| {
+                    a.model
+                        .provider
+                        .cmp(&b.model.provider)
+                        .then(a.name.cmp(&b.name))
+                });
                 Ok(catalog)
             },
             move |s, result| {
@@ -147,14 +186,97 @@ impl State {
         self.drafts.current.revision += 1;
         self.drafts.menu = None;
     }
+    pub fn confirming_access(&self) -> bool {
+        self.drafts.menu == Some(Menu::Access)
+    }
+    pub fn confirm_access(&mut self, tx: &mut Tx) {
+        self.drafts.menu = Some(Menu::Access);
+        tx.focus_when_shown("cancel-access", false)
+    }
+    pub fn full(&self) -> bool {
+        if self.thread.is_none() {
+            return self.drafts.current.full;
+        }
+        self.chat.info["permissions"]
+            .as_array()
+            .and_then(|v| v.last())
+            .is_some_and(|rule| {
+                rule["action"] == "*" && rule["resource"] == "*" && rule["effect"] == "allow"
+            })
+    }
+    fn change_access(&mut self, full: bool) {
+        if self.drafts.changing {
+            return;
+        }
+        if self.thread.is_none() {
+            self.drafts.current.full = full;
+            self.drafts.menu = None;
+            return;
+        }
+        let path = format!("/sessions/{}/access", self.drafts.key);
+        let generation = self.generation;
+        self.drafts.changing = true;
+        self.request(
+            move |api| api.post(&path, json!({"mode":if full{"full"}else{"default"}})),
+            move |s, r| {
+                if generation != s.generation {
+                    return;
+                }
+                s.drafts.changing = false;
+                s.drafts.menu = None;
+                match r {
+                    Ok(_) => {
+                        s.refresh();
+                        s.load_permissions()
+                    }
+                    Err(e) => s.drafts.current.error = Some(e),
+                }
+            },
+        )
+    }
+    pub fn composer_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.child_reader
+            || self.board.title.is_some()
+            || self.directory().is_none()
+            || self.finding()
+            || self.panel.active()
+        {
+            return false;
+        }
+        match &e.key {
+            rune::Key::Escape if self.drafts.menu.is_some() || self.suggesting() => {
+                self.drafts.menu = None;
+                self.drafts.suggestions.hide()
+            }
+            _ if self.drafts.menu == Some(Menu::Access) => return false,
+            rune::Key::Enter if e.mods.cmd => self.submit(tx),
+            rune::Key::Text(value)
+                if !tx.text_focused() && !e.mods.cmd && !e.mods.ctrl && !value.is_empty() =>
+            {
+                self.drafts.current.editor.insert(value);
+                self.prompt_changed(tx);
+                tx.focus_when_shown(format!("draft-{}", self.drafts.key), false)
+            }
+            _ => return false,
+        }
+        true
+    }
     fn submit(&mut self, tx: &mut Tx) {
         if tx.key_repeat()
             || self.drafts.current.sending
-            || self.drafts.current.editor.text.trim().is_empty()
+            || self.drafts.changing
+            || self.drafts.current.reading
+            || self.drafts.menu == Some(Menu::Access)
+            || (self.drafts.current.editor.text.trim().is_empty()
+                && self.drafts.current.files.is_empty())
         {
             return;
         }
         self.drafts.menu = None;
+        if self.local_command(tx) {
+            return;
+        }
+        self.drafts.suggestions.hide();
         self.drafts.current.sending = true;
         self.drafts.current.error = None;
         let key = self.drafts.key.clone();
@@ -170,8 +292,16 @@ impl State {
         }
         // Preserve the captured revision even while session creation is in flight.
         let capture = self.capture();
+        let full = self.drafts.current.full;
         self.request(
-            move |api| api.post("/sessions", input),
+            move |api| {
+                let session = api.post("/sessions", input)?;
+                if full {
+                    let id = session["id"].as_str().ok_or("Missing session ID")?;
+                    api.post(&format!("/sessions/{id}/access"), json!({"mode":"full"}))?;
+                }
+                Ok(session)
+            },
             move |s, res| match res.and_then(thread_info) {
                 Err(error) => {
                     let draft = s.drafts.get_mut(&key);
@@ -192,20 +322,29 @@ impl State {
             },
         );
     }
-    fn capture(&self) -> (u64, Value) {
-        let mut input = json!({"text":self.drafts.current.editor.text});
+    fn capture(&self) -> Capture {
+        let mut input = self.prompt_body();
         if let Some(model) = &self.drafts.current.model {
             input["model"] = json!(model)
         }
-        (self.drafts.current.revision, input)
+        (
+            self.drafts.current.revision,
+            input,
+            self.drafts.current.files.clone(),
+        )
     }
     fn prompt(&mut self, key: String) {
         self.admit(key, self.capture())
     }
-    fn admit(&mut self, id: String, (revision, input): (u64, Value)) {
+    fn admit(&mut self, id: String, (revision, mut input, files): Capture) {
         let path = format!("/sessions/{id}/prompt");
         self.request(
-            move |api| api.post(&path, input),
+            move |api| {
+                if !files.is_empty() {
+                    input["files"] = Value::Array(files.iter().map(Attachment::payload).collect())
+                }
+                api.post(&path, input)
+            },
             move |s, result| {
                 let draft = s.drafts.get_mut(&id);
                 draft.sending = false;
@@ -214,6 +353,9 @@ impl State {
                     Ok(_) if revision == draft.revision => {
                         draft.editor = TextEdit::default();
                         draft.model = None;
+                        draft.files.clear();
+                        draft.mentions.clear();
+                        draft.full = false;
                         draft.revision += 1;
                     }
                     _ => {}
@@ -261,10 +403,101 @@ pub fn thread_info(v: Value) -> crate::Result<Thread> {
         updated: v["time"]["updated"].as_i64().unwrap_or(0),
     })
 }
-fn options(s: &State, t: Theme, menu: Menu) -> El {
+fn provider_icon(id: &str) -> &'static rune::Icon {
+    glyph::provider(match id {
+        "codex" | "chatgpt" => "openai",
+        "claude" | "claude-code" | "claude-agent" => "anthropic",
+        "gemini" | "google-vertex" => "google",
+        "copilot" | "github-copilot-enterprise" => "github-copilot",
+        "ollama-cloud" => "ollama",
+        "azure-cognitive-services" => "azure",
+        _ => id,
+    })
+}
+fn title(value: &str) -> String {
+    let mut chars = value.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+impl State {
+    fn filter_models(&mut self) {
+        let q = self.drafts.search.text.to_lowercase();
+        self.drafts.selection.clear();
+        let current = self.model().cloned();
+        if q.is_empty()
+            && let Some(m) = current
+            && let Some(i) = self
+                .chat
+                .catalog
+                .data
+                .iter()
+                .position(|v| v.model.id == m.id && v.model.provider == m.provider)
+        {
+            self.drafts.selection.push(i)
+        }
+        for (i, c) in self.chat.catalog.data.iter().enumerate() {
+            let provider = self
+                .chat
+                .catalog
+                .providers
+                .iter()
+                .find(|p| p.id == c.model.provider);
+            if q.is_empty()
+                || [&c.name, &c.model.id, &c.model.provider]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&q))
+                || provider.is_some_and(|p| p.name.to_lowercase().contains(&q))
+            {
+                self.drafts.selection.push(i)
+            }
+        }
+    }
+    fn choose_model(&mut self) {
+        if let Some(i) = self.drafts.selection.first()
+            && let Some(c) = self.chat.catalog.data.get(*i)
+        {
+            self.pick(c.model.clone())
+        }
+    }
+}
+pub fn access_dialog(s: &State, t: Theme, height: f32) -> El {
+    col()
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .center()
+        .child(
+            rune::el()
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .fill(rune::Color::srgb(0).alpha(0.48))
+                .on_press(|s: &mut State| s.drafts.menu = None),
+        )
+        .child(
+            options(s, t, Menu::Access, 440.)
+                .max_w(440.)
+                .max_h((height - 32.).max(120.))
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .shadow(7., 20., t.shadow),
+        )
+}
+fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
+    if menu == Menu::Access {
+        return col().key("confirm-access").w_full().gap(8.).padding(15.).fill(t.elevated).radius(14.).border(1.,t.border)
+            .child(label("Enable full access?",16.,600.,t.ink))
+            .child(rune::text("This agent can read and change files outside the project and run commands without approval, including destructive commands and access to secrets. Only enable this for work you trust.\n\nApplies to this thread and new subagents. Existing subagents keep their own permissions. Pending approvals in this thread will be allowed. Your global OpenCode settings stay unchanged; server policies still apply.").font(TextStyle::new(13.,400.).lh(19.)).color(t.secondary).w_full().wrap())
+            .child(row().w_full().child(spacer()).child(t.button("cancel-access","Cancel").child(label("Cancel",13.,500.,t.ink)).on_press(|s:&mut State|s.drafts.menu=None))
+                .child(t.button("allow-full","Enable full access").fill(t.ink).child(label("Enable full access",13.,500.,t.surface)).on_press(|s:&mut State|s.change_access(true))));
+    }
+    let model = menu == Menu::Model;
     let count = match menu {
-        Menu::Model => s.chat.catalog.data.len(),
+        Menu::Model => s.drafts.selection.len(),
         Menu::Thinking => 1 + s.choice().map_or(0, |c| c.variants.len()),
+        Menu::Access => unreachable!(),
     };
     let rows = col()
         .w_full()
@@ -272,16 +505,20 @@ fn options(s: &State, t: Theme, menu: Menu) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows(
             count,
-            30.,
+            36.,
             |_: &State, i| format!("option-{i}").into(),
             move |s: &State, i| {
                 let (name, model) = match menu {
                     Menu::Model => {
-                        let c = &s.chat.catalog.data[i];
-                        (
-                            format!("{}   ·   {}", c.name, c.model.provider),
-                            c.model.clone(),
-                        )
+                        let Some(c) = s
+                            .drafts
+                            .selection
+                            .get(i)
+                            .and_then(|n| s.chat.catalog.data.get(*n))
+                        else {
+                            return col();
+                        };
+                        (c.name.clone(), c.model.clone())
                     }
                     Menu::Thinking => {
                         let Some(c) = s.choice() else { return col() };
@@ -291,27 +528,130 @@ fn options(s: &State, t: Theme, menu: Menu) -> El {
                         } else {
                             Some(c.variants[i - 1].id.clone())
                         };
-                        (m.variant.clone().unwrap_or("Default".into()), m)
+                        (title(m.variant.as_deref().unwrap_or("Default")), m)
                     }
+                    Menu::Access => unreachable!(),
                 };
-                t.button(&format!("pick-{i}"), &name)
+                let selected = s.model().is_some_and(|m| {
+                    m.id == model.id
+                        && m.provider == model.provider
+                        && (menu == Menu::Model || m.variant == model.variant)
+                });
+                let mut base = col().w_full();
+                let mut b = t
+                    .button(&format!("pick-{i}"), &name)
                     .w_full()
-                    .child(label(&name, 13., 450., t.ink))
-                    .on_press(move |s: &mut State| s.pick(model.clone()))
+                    .h(36.)
+                    .child(label(&name, 13., 400., t.ink).grow(1.));
+                if menu == Menu::Model {
+                    let c = &s.chat.catalog.data[s.drafts.selection[i]];
+                    let separate = s.drafts.search.text.is_empty() && s.choice().is_some();
+                    if i == 0
+                        || i == 1 && separate
+                        || s.chat.catalog.data[s.drafts.selection[i - 1]]
+                            .model
+                            .provider
+                            != model.provider
+                    {
+                        let provider = if separate && i == 0 {
+                            "Current model"
+                        } else {
+                            s.chat
+                                .catalog
+                                .providers
+                                .iter()
+                                .find(|p| p.id == model.provider)
+                                .map_or(&*model.provider, |p| p.name.as_str())
+                        };
+                        base = base.child(
+                            row()
+                                .w_full()
+                                .h(36.)
+                                .center_y()
+                                .gap(8.)
+                                .px(8.)
+                                .child(symbol(provider_icon(&model.provider), 16., t.secondary))
+                                .child(label(provider, 12., 500., t.secondary)),
+                        )
+                    }
+                    if let Some(limit) = c.limit["context"].as_u64() {
+                        b = b.child(label(&format!("{}K", limit / 1000), 11., 400., t.muted))
+                    }
+                }
+                if selected {
+                    b = b
+                        .fill(t.hover)
+                        .child(symbol(&glyph::Tick02, 16., t.secondary))
+                }
+                base.child(b.on_press(move |s: &mut State| s.pick(model.clone())))
             },
-        );
-    col()
+        )
+        .virtual_rows_version((s.drafts.search.text.clone(), count));
+    let h = if model {
+        296.
+    } else {
+        36. * count.min(7) as f32 + 12.
+    };
+    let w = width.min(if model { 400. } else { 190. });
+    let mut picker = col()
         .key("picker")
-        .w_full()
-        .h((count.min(7) as f32) * 30. + 12.)
+        .absolute(
+            (width - if model { 350. } else { 245. })
+                .min(width - w)
+                .max(0.),
+            -h + 74.,
+        )
+        .w(w)
+        .h(h)
         .padding(6.)
         .fill(t.elevated)
         .border(1., t.border)
         .radius(12.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(rows)
+        .shadow(5., 18., t.shadow);
+    if model {
+        picker = picker.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .px(8.)
+                .h(38.)
+                .center_y()
+                .child(symbol(&glyph::Search01, 16., t.muted))
+                .child(
+                    text_input(&s.drafts.search, TextStyle::new(13., 400.))
+                        .key("model-search")
+                        .label("Search model")
+                        .placeholder("Search models…", t.muted)
+                        .color(t.ink)
+                        .grow(1.)
+                        .w(0.)
+                        .on_edit(|s: &mut State| &mut s.drafts.search)
+                        .on_input_change(|s: &mut State, tx| {
+                            s.filter_models();
+                            tx.scroll_to_y("picker-list", 0.)
+                        })
+                        .on_submit(|s: &mut State, _| s.choose_model()),
+                ),
+        );
+        if count == 0 {
+            picker = picker.child(label("No matching models", 13., 400., t.muted).padding(12.))
+        }
+    }
+    picker = picker.child(
+        col()
+            .key("picker-list")
+            .grow(1.)
+            .h(0.)
+            .w_full()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(rows),
+    );
+    if model {
+        picker = picker.child(label("↵  Select       Esc  Close", 11., 400., t.muted).padding(6.))
+    }
+    picker
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
     let d = &s.drafts.current;
@@ -326,24 +666,43 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     if let Some(error) = &d.error {
         outer = outer.child(label(error, 13., 450., t.error).wrap())
     }
-    if let Some(menu) = s.drafts.menu {
-        outer = outer.child(options(s, t, menu))
+    if d.reading {
+        outer = outer.child(label("Reading files…", 12., 400., t.muted))
     }
     let editor = text_input(&d.editor, TextStyle::new(14., 400.).lh(22.))
         .key(format!("draft-{}", s.drafts.key))
         .label("Prompt")
-        .placeholder("Ask anything", t.muted)
+        .placeholder("Ask anything, or describe what to build", t.muted)
         .color(t.ink)
         .w_full()
-        .min_h(46.)
+        .min_h(52.)
         .wrap()
         .on_edit(|s: &mut State| &mut s.drafts.current.editor)
-        .on_input_change(|s: &mut State, tx| {
-            s.drafts.current.revision += 1;
-            tx.follow_edge()
-        })
+        .on_input_change(State::prompt_changed)
+        .on_paste_content(State::paste_prompt)
+        .on_key(State::suggest_key)
+        .on_drop_files(State::attach)
         .on_submit(State::submit);
-    let mut toolbar = row().w_full().center_y().gap(4.);
+    let mut toolbar = row()
+        .w_full()
+        .center_y()
+        .gap(4.)
+        .child(
+            t.icon("attach", "Attach files", &glyph::PlusSign)
+                .size(34., 34.)
+                .on_press(State::choose_files),
+        )
+        .child(spacer());
+    if s.thread.is_some() && width >= 430. {
+        toolbar = toolbar.child(
+            t.button("context", "Context usage")
+                .size(32., 32.)
+                .px(0.)
+                .center()
+                .child(rune::el().size(17., 17.).radius(9.).border(2., t.border))
+                .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Details)),
+        )
+    }
     for (key, menu, name) in [
         (
             "models",
@@ -361,22 +720,67 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         if menu == Menu::Thinking && s.choice().is_none_or(|c| c.variants.is_empty()) {
             continue;
         }
+        let mut b = t.button(key, name).shrink().min_w(0.);
+        if menu == Menu::Model
+            && let Some(m) = s.model()
+        {
+            b = t
+                .ceramic(b)
+                .child(symbol(provider_icon(&m.provider), 16., t.ink))
+        }
         toolbar = toolbar.child(
-            t.button(key, name)
-                .shrink()
-                .min_w(0.)
-                .child(label(name, 13., 500., t.secondary))
-                .child(label("⌄", 12., 500., t.muted))
-                .on_press(move |s: &mut State| {
-                    s.drafts.menu = if s.drafts.menu == Some(menu) {
-                        None
-                    } else {
-                        Some(menu)
-                    }
-                }),
+            b.child(label(
+                &title(name),
+                12.5,
+                500.,
+                if menu == Menu::Model {
+                    t.ink
+                } else {
+                    t.secondary
+                },
+            ))
+            .child(symbol(&glyph::ArrowDown01, 12., t.muted))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.drafts.suggestions.hide();
+                if menu == Menu::Model && s.drafts.menu != Some(menu) {
+                    s.drafts.search = Default::default();
+                    s.filter_models();
+                    tx.focus_when_shown("model-search", false)
+                }
+                s.drafts.menu = if s.drafts.menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                }
+            }),
         );
     }
-    toolbar = toolbar.child(spacer());
+    let full = s.full();
+    let name = if full { "Full access" } else { "Permissions" };
+    let mut permission = t.button("access", name).gap(6.).child(symbol(
+        if full {
+            &glyph::ShieldEnergy
+        } else {
+            &glyph::Shield01
+        },
+        16.,
+        if full { t.error } else { t.secondary },
+    ));
+    if width >= 470. {
+        permission = permission.child(label(
+            name,
+            12.5,
+            500.,
+            if full { t.error } else { t.secondary },
+        ))
+    }
+    toolbar = toolbar.child(permission.on_press(|s: &mut State, tx: &mut Tx| {
+        if s.full() {
+            s.change_access(false)
+        } else {
+            s.confirm_access(tx)
+        }
+    }));
     if s.chat.active {
         toolbar = toolbar.child(label("Working…", 12., 450., t.muted)).child(
             t.button("stop", "Stop")
@@ -387,42 +791,60 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                 .on_press(State::stop),
         );
     }
-    if !s.chat.active || !d.editor.text.is_empty() {
-        let enabled = !d.sending && !d.editor.text.trim().is_empty();
+    if !s.chat.active || !d.editor.text.is_empty() || !d.files.is_empty() {
+        let enabled =
+            !d.sending && !d.reading && (!d.editor.text.trim().is_empty() || !d.files.is_empty());
         toolbar = toolbar.child(
             t.button("send", "Send")
-                .w(30.)
+                .size(34., 34.)
                 .px(0.)
                 .center()
-                .radius(15.)
-                .fill(if enabled { t.ink } else { t.selected })
-                .child(label(
-                    if d.sending { "…" } else { "↑" },
-                    19.,
-                    550.,
+                .radius(12.)
+                .border(1., t.border)
+                .fill(if enabled { t.ink } else { t.hover })
+                .child(symbol(
+                    if d.sending {
+                        &glyph::MoreHorizontal
+                    } else {
+                        &glyph::ArrowUp02
+                    },
+                    16.,
                     if enabled { t.surface } else { t.muted },
                 ))
                 .on_press(State::submit),
         );
     }
-    outer.child(
-        col()
-            .w_full()
-            .fill(t.elevated)
-            .border(1., t.border)
-            .radius(18.)
-            .padding(11.)
-            .child(
-                col()
-                    .key("input-scroll")
-                    .w_full()
-                    .max_h(160.)
-                    .px(5.)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(editor),
-            )
-            .child(toolbar),
-    )
+    let mut card = col()
+        .w_full()
+        .on_drop_files(State::attach)
+        .gradient(t.elevated, t.surface)
+        .shadow(6., 20., t.shadow)
+        .border_gradient(1., t.border, t.hover)
+        .radius(18.)
+        .padding(10.)
+        .pt(14.)
+        .gap(8.);
+    if !d.files.is_empty() {
+        card = card.child(attachments::chips(d, t))
+    }
+    outer = outer.child(
+        card.child(
+            col()
+                .key("input-scroll")
+                .w_full()
+                .max_h(160.)
+                .px(5.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(editor),
+        )
+        .child(toolbar),
+    );
+    if let Some(menu @ (Menu::Thinking | Menu::Model)) = s.drafts.menu {
+        outer = outer.child(options(s, t, menu, width))
+    } else if s.suggesting() {
+        outer = outer.child(suggest::view(s, t, width))
+    }
+    outer
 }

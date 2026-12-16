@@ -265,6 +265,7 @@ impl State {
             self.panel_read.take(),
             self.chat.permissions.take(),
             self.board.update(),
+            self.drafts.lookup.take(),
         ]
         .into_iter()
         .flatten()
@@ -463,6 +464,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .shadow(5., 18., t.shadow),
             );
     }
+    if s.confirming_access() {
+        root = root.child(composer::access_dialog(s, t, cx.window_size().1));
+    }
     root
 }
 fn main() {
@@ -475,6 +479,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.composer_key(e, tx) {
+            return true;
+        }
         if tx.key_repeat() {
             return false;
         }

@@ -563,7 +563,7 @@ impl State {
             self.show(page)
         }
     }
-    fn side(&mut self, thread: crate::Thread) {
+    pub fn side(&mut self, thread: crate::Thread) {
         self.parent = self.thread.replace(thread);
         self.navigate();
     }
@@ -718,6 +718,34 @@ impl State {
             )
         }
     }
+    pub fn export_thread(&mut self, format: &'static str, tx: &mut rune::Tx) {
+        let Some(thread) = &self.thread else { return };
+        let id = thread.id.clone();
+        let ext = if format == "json" { "json" } else { "md" };
+        tx.save_file(
+            rune::FileDialogOptions {
+                file_name: Some(format!("{id}.{ext}")),
+                ..Default::default()
+            },
+            move |s: &mut State, result, _| match result {
+                Ok(Some(path)) => s.request(
+                    move |api| {
+                        let bytes = api.export(&id, format)?;
+                        std::fs::write(path, bytes).map_err(|e| e.to_string())
+                    },
+                    |s, r| {
+                        if let Err(e) = r {
+                            s.chat.failure = Some(e)
+                        } else if s.panel.popup() {
+                            s.close_panel()
+                        }
+                    },
+                ),
+                Err(e) => s.chat.failure = Some(e.to_string()),
+                Ok(None) => {}
+            },
+        )
+    }
 }
 pub fn actions(s: &State, t: Theme) -> El {
     use serde_json::json;
@@ -744,38 +772,11 @@ pub fn actions(s: &State, t: Theme) -> El {
         } else {
             "Export Markdown"
         };
-        let id = th.id.clone();
         out = out.child(
             t.button(format, name)
                 .w_full()
                 .child(label(name, 13., 400., t.ink))
-                .on_press(move |_: &mut State, tx: &mut rune::Tx| {
-                    let id = id.clone();
-                    let ext = if format == "json" { "json" } else { "md" };
-                    tx.save_file(
-                        rune::FileDialogOptions {
-                            file_name: Some(format!("{id}.{ext}")),
-                            ..Default::default()
-                        },
-                        move |s: &mut State, result, _| match result {
-                            Ok(Some(path)) => s.request(
-                                move |api| {
-                                    let bytes = api.export(&id, format)?;
-                                    std::fs::write(path, bytes).map_err(|e| e.to_string())
-                                },
-                                |s, r| {
-                                    if let Err(e) = r {
-                                        s.chat.failure = Some(e)
-                                    } else {
-                                        s.close_panel()
-                                    }
-                                },
-                            ),
-                            Err(e) => s.panel.notice = Some(e.to_string()),
-                            Ok(None) => {}
-                        },
-                    )
-                }),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.export_thread(format, tx)),
         )
     }
     if s.child_reader {

@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.23"
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549", default-features = false, features = ["markdown", "syntax"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549", default-features = false, features = ["accessibility", "cpu-boot", "embedded-fonts", "macos-standard-menus", "metal-backend", "wgpu-metal-fallback", "png", "svg", "tooling"] }
 serde = { version = "1", features = ["derive"] }

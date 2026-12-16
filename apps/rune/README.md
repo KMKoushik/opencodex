@@ -22,7 +22,7 @@ the source tree and installed dependencies. See [PLAN.md](PLAN.md) for parity wo
 
 Open a folder with ⌘O or search threads with ⌘K. Click a thread or use **+**
 beside a project. A new conversation is created on
-first send. Return sends, Shift+Return inserts a line. Click the model or thinking
+first send. Return or ⌘Return sends, Shift+Return inserts a line. Click the model or thinking
 level to change the next prompt. `OPENCODEX_SESSION=ses_…` opens a specific
 thread at startup, also useful with `--snap`.
 
@@ -32,6 +32,11 @@ thread at startup, also useful with `--snap`.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   A detached timeline offers **Jump to latest**. Click a response's copy icon
   for its original Markdown.
+- Type to compose, `/` for local and server commands and skills, or `@` for
+  file, skill, thread and canvas references. Use the plus button, drop files
+  on the composer or paste an image. Limits match the gateway contract.
+  The model menu supports filtering; **Permissions** changes access for this
+  thread, with explicit confirmation before enabling full access.
 - New threads have starter prompts. ⌘[ and ⌘] navigate thread history.
   Right-click a thread or use its title-bar menu for rename, fork, compact,
   undo/redo, metadata, links and Markdown/JSON export.
@@ -54,4 +59,4 @@ thread at startup, also useful with `--snap`.
   configured OpenCode service. Appearance follows macOS until changed in settings.
 
 This is a source-tree client. Packaging, updates, remote pairing, notifications,
-attachment and form workflows, and full web feature parity are still pending.
+form workflows, and full web feature parity are still pending.
