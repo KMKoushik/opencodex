@@ -294,6 +294,7 @@ impl State {
             self.link_read.take(),
             self.models.take(),
             self.panel_read.take(),
+            self.panel.files.read.take(),
             self.terminal.read.take(),
             self.details.cost_read.take(),
             self.chat.permissions.take(),
@@ -330,6 +331,9 @@ impl State {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.prefs.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::resolve(dark, &s.prefs);
+    if let Some(player) = s.full_video(t) {
+        return player;
+    }
     let available = cx.window_size().0;
     let term = s.terminal.visible && !s.settings.active() && s.board.title.is_none();
     let right = term && s.prefs.terminal_right;
@@ -346,7 +350,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         0.
     };
-    let compact = space - panel_width < 320.;
+    let compact = space - panel_width < 320. || s.panel.expanded();
     let mut root = row().w_full().h_full().fill(t.surface);
     let mut bar = row()
         .h(40.)
@@ -592,6 +596,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.video_key(e) {
+            return true;
+        }
         if s.settings.active() {
             return s.settings_key(e, tx);
         }

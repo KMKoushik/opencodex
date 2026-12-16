@@ -1,5 +1,6 @@
 use crate::{State, theme::*};
 use rune::{El, ScrollSpec, TextEdit, TextStyle, col, row, text_input};
+use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -112,7 +113,14 @@ impl State {
     }
 }
 pub fn view(s: &State, t: Theme) -> El {
-    let draft = &s.edits.drafts[s.edits.visible.as_ref().unwrap()];
+    let key = s.edits.visible.as_ref().unwrap();
+    let draft = &s.edits.drafts[key];
+    let spans = Highlighter::builtin().shared_spans(
+        lang_for_path(&key.1),
+        &draft.text.text,
+        &SyntaxTheme::neutral(t.dark),
+        0,
+    );
     let mut out = col().w_full().h(0.).grow(1.).gap(6.);
     if let Some(e) = &draft.error {
         out = out.child(label(e, 13., 450., t.error).wrap())
@@ -124,12 +132,13 @@ pub fn view(s: &State, t: Theme) -> El {
             .h(0.)
             .grow(1.)
             .padding(8.)
-            .fill(t.under)
+            .fill(t.surface)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
             .child(
-                text_input(&draft.text, TextStyle::new(12., 400.).mono().lh(19.))
+                text_input(&draft.text, TextStyle::new(12.5, 400.).mono().lh(20.))
+                    .spans_shared(spans)
                     .key("file-editor")
                     .label("File contents")
                     .color(t.ink)

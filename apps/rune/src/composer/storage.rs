@@ -21,6 +21,9 @@ pub struct Preferences {
     pub notifications: [bool; 3],
     pub sidebar_hidden: bool,
     pub panel_width: u16,
+    pub tree_width: u16,
+    pub tree_hidden: bool,
+    pub diff_split: bool,
     pub terminal_height: u16,
 }
 #[derive(Serialize, Deserialize)]

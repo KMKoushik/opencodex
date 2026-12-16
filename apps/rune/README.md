@@ -61,7 +61,12 @@ thread at startup, also useful with `--snap`.
   The session popover shows context, Git totals, subagent costs, skills and MCP.
   Sign-in uses the system browser and the gateway's OAuth status and code routes.
   Escape closes the panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
-- Text previews and diffs render visible lines only. Files up to 128 KiB can be
+- Files and Changes have a resizable, filterable folder tree. Single-click to
+  preview, double-click to keep a tab. Review working or base-branch changes
+  in unified or split view, expand unchanged lines, switch Markdown to source,
+  zoom images, page PDFs, play video in-window or read DOCX paragraph text.
+  Video, PDF and large image streaming require the gateway's local-file support.
+  Text previews and diffs render visible lines only. Files up to 128 KiB can be
   edited. ⌘S saves against the original gateway version. Unsaved file edits
   live in memory. Draft text, attachments, mentions, model preferences and local
   appearance are saved in `~/Library/Application Support/dev.opencodex.rune/workspace.json`

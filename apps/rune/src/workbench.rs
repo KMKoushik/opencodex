@@ -6,6 +6,7 @@ use crate::{
 };
 use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, icon, row, text};
 use serde_json::Value;
+mod files;
 
 #[derive(Clone, PartialEq)]
 pub enum Page {
@@ -61,6 +62,7 @@ impl Page {
 }
 #[derive(Default)]
 pub struct Panel {
+    pub files: files::Workspace,
     query: rune::TextEdit,
     notice: Option<String>,
     page: Option<Page>,
@@ -69,6 +71,9 @@ pub struct Panel {
     revision: u64,
 }
 impl Panel {
+    pub fn expanded(&self) -> bool {
+        self.files.expanded_panel && self.page.as_ref().is_some_and(Page::workspace)
+    }
     pub fn popup(&self) -> bool {
         self.page == Some(Page::Actions) || self.details()
     }
@@ -80,9 +85,9 @@ impl Panel {
     }
 }
 enum Content {
-    File(Vec<String>, Option<Box<crate::editor::Draft>>),
+    Document(Box<files::Document>),
     List(Vec<Link>),
-    Code(Vec<String>, bool),
+    Code(Vec<String>),
 }
 struct Link {
     name: String,
@@ -103,9 +108,7 @@ fn string(v: &Value, k: &str) -> Result<String> {
 fn list(api: &Api, path: &str, query: &[(&str, &str)]) -> Result<Vec<Value>> {
     api.get(path, query)
 }
-fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
-    let directory = ("directory", dir.as_str());
-    let mode = ("mode", "working");
+fn read(api: &Api, page: Page, id: String) -> Result<Content> {
     match page {
         Page::Search(..) | Page::Project | Page::Actions => unreachable!(),
         Page::Children(cursor) => {
@@ -135,75 +138,7 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
         Page::Browser | Page::Canvas(..) => unreachable!(),
         Page::Terminals => unreachable!(),
         Page::Details => unreachable!(),
-        Page::Files(path) => {
-            let mut entries = vec![];
-            let mut params = vec![directory];
-            if !path.is_empty() {
-                params.push(("path", &path))
-            }
-            for item in list(api, "/workspace/files", &params)? {
-                let path = string(&item, "path")?;
-                let name = path
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&path)
-                    .to_string();
-                let folder = item["type"] == "directory";
-                entries.push(Link {
-                    name,
-                    note: if folder {
-                        "Folder  ›".into()
-                    } else {
-                        String::new()
-                    },
-                    target: Target::Page(if folder {
-                        Page::Files(path)
-                    } else {
-                        Page::Document(path, false)
-                    }),
-                });
-            }
-            Ok(Content::List(entries))
-        }
-        Page::Changes => {
-            let mut entries = vec![];
-            for v in list(api, "/workspace/diff", &[directory, mode])? {
-                let name = string(&v, "file")?;
-                entries.push(Link {
-                    target: Target::Page(Page::Document(name.clone(), true)),
-                    name,
-                    note: format!("+{}  −{}", v["additions"], v["deletions"]),
-                });
-            }
-            Ok(Content::List(entries))
-        }
-        Page::Document(path, diff) => {
-            let body: Value = if diff {
-                api.get("/workspace/diff", &[directory, mode, ("path", &path)])?
-            } else {
-                api.get("/workspace/file", &[directory, ("path", &path)])?
-            };
-            let Some(src) = body[if diff { "patch" } else { "text" }].as_str() else {
-                return Err(if diff {
-                    "This change is no longer available.".into()
-                } else {
-                    "Only text files can be previewed here.".into()
-                });
-            };
-            if diff {
-                return code(src, true);
-            }
-            let draft = if src.len() <= 128 * 1024 {
-                Some(Box::new(crate::editor::Draft::new(
-                    src,
-                    string(&body, "version")?,
-                )))
-            } else {
-                None
-            };
-            Ok(Content::File(lines(src)?, draft))
-        }
+        Page::Files(_) | Page::Changes | Page::Document(..) => unreachable!(),
         Page::Side => {
             let mut entries = vec![];
             for v in list(api, &format!("/sessions/{id}/side-chats"), &[])? {
@@ -241,12 +176,9 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
                     string(file, "text")?
                 ))
             }
-            code(&src, false)
+            Ok(Content::Code(lines(&src)?))
         }
     }
-}
-fn code(src: &str, diff: bool) -> Result<Content> {
-    Ok(Content::Code(lines(src)?, diff))
 }
 fn lines(src: &str) -> Result<Vec<String>> {
     if src.lines().take(200001).count() > 200000 {
@@ -357,6 +289,8 @@ impl State {
         )
     }
     pub fn close_panel(&mut self) {
+        self.panel.files.video_full = false;
+        self.panel.files.read.cancel();
         if self.panel.details() {
             self.details = Default::default()
         }
@@ -368,7 +302,13 @@ impl State {
         self.panel.data = None;
     }
     pub fn toggle(&mut self, page: Page) {
-        if self.panel.page.as_ref() == Some(&page) {
+        if self.panel.page.as_ref() == Some(&page)
+            || matches!(
+                (&self.panel.page, &page),
+                (Some(Page::Document(_, false)), Page::Files(_))
+                    | (Some(Page::Document(_, true)), Page::Changes)
+            )
+        {
             self.close_panel()
         } else {
             self.show(page)
@@ -381,9 +321,19 @@ impl State {
         if self.prefs.terminal_right && !matches!(page, Page::Actions | Page::Details) {
             self.hide_terminal()
         }
-        self.close_panel();
+        let in_files = self.panel.page.as_ref().is_some_and(Page::workspace);
+        if !in_files || !page.workspace() {
+            self.close_panel()
+        } else {
+            self.edits.hide();
+            self.panel_read.cancel();
+            self.panel.data = None;
+        }
         self.panel.revision += 1;
         self.panel.page = Some(page.clone());
+        if page.workspace() {
+            return self.show_workspace(page, !in_files);
+        }
         if page == Page::Details {
             self.load_details();
             return;
@@ -416,33 +366,12 @@ impl State {
             );
             return;
         }
-        let dir = self.directory().unwrap_or_default().to_owned();
         let id = self.drafts.key.clone();
         self.latest(
             |s| &s.panel_read,
-            move |api| read(api, page, dir, id),
-            |s, res| {
-                if let Some(Page::Document(path, false)) = &s.panel.page
-                    && let Some(dir) = s.directory()
-                {
-                    s.edits.resume(dir.to_owned(), path.clone());
-                }
-                s.panel.data = Some(res)
-            },
+            move |api| read(api, page, id),
+            |s, res| s.panel.data = Some(res),
         );
-    }
-    fn edit_file(&mut self) {
-        let Some(Page::Document(path, false)) = &self.panel.page else {
-            return;
-        };
-        let Some(dir) = self.directory().map(str::to_owned) else {
-            return;
-        };
-        if let Some(Ok(Content::File(_, draft))) = &mut self.panel.data
-            && let Some(draft) = draft.take()
-        {
-            self.edits.start(dir, path.clone(), *draft);
-        }
     }
     pub fn reload_file(&mut self) {
         if let Some(page) = self.panel.page.clone() {
@@ -747,16 +676,8 @@ fn line(s: &State, n: usize, t: Theme) -> El {
                     }
                 })
         }
-        Some(Ok(Content::Code(lines, _) | Content::File(lines, _))) => {
+        Some(Ok(Content::Code(lines))) => {
             let line = &lines[n];
-            let diff = matches!(s.panel.data, Some(Ok(Content::Code(_, true))));
-            let color = if diff && line.starts_with('+') {
-                t.success
-            } else if diff && line.starts_with('-') {
-                t.error
-            } else {
-                t.ink
-            };
             row()
                 .w_full()
                 .px(6.)
@@ -772,7 +693,7 @@ fn line(s: &State, n: usize, t: Theme) -> El {
                         .grow(1.)
                         .font(TextStyle::new(12., 400.).mono().lh(19.))
                         .wrap()
-                        .color(color)
+                        .color(t.ink)
                         .selectable(true),
                 )
                 .min_h(19.)
@@ -782,6 +703,9 @@ fn line(s: &State, n: usize, t: Theme) -> El {
 }
 pub fn panel(s: &State, t: Theme, width: f32) -> El {
     let page = s.panel.page.as_ref().unwrap();
+    if page.workspace() {
+        return files::view(s, t, width);
+    }
     let mut bar = row().w_full().h(40.).gap(6.).center_y();
     if let Some(back) = page.back() {
         bar = bar.child(action(t, "back", "‹ Back", back))
@@ -795,23 +719,8 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
             Page::Source(id.clone(), name.clone()),
         ));
     }
-    if s.edits.active() {
-        bar = bar.child(
-            t.button("save-file", "Save file")
-                .child(label("Save", 13., 500., t.ink))
-                .on_press(State::save_file),
-        );
-    } else {
-        if let Some(Ok(Content::File(_, Some(_)))) = &s.panel.data {
-            bar = bar.child(
-                t.button("edit", "Edit file")
-                    .child(label("Edit", 13., 500., t.ink))
-                    .on_press(State::edit_file),
-            );
-        }
-        if !matches!(page, Page::Browser | Page::Search(..) | Page::Project) {
-            bar = bar.child(action(t, "reload", "Refresh", page.clone()))
-        }
+    if !matches!(page, Page::Browser | Page::Search(..) | Page::Project) {
+        bar = bar.child(action(t, "reload", "Refresh", page.clone()))
     }
     bar = bar.child(
         t.button("close", "Close")
@@ -827,9 +736,6 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
         .px(12.)
         .pb(12.)
         .child(bar);
-    if s.edits.active() {
-        return out.child(crate::editor::view(s, t));
-    }
     match page {
         Page::Actions => return out.child(actions(s, t)),
         Page::Project | Page::Search(..) => {
@@ -917,8 +823,8 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
             );
         }
         Some(Ok(Content::List(items))) => (items.len(), 32.),
-        Some(Ok(Content::Code(items, _))) => (items.len(), 19.),
-        Some(Ok(Content::File(items, _))) => (items.len(), 19.),
+        Some(Ok(Content::Code(items))) => (items.len(), 19.),
+        Some(Ok(Content::Document(_))) => unreachable!(),
     };
     if count == 0 {
         return out.child(label("No items", 13., 400., t.muted).padding(10.));

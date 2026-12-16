@@ -1,0 +1,812 @@
+use super::*;
+use rune::{TextEdit, Tx, el, text_input};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+mod diff;
+mod preview;
+pub(super) use preview::Document;
+
+impl Page {
+    pub(super) fn workspace(&self) -> bool {
+        matches!(self, Self::Document(..) | Self::Files(_) | Self::Changes)
+    }
+}
+#[derive(Default)]
+pub struct Workspace {
+    pub expanded_panel: bool,
+    pub video_full: bool,
+    compact_tree: bool,
+    refreshing: bool,
+    pub read: rune::Latest<crate::Update>,
+    directory: String,
+    changes: bool,
+    branch: bool,
+    filter: TextEdit,
+    expanded: BTreeSet<String>,
+    collapsed: BTreeSet<String>,
+    tree: Tree,
+    error: Option<String>,
+    revision: u64,
+    tabs: Vec<Page>,
+    preview: Option<Page>,
+    source: bool,
+    full: bool,
+    zoom: f32,
+}
+#[derive(Clone)]
+struct Entry {
+    path: String,
+    folder: bool,
+    depth: usize,
+    status: &'static str,
+    open: bool,
+}
+#[derive(Default)]
+struct Tree {
+    siblings: BTreeMap<String, (Option<String>, Option<String>)>,
+    cache: BTreeMap<String, Arc<[Entry]>>,
+    paths: Vec<Entry>,
+    stats: Arc<Stats>,
+}
+#[derive(Default)]
+struct Stats {
+    files: BTreeMap<String, &'static str>,
+    plus: u64,
+    minus: u64,
+    warning: Option<String>,
+}
+fn stats(api: &Api, dir: &str, mode: &str) -> Result<Stats> {
+    let mut stats = Stats::default();
+    for item in list(
+        api,
+        "/workspace/diff",
+        &[("directory", dir), ("mode", mode)],
+    )? {
+        stats.files.insert(
+            string(&item, "file")?,
+            match item["status"].as_str() {
+                Some("added") => "A",
+                Some("deleted") => "D",
+                _ => "M",
+            },
+        );
+        stats.plus += item["additions"].as_u64().unwrap_or_default();
+        stats.minus += item["deletions"].as_u64().unwrap_or_default();
+    }
+    Ok(stats)
+}
+impl Entry {
+    fn new(path: String, folder: bool) -> Self {
+        let path = path.trim_end_matches('/').to_owned();
+        Self {
+            depth: path.matches('/').count(),
+            path,
+            folder,
+            status: "",
+            open: false,
+        }
+    }
+}
+struct Scan {
+    dir: String,
+    mode: &'static str,
+    changes: bool,
+    filter: String,
+    toggled: BTreeSet<String>,
+    cache: BTreeMap<String, Arc<[Entry]>>,
+    stats: Option<Arc<Stats>>,
+}
+impl Scan {
+    fn load(mut self, api: &Api) -> Result<Tree> {
+        let stats = match self.stats {
+            Some(stats) => stats,
+            None => Arc::new(match stats(api, &self.dir, self.mode) {
+                Err(e) if !self.changes => Stats {
+                    warning: Some(e),
+                    ..Default::default()
+                },
+                result => result?,
+            }),
+        };
+        let dir = ("directory", self.dir.as_str());
+        let mut paths = Vec::new();
+        if self.changes {
+            let mut seen = BTreeSet::new();
+            for (path, status) in &stats.files {
+                if !self.filter.is_empty()
+                    && !path.to_lowercase().contains(&self.filter.to_lowercase())
+                {
+                    continue;
+                }
+                let mut hidden = false;
+                for (i, _) in path.match_indices('/') {
+                    let prefix = &path[..i];
+                    let open = !self.toggled.contains(prefix);
+                    if seen.insert(prefix) {
+                        let mut folder = Entry::new(prefix.into(), true);
+                        folder.open = open;
+                        paths.push(folder);
+                    }
+                    if !open {
+                        hidden = true;
+                        break;
+                    }
+                }
+                if !hidden {
+                    let mut entry = Entry::new(path.clone(), false);
+                    entry.status = status;
+                    paths.push(entry);
+                }
+            }
+        } else if !self.filter.is_empty() {
+            for item in list(api, "/workspace/files", &[dir, ("query", &self.filter)])? {
+                let mut entry = Entry::new(string(&item, "path")?, item["type"] == "directory");
+                entry.depth = 0;
+                paths.push(entry);
+            }
+        } else {
+            // Build the flat virtual list on the read worker. Reuse immutable
+            // directory listings; expanding one folder only fetches that folder.
+            let mut stack = vec![Entry::new(String::new(), true)];
+            while let Some(mut entry) = stack.pop() {
+                let root = entry.path.is_empty();
+                entry.open = root || entry.folder && self.toggled.contains(&entry.path);
+                if entry.open {
+                    if !self.cache.contains_key(&entry.path) {
+                        let mut params = vec![dir];
+                        if !root {
+                            params.push(("path", &entry.path))
+                        }
+                        let mut entries = vec![];
+                        for v in list(api, "/workspace/files", &params)? {
+                            let child = Entry::new(string(&v, "path")?, v["type"] == "directory");
+                            if child.path.is_empty()
+                                || child.depth != if root { 0 } else { entry.depth + 1 }
+                            {
+                                continue;
+                            }
+                            entries.push(child)
+                        }
+                        self.cache.insert(entry.path.clone(), entries.into());
+                    }
+                    stack.extend(self.cache[&entry.path].iter().rev().cloned());
+                }
+                if !root {
+                    paths.push(entry)
+                }
+                if paths.len() > 200_000 {
+                    return Err("Collapse a folder to view more files.".into());
+                }
+            }
+        }
+        if !self.changes {
+            for item in &mut paths {
+                item.status = stats.files.get(&item.path).copied().unwrap_or("");
+                if item.folder {
+                    let prefix = format!("{}/", item.path);
+                    if stats
+                        .files
+                        .range(prefix.clone()..)
+                        .next()
+                        .is_some_and(|(p, _)| p.starts_with(&prefix))
+                    {
+                        item.status = "•"
+                    }
+                }
+            }
+        }
+        self.cache
+            .retain(|path, _| path.is_empty() || self.changes || self.toggled.contains(path));
+        let mut siblings = BTreeMap::new();
+        let mut previous: Option<&Entry> = None;
+        for entry in paths.iter().filter(|e| !e.folder) {
+            let prev = previous.filter(|e| {
+                e.path.rsplit_once('/').map(|v| v.0) == entry.path.rsplit_once('/').map(|v| v.0)
+            });
+            if let Some(e) = prev {
+                let pair: &mut (Option<String>, Option<String>) =
+                    siblings.get_mut(&e.path).unwrap();
+                pair.1 = Some(entry.path.clone())
+            }
+            siblings.insert(entry.path.clone(), (prev.map(|e| e.path.clone()), None));
+            previous = Some(entry);
+        }
+        Ok(Tree {
+            siblings,
+            paths,
+            cache: self.cache,
+            stats,
+        })
+    }
+}
+impl Workspace {
+    fn mode(&self) -> &'static str {
+        if self.branch { "branch" } else { "working" }
+    }
+    fn home(&self) -> Page {
+        if self.changes {
+            Page::Changes
+        } else {
+            Page::Files(String::new())
+        }
+    }
+    fn pin(&mut self, page: &Page) {
+        if self.preview.as_ref() == Some(page) {
+            self.preview = None
+        }
+    }
+}
+impl State {
+    fn load_tree(&mut self, reset: bool) {
+        let f = &mut self.panel.files;
+        f.error = None;
+        if reset {
+            f.tree.cache.clear();
+            f.refreshing = true;
+        }
+        let scan = Scan {
+            dir: f.directory.clone(),
+            mode: f.mode(),
+            changes: f.changes,
+            filter: f.filter.text.trim().into(),
+            toggled: if f.changes {
+                f.collapsed.clone()
+            } else {
+                f.expanded.clone()
+            },
+            cache: f.tree.cache.clone(),
+            stats: (!f.refreshing && f.tree.stats.warning.is_none()).then(|| f.tree.stats.clone()),
+        };
+        self.latest(
+            |s| &s.panel.files.read,
+            move |api| scan.load(api),
+            |s, result| {
+                let f = &mut s.panel.files;
+                f.revision += 1;
+                match result {
+                    Ok(tree) => {
+                        f.tree = tree;
+                        f.refreshing = false
+                    }
+                    Err(e) => {
+                        f.tree = Tree::default();
+                        f.error = Some(e)
+                    }
+                }
+            },
+        )
+    }
+    fn tree_press(&mut self, n: usize, pin: bool) {
+        let f = &mut self.panel.files;
+        let Some(item) = f.tree.paths.get(n) else {
+            return;
+        };
+        let path = item.path.clone();
+        if item.folder {
+            if pin {
+                return;
+            }
+            if !f.filter.text.is_empty() && !f.changes {
+                f.filter = Default::default();
+                for (i, _) in path.match_indices('/') {
+                    f.expanded.insert(path[..i].into());
+                }
+            }
+            let set = if f.changes {
+                &mut f.collapsed
+            } else {
+                &mut f.expanded
+            };
+            if !set.remove(&path) {
+                set.insert(path);
+            }
+            self.load_tree(false);
+        } else {
+            let page = Page::Document(path, f.changes);
+            if self.panel.page.as_ref() != Some(&page) {
+                self.show(page.clone())
+            }
+            if pin {
+                self.panel.files.pin(&page)
+            }
+        }
+    }
+    pub(super) fn show_workspace(&mut self, page: Page, entering: bool) {
+        let dir = self.directory().unwrap_or_default().to_owned();
+        let f = &mut self.panel.files;
+        let changes = matches!(page, Page::Changes | Page::Document(_, true));
+        if f.directory != dir {
+            *f = Workspace {
+                directory: dir.clone(),
+                ..Default::default()
+            }
+        }
+        let refresh = entering || f.changes != changes;
+        if f.changes != changes {
+            f.filter = Default::default()
+        }
+        f.changes = changes;
+        f.compact_tree = !matches!(page, Page::Document(..));
+        f.video_full = false;
+        f.full = false;
+        f.source = false;
+        f.zoom = 1.;
+        if refresh {
+            self.load_tree(true)
+        }
+        let Page::Document(path, diff) = &page else {
+            return;
+        };
+        let f = &mut self.panel.files;
+        if !f.tabs.contains(&page) {
+            if let Some(old) = f.preview.take() {
+                f.tabs.retain(|tab| tab != &old)
+            }
+            if f.tabs.len() >= 64 {
+                f.tabs.remove(0);
+            }
+            f.tabs.push(page.clone());
+            f.preview = Some(page.clone());
+        }
+        if !diff {
+            self.edits.resume(dir, path.clone());
+        }
+        self.load_document()
+    }
+    fn load_document(&mut self) {
+        let Some(Page::Document(path, diff)) = self.panel.page.clone() else {
+            return;
+        };
+        let f = &self.panel.files;
+        let (dir, mode, full) = (f.directory.clone(), f.mode(), f.full);
+        self.latest(
+            |s| &s.panel_read,
+            move |api| preview::load(api, &dir, &path, diff, mode, full),
+            |s, res| {
+                s.panel.revision += 1;
+                s.panel.data = Some(res.map(|doc| Content::Document(Box::new(doc))));
+                if let Some(Document::Video(player)) = s.document() {
+                    player.set_waker(s.wake.clone());
+                    if !s.headless {
+                        player.preload()
+                    }
+                }
+            },
+        )
+    }
+    fn document(&self) -> Option<&Document> {
+        if let Some(Ok(Content::Document(doc))) = &self.panel.data {
+            Some(doc)
+        } else {
+            None
+        }
+    }
+    fn close_tab(&mut self, i: usize) {
+        let f = &mut self.panel.files;
+        if i >= f.tabs.len() {
+            return;
+        }
+        let page = f.tabs.remove(i);
+        f.pin(&page);
+        if self.panel.page.as_ref() == Some(&page) {
+            let next = f
+                .tabs
+                .get(i.min(f.tabs.len().saturating_sub(1)))
+                .cloned()
+                .unwrap_or_else(|| f.home());
+            self.show(next)
+        }
+    }
+    fn refresh_workspace(&mut self) {
+        self.load_tree(true);
+        self.load_document()
+    }
+}
+fn tree_row(s: &State, t: Theme, n: usize) -> El {
+    let f = &s.panel.files;
+    let entry = &f.tree.paths[n];
+    let name = if !f.filter.text.is_empty() && !f.changes {
+        &entry.path
+    } else {
+        entry.path.rsplit('/').next().unwrap_or_default()
+    };
+    let active = matches!(&s.panel.page,Some(Page::Document(path,_)) if *path==entry.path);
+    let mut b = t
+        .button(&format!("node-{n}"), &entry.path)
+        .w_full()
+        .h(24.)
+        .pl(6. + (entry.depth.min(8) * 14) as f32)
+        .gap(6.);
+    if active {
+        b = b.fill(t.selected)
+    }
+    let icon = if entry.folder {
+        if entry.open {
+            &glyph::ArrowDown01
+        } else {
+            &glyph::ArrowRight01
+        }
+    } else {
+        &glyph::File01
+    };
+    let color = match entry.status {
+        "A" => t.success,
+        "D" => t.error,
+        _ => t.muted,
+    };
+    b.child(symbol(icon, 14., t.secondary))
+        .child(label(name, 12., 400., t.ink).w(0.).grow(1.))
+        .child(label(entry.status, 11., 500., color))
+        .on_press(move |s: &mut State| s.tree_press(n, false))
+        .on_double_press(move |s: &mut State| s.tree_press(n, true))
+}
+fn tree(s: &State, t: Theme, width: f32) -> El {
+    let f = &s.panel.files;
+    let stats = &f.tree.stats;
+    let mut options = row().w_full().h(40.).center_y().px(6.).gap(2.);
+    for (i, name) in ["All files", "Changes"].iter().enumerate() {
+        let mut b = t
+            .button(&format!("tree-mode-{i}"), name)
+            .px(6.)
+            .h(27.)
+            .grow(1.)
+            .center();
+        if f.changes == (i == 1) {
+            b = b.fill(t.selected)
+        }
+        b = b.child(label(name, 11.5, 500., t.ink));
+        if i == 1 && width > 200. {
+            b = b.child(label(&stats.files.len().to_string(), 10., 450., t.muted))
+        }
+        options = options.child(b.on_press(move |s: &mut State| {
+            s.show(if i == 1 {
+                Page::Changes
+            } else {
+                Page::Files(String::new())
+            })
+        }))
+    }
+    let mut out = col()
+        .w(width)
+        .h_full()
+        .fill(t.under)
+        .child(
+            options.child(
+                t.icon("reload", "Refresh workspace", &glyph::Refresh)
+                    .size(25., 26.)
+                    .on_press(State::refresh_workspace),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .px(8.)
+                .gap(4.)
+                .py(5.)
+                .child(
+                    text_input(&f.filter, TextStyle::new(12., 400.))
+                        .key("file-filter")
+                        .label("Find files")
+                        .placeholder("Filter files…", t.muted)
+                        .color(t.ink)
+                        .w(0.)
+                        .grow(1.)
+                        .h(27.)
+                        .px(7.)
+                        .border(1., t.border)
+                        .radius(7.)
+                        .on_edit(|s: &mut State| &mut s.panel.files.filter)
+                        .on_input_change(|s: &mut State, _| s.load_tree(false)),
+                )
+                .child(
+                    t.button("collapse", "Collapse folders")
+                        .size(23., 24.)
+                        .px(0.)
+                        .center()
+                        .child(label("−", 14., 500., t.secondary))
+                        .on_press(|s: &mut State| {
+                            let f = &mut s.panel.files;
+                            if f.changes {
+                                f.collapsed = f
+                                    .tree
+                                    .paths
+                                    .iter()
+                                    .filter(|p| p.folder)
+                                    .map(|p| p.path.clone())
+                                    .collect()
+                            } else {
+                                f.expanded.clear()
+                            }
+                            s.load_tree(false)
+                        }),
+                ),
+        );
+    if let Some(e) = f.error.as_ref().or(stats.warning.as_ref()) {
+        out = out.child(label(e, 12., 400., t.error).wrap_anywhere().padding(8.))
+    }
+    out.child(
+        col()
+            .key("file-tree")
+            .w_full()
+            .px(9.)
+            .h(0.)
+            .grow(1.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                col()
+                    .key("tree-nodes")
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        f.tree.paths.len(),
+                        24.,
+                        |_: &State, i| format!("path-{i}").into(),
+                        move |s: &State, i| tree_row(s, t, i),
+                    )
+                    .virtual_rows_version(f.revision.wrapping_add(s.panel.revision)),
+            ),
+    )
+    .child(
+        row()
+            .w_full()
+            .h(32.)
+            .center_y()
+            .px(10.)
+            .gap(6.)
+            .child(
+                label(
+                    if f.changes {
+                        "Changes"
+                    } else {
+                        "Project files"
+                    },
+                    11.5,
+                    400.,
+                    t.muted,
+                )
+                .grow(1.),
+            )
+            .child(label(&format!("+{}", stats.plus), 11., 500., t.success))
+            .child(label(&format!("−{}", stats.minus), 11., 500., t.error)),
+    )
+}
+fn header(s: &State, t: Theme) -> El {
+    let f = &s.panel.files;
+    let mut tabs = row().gap(3.).center_y();
+    if f.tabs.is_empty() {
+        tabs = tabs.child(label(f.home().title(), 12., 450., t.secondary))
+    }
+    for (i, page) in f.tabs.iter().enumerate() {
+        let name = page.title().rsplit('/').next().unwrap_or_default();
+        let active = Some(page) == s.panel.page.as_ref();
+        let mut tab = row().h(28.).radius(7.).center_y();
+        if active {
+            tab = tab.fill(t.hover)
+        }
+        let mut title = label(name, 12., 400., t.ink).max_w(142.);
+        if f.preview.as_ref() == Some(page) {
+            title = title.font(TextStyle::new(12., 400.).italic())
+        }
+        tabs = tabs.child(
+            tab.child(
+                t.button(&format!("file-tab-{i}"), page.title())
+                    .h(28.)
+                    .child(symbol(
+                        if matches!(page, Page::Document(_, true)) {
+                            &glyph::FileEdit
+                        } else {
+                            &glyph::File01
+                        },
+                        14.,
+                        t.secondary,
+                    ))
+                    .child(title)
+                    .on_press(move |s: &mut State| {
+                        if let Some(page) = s.panel.files.tabs.get(i).cloned() {
+                            s.show(page)
+                        }
+                    })
+                    .on_double_press(move |s: &mut State| {
+                        if let Some(page) = s.panel.files.tabs.get(i).cloned() {
+                            s.panel.files.pin(&page)
+                        }
+                    }),
+            )
+            .child(
+                t.icon(&format!("close-file-{i}"), "Close file", &glyph::Cancel01)
+                    .size(23., 24.)
+                    .on_press(move |s: &mut State| s.close_tab(i)),
+            ),
+        )
+    }
+    row()
+        .w_full()
+        .h(40.)
+        .px(10.)
+        .gap(4.)
+        .center_y()
+        .child(el().key("file-tabs").w(0.).grow(1.).scroll_x().child(tabs))
+        .child(
+            t.icon("expand-files", "Expand workspace", &glyph::PanelLeftClose)
+                .on_press(|s: &mut State| {
+                    s.panel.files.expanded_panel = !s.panel.files.expanded_panel
+                }),
+        )
+        .child(
+            t.icon("close", "Close workspace", &glyph::Cancel01)
+                .on_press(State::close_panel),
+        )
+}
+pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
+    let f = &s.panel.files;
+    let show = !s.prefs.tree_hidden && width >= 440.;
+    let tw = if show {
+        (if s.prefs.tree_width == 0 {
+            220.
+        } else {
+            s.prefs.tree_width as f32
+        })
+        .clamp(168., 360f32.min(width - 246.))
+    } else {
+        0.
+    };
+    let w = width - tw - 2.;
+    let mut bar = row().w_full().h(39.).px(8.).gap(4.).center_y();
+    if f.changes {
+        for (n, title) in ["Uncommitted", "Base branch"].iter().enumerate() {
+            let mut b = t.button(&format!("git-mode-{n}"), title).h(27.).px(6.);
+            if f.branch == (n == 1) {
+                b = b.fill(t.hover)
+            }
+            bar = bar.child(
+                b.child(label(
+                    if w < 355. {
+                        if n == 0 { "Local" } else { "Base" }
+                    } else {
+                        title
+                    },
+                    12.,
+                    450.,
+                    t.ink,
+                ))
+                .on_press(move |s: &mut State| {
+                    s.panel.files.branch = n == 1;
+                    s.show(Page::Changes);
+                    s.load_tree(true)
+                }),
+            )
+        }
+        bar = bar.child(spacer())
+    } else if let Some(Page::Document(path, _)) = &s.panel.page {
+        bar = bar.child(
+            label(&path.replace('/', "  ›  "), 12., 400., t.secondary)
+                .w(0.)
+                .grow(1.),
+        )
+    } else {
+        bar = bar.child(spacer())
+    }
+    if w > 385.
+        && let Some(Page::Document(path, false)) = &s.panel.page
+        && let Some((prev, next)) = f.tree.siblings.get(path)
+    {
+        for (key, title, icon, path) in [
+            ("previous-file", "Previous file", &glyph::ArrowLeft02, prev),
+            ("next-file", "Next file", &glyph::ArrowRight02, next),
+        ] {
+            let path = path.clone();
+            bar = bar.child(t.icon(key, title, icon).size(23., 26.).on_press(
+                move |s: &mut State| {
+                    if let Some(p) = &path {
+                        s.show(Page::Document(p.clone(), false))
+                    }
+                },
+            ))
+        }
+    }
+    bar = preview::toolbar(s, t, bar).child(
+        t.icon(
+            "toggle-tree",
+            if show {
+                "Hide file tree"
+            } else {
+                "Show file tree"
+            },
+            &glyph::PanelRightOpen,
+        )
+        .on_press(move |s: &mut State| {
+            if width < 440. {
+                s.panel.files.compact_tree = true
+            } else {
+                s.prefs.tree_hidden = show
+            }
+        }),
+    );
+    let mut main = col()
+        .h_full()
+        .w(0.)
+        .grow(1.)
+        .child(bar)
+        .child(el().h(1.).w_full().fill(t.hover));
+    main = main.child(if s.edits.active() {
+        crate::editor::view(s, t)
+    } else if matches!(s.panel.page, Some(Page::Document(..))) {
+        match &s.panel.data {
+            Some(Err(e)) => label(e, 13., 400., t.error).wrap_anywhere().padding(14.),
+            _ => preview::view(s, t, w),
+        }
+    } else {
+        col()
+            .w_full()
+            .h(0.)
+            .grow(1.)
+            .center()
+            .gap(11.)
+            .child(symbol(
+                if f.changes {
+                    &glyph::FileEdit
+                } else {
+                    &glyph::File01
+                },
+                28.,
+                t.muted,
+            ))
+            .child(label(
+                if f.changes {
+                    "Review your changes"
+                } else {
+                    "Your workspace"
+                },
+                14.,
+                500.,
+                t.ink,
+            ))
+            .child(label(
+                "Select a file in the tree to open it.",
+                12.5,
+                400.,
+                t.secondary,
+            ))
+            .child(label(
+                "Double-click to keep a tab open.",
+                12.,
+                400.,
+                t.muted,
+            ))
+    });
+    let mut body = row().w_full().h(0.).grow(1.);
+    if width < 440. && f.compact_tree {
+        body = body.child(tree(s, t, width - 2.))
+    } else {
+        body = body.child(main);
+        if show {
+            body = body.child(tree(s, t, tw)).child(
+                el().absolute(w - 4., 0.)
+                    .key("tree-resize")
+                    .w(8.)
+                    .h_full()
+                    .cursor(rune::Cursor::ResizeColumn)
+                    .on_drag(move |s: &mut State, d, _| {
+                        if d.data == 0. {
+                            d.data = tw
+                        }
+                        s.prefs.tree_width = (d.data - d.dx).clamp(168., 360.) as u16
+                    }),
+            )
+        }
+    }
+    col()
+        .key("workspace-files")
+        .w(width)
+        .h_full()
+        .fill(t.surface)
+        .border(1., t.hover)
+        .child(header(s, t))
+        .child(el().w_full().h(1.).fill(t.hover))
+        .child(body)
+}

@@ -102,6 +102,23 @@ impl Api {
                 .send_json(body),
         )
     }
+    pub fn media(&self, directory: &str, path: &str) -> Result<Vec<u8>> {
+        let mut res = self
+            .agent
+            .get(format!("{}/api/workspace/media", self.origin))
+            .query("directory", directory)
+            .query("path", path)
+            .call()
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("Preview failed: {}", res.status()));
+        }
+        res.body_mut()
+            .with_config()
+            .limit(rune::PdfPreview::MAX_INPUT_BYTES as u64)
+            .read_to_vec()
+            .map_err(|e| e.to_string())
+    }
     pub fn export(&self, id: &str, format: &str) -> Result<Vec<u8>> {
         let mut res = self
             .agent
