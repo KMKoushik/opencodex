@@ -75,7 +75,7 @@ fn project<'a>(s: &'a State, a: &Value) -> &'a str {
         .find(|p| p.id == a["projectID"])
         .map_or("", |p| p.title())
 }
-fn ago(ms: i64) -> String {
+pub(crate) fn ago(ms: i64) -> String {
     let age = (chrono::Utc::now().timestamp_millis() - ms) / 1000;
     match age {
         ..60 => "just now".into(),

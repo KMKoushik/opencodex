@@ -30,6 +30,7 @@ try {
   const assets = join(bundle, 'Contents/Resources');
   mkdirSync(mac, { recursive: true });
   mkdirSync(assets);
+  run('bun', 'run', '--cwd', '../web', 'build', '--outDir', join(assets, 'remote-web'));
   cpSync(join(target, 'release/opencodex-rune'), join(mac, 'OpenCodexRune'));
   cpSync(process.execPath, join(mac, 'node'));
   cpSync(resolve(dirname(process.execPath), '../LICENSE'), join(assets, 'Node-LICENSE'));

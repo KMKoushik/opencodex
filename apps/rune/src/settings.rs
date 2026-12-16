@@ -399,13 +399,16 @@ fn field(t: Theme, name: &str, hint: &str) -> El {
     setting(t, name, hint, el())
 }
 pub(crate) fn setting(t: Theme, name: &str, hint: &str, control: El) -> El {
+    tinted_setting(t, name, hint, t.secondary, control)
+}
+fn tinted_setting(t: Theme, name: &str, hint: &str, color: rune::Color, control: El) -> El {
     let mut copy = col()
         .w(0.)
         .grow(1.)
         .gap(2.)
         .child(label(name, 13., 400., t.ink));
     if !hint.is_empty() {
-        copy = copy.child(note(t, hint))
+        copy = copy.child(note(t, hint).color(color))
     }
     col()
         .w_full()

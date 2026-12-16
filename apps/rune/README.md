@@ -25,7 +25,8 @@ the source tree and installed dependencies unless packaged. See [PLAN.md](PLAN.m
 
 Run `node apps/rune/package.mjs` from the repository root on macOS with an official
 Node 24 installation (including its LICENSE). This stages a private Node executable,
-the bundled gateway and the release binary in `apps/rune/target/OpenCodex Rune.app`.
+the bundled gateway, the web client for paired devices and the release binary
+in `apps/rune/target/OpenCodex Rune.app`.
 It signs ad hoc by default, or with `RUNE_SIGN_IDENTITY`, then verifies the signature.
 The development app uses `dev.opencodex.rune` and accepts `opencodex://session/…`
 links. It has no update feed. For an offscreen bundle check use
@@ -200,8 +201,10 @@ thread at startup, also useful with `--snap`.
   the selected metric. Both views refresh every five minutes while open.
   External OpenCode connections cannot read plan
   limits, edit global instructions or manage local plugins.
-- Remote access uses the gateway's listener, tunnel settings, device pairing QR
-  and revocation routes. Turn on notifications per event in General in the
+- Remote access uses the gateway's listener, tunnel settings and revocation
+  routes. Use the packaged app for **Add device**. Scan the QR or enter the
+  one-time code before the countdown ends. The source gateway serves only
+  the API. Turn on notifications per event in General in the
   bundled macOS app. The offscreen renderer never requests notification access.
   Live OS delivery and pairing with an external device need separate verification.
 

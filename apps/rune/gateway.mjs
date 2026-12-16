@@ -1,7 +1,11 @@
 // Development sidecar. The parent's pipe also closes on a crash or SIGKILL.
 import { startGateway } from '../../packages/gateway/src/server.ts';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
-const gateway = startGateway();
+// Only the packaged sidecar has a web client for paired browsers.
+const assets = join(import.meta.dirname, 'remote-web');
+const gateway = startGateway(existsSync(join(assets, 'index.html')) ? { assets } : {});
 let closing = false;
 async function close() {
   if (closing) return;

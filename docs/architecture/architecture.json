@@ -114,7 +114,7 @@
       "align": "left",
       "lines": [
         "Rune + Ghostty; workspace.json: drafts, folders, prefs, layouts",
-        "Node /api; PTY via WS; SSE → UI + macOS notifications",
+        "Node /api + remote web assets; PTY via WS; SSE → UI, alerts",
         "Pipe EOF → child exits; attached gateway stays running",
         "Web + local HTML, canvas ↔ /api; icons ← public HTTP(S)"
       ]
