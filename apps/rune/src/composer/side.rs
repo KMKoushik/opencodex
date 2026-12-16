@@ -68,6 +68,9 @@ impl State {
         self.store.dirty = true;
     }
     pub fn dismiss_side_controls(&mut self) {
+        if self.drafts.drop_target == Some(Pane::Side) {
+            self.drafts.drop_target = None
+        }
         if self.drafts.picker == Pane::Side {
             self.drafts.picker = Pane::Main;
             self.drafts.menu = None;

@@ -61,7 +61,9 @@ thread at startup, also useful with `--snap`.
   Other attachments open the system save dialog.
 - Type to compose, `/` for local and server commands and skills, or `@` for
   file, skill, thread and canvas references. Use the plus button, drop files
-  on the composer or paste an image. Limits match the gateway contract.
+  on either composer or paste an image with its caption. Scroll the attachment
+  row horizontally to preview or remove files. Each message accepts up to
+  100 files, 10 MiB per image, 80 MiB across images and 20 MiB per other file.
   Choose a primary agent with the bot menu or `/agent plan`. Selection is saved
   with the draft and applied on send through OpenCode's native agent switch.
   The model menu supports filtering; **Permissions** changes access for this

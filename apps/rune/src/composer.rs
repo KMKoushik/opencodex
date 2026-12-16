@@ -91,6 +91,7 @@ impl Catalog {
 }
 #[derive(Default)]
 struct Draft {
+    attachment_error: Option<String>,
     agent: Option<String>,
     checkout: Option<checkout::Choice>,
     comments: Vec<review::Comment>,
@@ -113,6 +114,7 @@ enum Menu {
 }
 #[derive(Default)]
 pub struct Drafts {
+    drop_target: Option<Pane>,
     picker: Pane,
     pub checkout: checkout::Checkout,
     review: Option<review::Review>,
@@ -140,6 +142,7 @@ impl Drafts {
         self.changing
     }
     pub fn switch(&mut self, key: String) {
+        self.drop_target = None;
         self.picker = Pane::Main;
         self.checkout = Default::default();
         self.lookup.cancel();
@@ -511,6 +514,7 @@ impl State {
                 match result {
                     Err(e) => draft.error = Some(e),
                     Ok(_) if revision == draft.revision => {
+                        draft.attachment_error = None;
                         draft.editor = TextEdit::default();
                         draft.model = None;
                         draft.agent = None;
@@ -929,10 +933,15 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
         } else {
             error.clone()
         };
-        outer = outer.child(label(&message, 13., 450., t.error).w_full().wrap())
+        outer = outer.child(
+            label(&message, 13., 450., t.error)
+                .key("prompt-error")
+                .w_full()
+                .wrap(),
+        )
     }
     if d.reading {
-        outer = outer.child(label("Reading files…", 12., 400., t.muted))
+        outer = outer.child(label("Reading files…", 12., 400., t.muted).key("reading-files"))
     }
     let editor = text_input(
         &d.editor,
@@ -954,9 +963,9 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     .wrap()
     .on_edit(move |s: &mut State| &mut pane.edit(s).editor)
     .on_input_change(move |s: &mut State, tx| s.input_changed(pane, tx))
-    .on_paste_content(move |s: &mut State, content, tx| s.paste_prompt(pane, content, tx))
+    .on_input_paste(move |s: &mut State, content, tx| s.paste_prompt(pane, content, tx))
     .on_key(move |s: &mut State, e, tx| s.drafts.suggestions.pane == pane && s.suggest_key(e, tx))
-    .on_drop_files(move |s: &mut State, files, _| s.attach(pane, files))
+    .on_drop_files(move |s: &mut State, files, tx| s.attach(pane, files, tx))
     .on_submit(submit);
     let mut toolbar = row()
         .w_full()
@@ -1155,17 +1164,37 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
         );
     }
     let mut card = col()
+        .key("prompt-card")
         .w_full()
-        .on_drop_files(move |s: &mut State, files, _| s.attach(pane, files))
+        .on_drop_hover_within(move |s: &mut State, over, _| {
+            if over {
+                s.drafts.drop_target = Some(pane)
+            } else if s.drafts.drop_target == Some(pane) {
+                s.drafts.drop_target = None
+            }
+        })
+        .on_drop_files(move |s: &mut State, files, tx| s.attach(pane, files, tx))
         .gradient(t.elevated, t.surface)
         .shadow(6., 20., t.shadow)
         .border_gradient(1., t.border, t.hover)
+        .focus_within_ring(1., 0., t.ink.alpha(if t.dark { 0.09 } else { 0.31 }))
         .radius(18.)
         .padding(10.)
         .pt(14.)
         .gap(8.);
     if !d.files.is_empty() {
         card = card.child(attachments::chips(d, t, pane))
+    }
+    if let Some(error) = &d.attachment_error {
+        card = card.child(
+            label(error, 12., 400., t.error)
+                .key("attachment-error")
+                .role("alert")
+                .w_full()
+                .min_h(18.)
+                .px(4.)
+                .wrap(),
+        )
     }
     if !d.comments.is_empty() {
         outer = outer.child(review::chips(s, t))
@@ -1188,7 +1217,30 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     if let Some(top) = top {
         card = card.child(top)
     }
-    outer = outer.child(card.child(toolbar));
+    card = card.child(toolbar);
+    if s.drafts.drop_target == Some(pane) {
+        let stroke = if s.prefs.themes[t.dark as usize] == 0
+            && s.prefs.colors[t.dark as usize][0].is_none()
+        {
+            t.ink
+        } else {
+            t.accent
+        };
+        card = card.child(
+            row()
+                .absolute(0., 0.)
+                .key("drop-overlay")
+                .w_full()
+                .h_full()
+                .center()
+                .fill(t.elevated)
+                .radius(18.)
+                .border(1., stroke)
+                .child(label("Drop files to attach", 14., 400., stroke))
+                .inert(),
+        )
+    }
+    outer = outer.child(card);
     if s.drafts.checkout.removed {
         return outer.inert().child(
             label(

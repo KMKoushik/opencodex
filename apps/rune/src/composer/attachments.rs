@@ -98,7 +98,12 @@ impl Attachment {
         }
         let limit = if mime.starts_with("image/") { 10 } else { 20 };
         let max = (limit * MIB) as u64;
-        let error = || format!("{name} exceeds the {limit} MiB limit");
+        let kind = if mime.starts_with("image/") {
+            "image"
+        } else {
+            "file"
+        };
+        let error = || format!("{name} exceeds the {limit} MiB {kind} limit.");
         if meta.len() > max {
             return Err(error());
         }
@@ -153,7 +158,7 @@ impl Draft {
     }
     fn add(&mut self, files: Vec<Attachment>) {
         if self.files.len() + files.len() > 100 {
-            self.error = Some("Attach up to 100 files per message.".into());
+            self.attachment_error = Some("Attach up to 100 files per message.".into());
             return;
         }
         let images = self
@@ -164,12 +169,12 @@ impl Draft {
             .map(|f| f.bytes.len())
             .sum::<usize>();
         if images > 80 * MIB {
-            self.error = Some("Images must total 80 MiB or less per message.".into());
+            self.attachment_error = Some("Images must total 80 MiB or less per message.".into());
             return;
         }
         self.files.extend(files);
         self.revision += 1;
-        self.error = None;
+        self.attachment_error = None;
     }
 }
 impl State {
@@ -226,11 +231,13 @@ impl State {
             },
         )
     }
-    pub(super) fn attach(&mut self, pane: Pane, paths: &[PathBuf]) {
+    pub(super) fn attach(&mut self, pane: Pane, paths: &[PathBuf], tx: &mut Tx) {
+        self.drafts.drop_target = None;
         let key = pane.key(self).to_owned();
+        tx.focus_when_shown(format!("draft-{key}"), false);
         let d = pane.edit(self);
         if paths.len() + d.files.len() > 100 {
-            d.error = Some("Attach up to 100 files per message.".into());
+            d.attachment_error = Some("Attach up to 100 files per message.".into());
             return;
         }
         if d.reading || d.sending {
@@ -255,12 +262,15 @@ impl State {
                 Ok(files)
             },
             move |s, result| {
+                if pane == Pane::Side && !s.drafts.others.contains_key(&key) {
+                    return;
+                }
                 s.store.dirty = true;
                 let d = s.drafts.get_mut(&key);
                 d.reading = false;
                 match result {
                     Ok(files) => d.add(files),
-                    Err(e) => d.error = Some(e),
+                    Err(e) => d.attachment_error = Some(e),
                 }
                 if pane.key(s) == key {
                     s.load_thumbs(pane)
@@ -273,56 +283,53 @@ impl State {
         pane: Pane,
         content: &rune::ClipboardContent,
         tx: &mut Tx,
-    ) {
+    ) -> bool {
+        // Plain text uses Rune's normal selection, undo and input-change path.
+        // Some pasteboards supply a caption alongside a file or PNG.
+        if content.files().is_empty() && content.image().is_none() {
+            return false;
+        }
+        if !content.text().is_empty() {
+            pane.edit(self).editor.paste(content.text());
+            self.input_changed(pane, tx)
+        }
         if !content.files().is_empty() {
-            self.attach(pane, content.files());
-            return;
+            self.attach(pane, content.files(), tx);
+            return true;
         }
         let d = pane.edit(self);
-        if let Some(img) = content.image()
-            && content.text().is_empty()
-        {
+        if let Some(img) = content.image() {
             let bytes = img.png();
+            let name = format!("image-{}.png", d.files.len() + 1);
             if bytes.len() > 10 * MIB {
-                d.error = Some("Pasted image exceeds the 10 MiB image limit.".into());
-                return;
+                d.attachment_error = Some(format!("{name} exceeds the 10 MiB image limit."));
+                return true;
             }
             d.add(vec![Attachment {
-                name: format!("image-{}.png", d.files.len() + 1),
+                name,
                 mime: "image/png".into(),
                 bytes: Arc::from(bytes),
                 thumbnail: None,
             }]);
             self.load_thumbs(pane);
-        } else {
-            d.editor.paste(content.text());
-            self.input_changed(pane, tx)
         }
+        true
     }
     pub(super) fn choose_files(&mut self, pane: Pane, tx: &mut Tx) {
         let key = pane.key(self).to_owned();
-        tx.open_files(Default::default(), move |s: &mut State, r, _| {
+        tx.open_files(Default::default(), move |s: &mut State, r, tx| {
             if key == pane.key(s) {
                 match r {
-                    Ok(Some(files)) => s.attach(pane, &files),
+                    Ok(Some(files)) => s.attach(pane, &files, tx),
                     Ok(None) => {}
-                    Err(e) => pane.edit(s).error = Some(e.to_string()),
+                    Err(e) => pane.edit(s).attachment_error = Some(e.to_string()),
                 }
             }
         })
     }
 }
 pub(super) fn chips(d: &Draft, t: Theme, pane: Pane) -> El {
-    let mut out = col()
-        .key("attachments")
-        .gap(5.)
-        .px(4.)
-        .pb(4.)
-        .max_h(110.)
-        .w_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
+    let mut out = row().gap(8.);
     for (i, f) in d.files.iter().enumerate() {
         let size = match f.bytes.len() {
             n if n < 1024 => format!("{n} B"),
@@ -331,21 +338,33 @@ pub(super) fn chips(d: &Draft, t: Theme, pane: Pane) -> El {
         };
         out = out.child(
             row()
+                .key(format!("attachment-{i}"))
                 .w(220.)
                 .h(58.)
-                .px(8.)
-                .radius(10.)
+                .px(7.)
+                .radius(12.)
                 .fill(t.hover)
-                .border(1., t.hover)
+                .border(1., t.border)
                 .gap(8.)
                 .center_y()
                 .child({
                     let thumb = row()
                         .key(format!("draft-file-{i}"))
-                        .size(40., 42.)
+                        .size(44., 44.)
                         .radius(6.)
+                        .fill(t.user)
                         .center()
-                        .label(f.name.clone())
+                        .role("button")
+                        .focusable(true)
+                        .label(format!(
+                            "{} {}",
+                            if f.mime.starts_with("image/") {
+                                "Preview"
+                            } else {
+                                "Save"
+                            },
+                            f.name
+                        ))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             if let Some(file) = pane.draft(s).files.get(i) {
                                 s.draft_file(
@@ -357,9 +376,9 @@ pub(super) fn chips(d: &Draft, t: Theme, pane: Pane) -> El {
                             }
                         });
                     if let Some(Some(image)) = &f.thumbnail {
-                        thumb.pixels_fit(image, rune::SurfaceFit::Fit)
+                        thumb.pixels_fit(image, rune::SurfaceFit::Fill)
                     } else {
-                        thumb.child(symbol(&glyph::Link01, 18., t.secondary))
+                        thumb.child(symbol(&glyph::Attachment01, 20., t.secondary))
                     }
                 })
                 .child(
@@ -367,24 +386,39 @@ pub(super) fn chips(d: &Draft, t: Theme, pane: Pane) -> El {
                         .w(0.)
                         .grow(1.)
                         .gap(6.)
-                        .child(label(&f.name, 12., 400., t.ink))
+                        .child(label(&f.name, 12., 400., t.ink).help(f.name.clone()))
                         .child(label(&size, 11., 400., t.muted)),
                 )
                 .child(
                     t.icon(
                         &format!("detach-{i}"),
-                        "Remove attachment",
+                        &format!("Remove {}", f.name),
                         &glyph::Cancel01,
                     )
-                    .on_press(move |s: &mut State| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         let d = pane.edit(s);
                         if i < d.files.len() {
                             d.files.remove(i);
-                            d.revision += 1
+                            d.attachment_error = None;
+                            d.revision += 1;
+                            tx.focus_when_shown(format!("draft-{}", pane.key(s)), false)
                         }
                     }),
                 ),
         )
     }
-    out
+    col()
+        .key("attachments")
+        .label("Attachments")
+        .w_full()
+        .px(4.)
+        .pb(4.)
+        .child(
+            rune::el()
+                .key("file-strip")
+                .scroll_x()
+                .w_full()
+                .h(58.)
+                .child(out),
+        )
 }
