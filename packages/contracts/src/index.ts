@@ -540,6 +540,7 @@ export function messageAnnotations(message: {
 export const promptInputSchema = z
   .object({
     text: z.string().max(200_000),
+    agent: z.string().min(1).max(512).optional(),
     command: z.string().min(1).max(512).optional(),
     skill: z.string().min(1).max(512).optional(),
     model: modelInputSchema.shape.model.optional(),

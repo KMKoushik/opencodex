@@ -246,17 +246,26 @@ export function createApp(
     return c.json(
       await backend.request(c.req.raw.signal, async (client, options) => {
         const location = { directory: input.data.directory };
-        const [models, fallback, build, providers] = await Promise.all([
+        const includeAgents = c.req.query('agents') === '1';
+        const [models, fallback, agents, providers] = await Promise.all([
           client.model.list({ location }, options),
           client.model.default({ location }, options),
-          client.agent.get({ location, agentID: 'build' }, options),
+          includeAgents
+            ? client.agent.list({ location }, options).then((result) => result.data)
+            : client.agent.get({ location, agentID: 'build' }, options).then(({ data }) => [data]),
           client.provider.list({ location }, options),
         ]);
         return {
           ...models,
+          // Agent definitions contain system prompts and provider request settings.
+          agents: includeAgents
+            ? agents
+                .filter(selectableAgent)
+                .map(({ id, name, description }) => ({ id, name, description }))
+            : undefined,
           providers: providers.data.map(({ id, name, canonical }) => ({ id, name, canonical })),
           defaultModel:
-            build.data.model ??
+            (includeAgents ? agents.find((agent) => agent.id === 'build') : agents[0])?.model ??
             (fallback.data ? { id: fallback.data.id, providerID: fallback.data.providerID } : null),
         };
       }),
@@ -456,7 +465,11 @@ export function createApp(
       ),
     );
   });
-  /** Sends a message the way the composer does: native admission, the build agent, the model. */
+  function selectableAgent(agent: { hidden: boolean; mode: string }) {
+    return !agent.hidden && (agent.mode === 'primary' || agent.mode === 'all');
+  }
+
+  /** Existing clients use Build; explicit selections must be primary agents at this location. */
   async function sendPrompt(
     client: OpenCodeClient,
     sessionID: string,
@@ -464,6 +477,12 @@ export function createApp(
     options: { signal: AbortSignal },
   ) {
     const session = await client.session.get({ sessionID }, options);
+    const agent = input.agent ?? 'build';
+    if (agent !== 'build') {
+      const { data } = await client.agent.list({ location: session.location }, options);
+      if (!data.some((item) => item.id === agent && selectableAgent(item)))
+        throw new GatewayError('Choose an available primary agent.', 400);
+    }
     await ensureReplyFormat(client, sessionID, options);
     await ensureProjectInstructions(client, session, options);
     const mentioned = input.mentions?.length
@@ -484,8 +503,7 @@ export function createApp(
     };
     // V2 stages undo until the next explicit send; redo clears that stage.
     if (session.revert) await client.session.revert.commit({ sessionID }, options);
-    if (session.agent !== 'build')
-      await client.session.switchAgent({ sessionID, agent: 'build' }, options);
+    if (session.agent !== agent) await client.session.switchAgent({ sessionID, agent }, options);
     const model = input.model;
     if (
       model &&

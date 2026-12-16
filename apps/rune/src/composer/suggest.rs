@@ -1,5 +1,5 @@
 use super::*;
-const COMMANDS: [(&str, &str); 8] = [
+const COMMANDS: [(&str, &str); 9] = [
     (
         "undo",
         "Stage undo of the last turn; apply when you next send",
@@ -20,6 +20,7 @@ const COMMANDS: [(&str, &str); 8] = [
         "export",
         "Download this conversation as Markdown · /export json",
     ),
+    ("agent", "Choose the primary agent for the next prompt"),
 ];
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Mention {
@@ -320,6 +321,13 @@ impl State {
             }
         }
         menu.hide();
+        if prefix == '/' && entry.kind == "local" && entry.name == "agent" {
+            d.editor.set_selection(start, end);
+            d.editor.insert("");
+            d.revision += 1;
+            self.open_agents();
+            return;
+        }
         d.editor.set_selection(start, end);
         d.editor.insert(&format!("{prefix}{} ", entry.name));
         if prefix == '@' {
@@ -416,6 +424,23 @@ impl State {
             return false;
         }
         self.drafts.suggestions.hide();
+        if name == "agent" {
+            let selected = self.chat.catalog.agents.iter().position(|a| {
+                a.id.eq_ignore_ascii_case(&args) || a.name.eq_ignore_ascii_case(&args)
+            });
+            if !args.is_empty() && selected.is_none() {
+                self.drafts.current.error = Some(format!("Unknown primary agent: {args}"));
+                return true;
+            }
+            self.drafts.current.editor = Default::default();
+            self.drafts.current.revision += 1;
+            if let Some(i) = selected {
+                self.pick_agent(i, tx)
+            } else {
+                self.open_agents()
+            }
+            return true;
+        }
         if self.thread.is_none() && name != "new" {
             self.drafts.current.error = Some("Open a thread to use this command.".into());
             return true;

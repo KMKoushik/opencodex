@@ -55,6 +55,8 @@ thread at startup, also useful with `--snap`.
 - Type to compose, `/` for local and server commands and skills, or `@` for
   file, skill, thread and canvas references. Use the plus button, drop files
   on the composer or paste an image. Limits match the gateway contract.
+  Choose a primary agent with the bot menu or `/agent plan`. Selection is saved
+  with the draft and applied on send through OpenCode's native agent switch.
   The model menu supports filtering; **Permissions** changes access for this
   thread, with explicit confirmation before enabling full access.
 - The request dock handles permission decisions and conditional forms with

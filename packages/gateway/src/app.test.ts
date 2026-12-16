@@ -1495,6 +1495,51 @@ describe('gateway and the real OpenCode client', () => {
     expect(requested.searchParams.has('order')).toBe(false);
   });
 
+  it('only offers public primary agents and rejects hidden selections before changing a session', async () => {
+    const writes: string[] = [];
+    const url = await upstream((req, res) => {
+      const path = new URL(req.url!, 'http://localhost').pathname;
+      if (req.method !== 'GET') writes.push(path);
+      res.setHeader('Content-Type', 'application/json');
+      if (path === '/api/session/s')
+        return res.end(
+          JSON.stringify({ data: { id: 's', agent: 'build', location: { directory } } }),
+        );
+      if (path === '/api/agent')
+        return res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'plan',
+                name: 'Plan',
+                mode: 'primary',
+                hidden: false,
+                system: 'private',
+                request: { key: 'secret' },
+              },
+              { id: 'title', name: 'Title', mode: 'primary', hidden: true },
+              { id: 'explore', name: 'Explore', mode: 'subagent', hidden: false },
+            ],
+          }),
+        );
+      res.end(JSON.stringify({ data: [] }));
+    });
+    const app = createApp(new OpenCodeBackend(async () => ({ url })));
+    const catalog = await app.request(
+      `http://localhost/api/models?${new URLSearchParams({ directory, agents: '1' })}`,
+    );
+    expect((await catalog.json()).agents).toEqual([{ id: 'plan', name: 'Plan' }]);
+    for (const agent of ['title', 'explore', 'unknown']) {
+      const send = await app.request('http://localhost/api/sessions/s/prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'hello', agent }),
+      });
+      expect(send.status).toBe(400);
+    }
+    expect(writes).toEqual([]);
+  });
+
   it('uses location-scoped native models and persists variant selection through OpenCode', async () => {
     const calls: Array<{ path: string; body: string }> = [];
     const url = await upstream((req, res) => {

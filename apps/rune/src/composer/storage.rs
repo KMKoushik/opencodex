@@ -31,6 +31,7 @@ pub struct Preferences {
 }
 #[derive(Serialize, Deserialize)]
 struct SavedDraft {
+    agent: Option<String>,
     #[serde(default)]
     checkout: Option<super::checkout::Choice>,
     #[serde(default)]
@@ -137,6 +138,7 @@ impl State {
             self.drafts.others.insert(
                 item.key,
                 Draft {
+                    agent: item.agent,
                     checkout: item.checkout,
                     editor: TextEdit::new(item.text),
                     model: item.model,
@@ -185,9 +187,11 @@ impl State {
                     !d.editor.text.is_empty()
                         || !d.files.is_empty()
                         || d.model.is_some()
+                        || d.agent.is_some()
                         || !d.comments.is_empty()
                 })
                 .map(|(key, d)| SavedDraft {
+                    agent: d.agent.clone(),
                     checkout: d.checkout.clone(),
                     key: key.clone(),
                     text: d.editor.text.to_string(),

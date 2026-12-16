@@ -26,6 +26,12 @@ struct Variant {
     id: String,
 }
 #[derive(Deserialize)]
+struct Agent {
+    id: String,
+    name: String,
+    description: Option<String>,
+}
+#[derive(Deserialize)]
 struct Choice {
     #[serde(flatten)]
     model: Model,
@@ -38,6 +44,8 @@ struct Choice {
 }
 #[derive(Deserialize, Default)]
 pub struct Catalog {
+    #[serde(default)]
+    agents: Vec<Agent>,
     #[serde(default)]
     providers: Vec<Provider>,
     #[serde(skip)]
@@ -79,6 +87,7 @@ impl Catalog {
 }
 #[derive(Default)]
 struct Draft {
+    agent: Option<String>,
     checkout: Option<checkout::Choice>,
     comments: Vec<review::Comment>,
     reading: bool,
@@ -93,6 +102,7 @@ struct Draft {
 }
 #[derive(PartialEq, Copy, Clone)]
 enum Menu {
+    Agent,
     Model,
     Thinking,
     Access,
@@ -109,6 +119,7 @@ pub struct Drafts {
     pub thumbs: rune::Latest<crate::Update>,
     search: TextEdit,
     selection: Vec<usize>,
+    agent_index: usize,
     changing: bool,
     pub key: String,
     current: Draft,
@@ -135,6 +146,7 @@ impl Drafts {
             self.others.remove(&key).unwrap_or_default(),
         );
         if old.sending
+            || old.agent.is_some()
             || old.checkout.is_some()
             || old.reading
             || old.full
@@ -182,7 +194,8 @@ impl State {
         self.latest(
             |s| &s.models,
             move |api| {
-                let mut catalog: Catalog = api.get("/models", &[("directory", &dir)])?;
+                let mut catalog: Catalog =
+                    api.get("/models", &[("directory", &dir), ("agents", "1")])?;
                 catalog.directory = dir;
                 catalog.data.retain(|v| v.enabled);
                 catalog.data.sort_by(|a, b| {
@@ -198,11 +211,46 @@ impl State {
                     return;
                 }
                 match result {
-                    Ok(catalog) => s.chat.catalog = catalog,
+                    Ok(catalog) => {
+                        s.chat.catalog = catalog;
+                        if s.drafts.menu == Some(Menu::Model) {
+                            s.filter_models()
+                        }
+                    }
                     Err(e) => s.chat.catalog.error = Some(e),
                 }
             },
         )
+    }
+    fn agent(&self) -> &str {
+        self.drafts
+            .current
+            .agent
+            .as_deref()
+            .or_else(|| self.chat.info["agent"].as_str())
+            .unwrap_or("build")
+    }
+    fn open_agents(&mut self) {
+        let agents = &self.chat.catalog.agents;
+        if agents.is_empty() {
+            self.drafts.current.error =
+                Some("The connected gateway did not return any primary agents.".into());
+            return;
+        }
+        self.drafts.agent_index = agents
+            .iter()
+            .position(|a| a.id == self.agent())
+            .unwrap_or(0);
+        self.drafts.menu = Some(Menu::Agent)
+    }
+    fn pick_agent(&mut self, i: usize, tx: &mut Tx) {
+        if let Some(a) = self.chat.catalog.agents.get(i) {
+            self.drafts.current.agent = Some(a.id.clone());
+            self.drafts.current.revision += 1;
+            self.drafts.current.error = None;
+            self.drafts.menu = None;
+            tx.focus_when_shown(format!("draft-{}", self.drafts.key), false)
+        }
     }
     fn model(&self) -> Option<&Model> {
         self.drafts
@@ -305,6 +353,24 @@ impl State {
         )
     }
     pub fn composer_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.drafts.menu == Some(Menu::Agent) && self.board.title.is_none() {
+            let count = self.chat.catalog.agents.len().max(1);
+            let i = self.drafts.agent_index.min(count - 1);
+            match e.key {
+                rune::Key::Escape => self.drafts.menu = None,
+                rune::Key::Enter => self.pick_agent(i, tx),
+                rune::Key::Up | rune::Key::Down => {
+                    self.drafts.agent_index = if e.key == rune::Key::Up {
+                        (i + count - 1) % count
+                    } else {
+                        (i + 1) % count
+                    };
+                    tx.scroll_into_view(format!("agent-{}", self.drafts.agent_index))
+                }
+                _ => return false,
+            }
+            return true;
+        }
         if self.checkout_key(e, tx) {
             return true;
         }
@@ -359,6 +425,20 @@ impl State {
         if self.local_command(tx) {
             return;
         }
+        if self.agent() != "build"
+            && !self
+                .chat
+                .catalog
+                .agents
+                .iter()
+                .any(|a| a.id == self.agent())
+        {
+            self.drafts.current.error = Some(format!(
+                "{} is unavailable. Select an available primary agent before sending.",
+                self.agent()
+            ));
+            return;
+        }
         self.drafts.suggestions.hide();
         self.drafts.current.sending = true;
         self.drafts.current.error = None;
@@ -407,6 +487,9 @@ impl State {
     }
     fn capture(&self) -> Capture {
         let mut input = self.prompt_body();
+        if self.agent() != "build" {
+            input["agent"] = json!(self.agent())
+        }
         if let Some(model) = &self.drafts.current.model {
             input["model"] = json!(model)
         }
@@ -435,6 +518,7 @@ impl State {
                     Ok(_) if revision == draft.revision => {
                         draft.editor = TextEdit::default();
                         draft.model = None;
+                        draft.agent = None;
                         draft.files.clear();
                         draft.comments.clear();
                         draft.mentions.clear();
@@ -602,6 +686,52 @@ pub fn access_dialog(s: &State, t: Theme, height: f32) -> El {
         )
 }
 fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
+    if menu == Menu::Agent {
+        let n = s.chat.catalog.agents.len();
+        return col()
+            .key("agent-list")
+            .w(width.min(318.))
+            .h(12. + 50. * n.min(6) as f32)
+            .padding(6.)
+            .radius(12.)
+            .fill(t.elevated)
+            .border(1., t.border)
+            .shadow(5., 18., t.shadow)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(col().w_full().growth(Default::default()).virtual_rows(
+                n,
+                50.,
+                |_: &State, i| format!("agent-{i}").into(),
+                move |s: &State, i| {
+                    let a = &s.chat.catalog.agents[i];
+                    let mut info = col().w(0.).grow(1.).gap(3.).child(label(
+                        &title(&a.name),
+                        13.,
+                        500.,
+                        t.ink,
+                    ));
+                    if let Some(note) = &a.description {
+                        info = info.child(label(note, 11., 400., t.muted))
+                    }
+                    let mut b = t
+                        .button(&format!("agent-{i}"), &a.name)
+                        .w_full()
+                        .h(50.)
+                        .child(symbol(&glyph::Bot, 16., t.secondary))
+                        .child(info);
+                    if i == s.drafts.agent_index {
+                        b = b.fill(t.hover)
+                    }
+                    if s.agent() == a.id {
+                        b = b.child(symbol(&glyph::Tick02, 14., t.ink))
+                    }
+                    b.on_press(move |s: &mut State, tx: &mut Tx| s.pick_agent(i, tx))
+                },
+            ))
+            .anchored_fit("agents", rune::Side::Top, rune::Align::End, 6.);
+    }
     if menu == Menu::Access {
         return col().key("confirm-access").w_full().gap(8.).padding(15.).fill(t.elevated).radius(14.).border(1.,t.border)
             .child(label("Enable full access?",16.,600.,t.ink))
@@ -613,7 +743,7 @@ fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
     let count = match menu {
         Menu::Model => s.drafts.selection.len(),
         Menu::Thinking => 1 + s.choice().map_or(0, |c| c.variants.len()),
-        Menu::Access => unreachable!(),
+        Menu::Access | Menu::Agent => unreachable!(),
     };
     let rows = col()
         .w_full()
@@ -646,7 +776,7 @@ fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
                         };
                         (title(m.variant.as_deref().unwrap_or("Default")), m)
                     }
-                    Menu::Access => unreachable!(),
+                    Menu::Access | Menu::Agent => unreachable!(),
                 };
                 let selected = s.model().is_some_and(|m| {
                     m.id == model.id
@@ -832,6 +962,35 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                 .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Details)),
         )
     }
+    if s.chat.catalog.agents.len() > 1 || s.agent() != "build" || s.drafts.menu == Some(Menu::Agent)
+    {
+        let name = s
+            .chat
+            .catalog
+            .agents
+            .iter()
+            .find(|a| a.id == s.agent())
+            .map_or(s.agent(), |a| &a.name);
+        let mut b = t
+            .button("agents", "Choose agent")
+            .help(format!("Agent: {name}"))
+            .gap(5.)
+            .px(6.)
+            .child(symbol(&glyph::Bot, 15., t.secondary));
+        if width >= 530. {
+            b = b
+                .child(label(&title(name), 12.5, 500., t.secondary).max_w(100.))
+                .child(symbol(&glyph::ArrowDown01, 12., t.muted))
+        }
+        toolbar = toolbar.child(b.on_press(|s: &mut State| {
+            s.drafts.suggestions.hide();
+            if s.drafts.menu == Some(Menu::Agent) {
+                s.drafts.menu = None
+            } else {
+                s.open_agents()
+            }
+        }))
+    }
     for (key, menu, name) in [
         (
             "models",
@@ -994,7 +1153,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     if let Some(bar) = checkout::bar(s, t, width) {
         outer = outer.child(bar)
     }
-    if let Some(menu @ (Menu::Thinking | Menu::Model)) = s.drafts.menu {
+    if let Some(menu @ (Menu::Thinking | Menu::Model | Menu::Agent)) = s.drafts.menu {
         outer = outer.child(options(s, t, menu, width))
     } else if s.suggesting() {
         outer = outer.child(suggest::view(s, t, width))
