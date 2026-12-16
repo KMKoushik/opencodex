@@ -139,6 +139,25 @@ fn catalog(api: &crate::Api, dir: &str) -> crate::Result<Vec<Mention>> {
     }
     Ok(out)
 }
+impl Capture {
+    // Resolve on the worker at admission, even for a pasted or restored
+    // command that never opened the menu. Do so before creating a session.
+    pub(super) fn resolve(&mut self, api: &crate::Api) -> crate::Result<()> {
+        let Some(dir) = self.command_directory.take() else {
+            return Ok(());
+        };
+        let name = self.input["command"].as_str().ok_or("Missing command")?;
+        let command = catalog(api, &dir)?
+            .into_iter()
+            .find(|c| c.name == name)
+            .ok_or_else(|| format!("Unknown command /{name}. Type / to see available commands."))?;
+        if command.kind == "skill" {
+            self.input.as_object_mut().unwrap().remove("command");
+            self.input["skill"] = Value::String(command.id);
+        }
+        Ok(())
+    }
+}
 fn references(api: &crate::Api, current: &str) -> crate::Result<Vec<Mention>> {
     let chats: Value = api.get("/session-search", &[("search", "")])?;
     let canvases: Vec<Value> = api.get("/canvases", &[])?;
@@ -426,19 +445,8 @@ impl State {
         let d = pane.draft(self);
         let mut text = &*d.editor.text;
         let mut out = json!({});
-        if let Some((name, args)) = slash(text)
-            && let Some(cmd) = self
-                .drafts
-                .suggestions
-                .catalog
-                .iter()
-                .find(|v| v.name == name && matches!(v.kind.as_str(), "command" | "skill"))
-        {
-            if cmd.kind == "skill" {
-                out["skill"] = json!(cmd.id)
-            } else {
-                out["command"] = json!(name)
-            }
+        if let Some((name, args)) = slash(text) {
+            out["command"] = json!(name);
             text = args;
         }
         super::review::encode(&mut out, text, &d.comments);
@@ -468,22 +476,10 @@ impl State {
         let Some((name, args)) = slash(&d.editor.text) else {
             return false;
         };
-        let error = if !COMMANDS.iter().any(|(n, _)| *n == name) {
-            if self
-                .drafts
-                .suggestions
-                .catalog
-                .iter()
-                .any(|c| c.name == name && matches!(c.kind.as_str(), "command" | "skill"))
-            {
-                return false;
-            }
-            if self.drafts.suggestions.loading {
-                "Loading commands…".into()
-            } else {
-                format!("Unknown command /{name}. Type / to see available commands.")
-            }
-        } else if !matches!(name, "undo" | "redo" | "compact") {
+        if !COMMANDS.iter().any(|(n, _)| *n == name) {
+            return false;
+        }
+        let error = if !matches!(name, "undo" | "redo" | "compact") {
             format!("/{name} isn’t available in side chats. Use it in the main chat.")
         } else if !args.trim().is_empty() {
             format!("/{name} does not take arguments.")
@@ -531,20 +527,6 @@ impl State {
         let name = name.to_owned();
         let args = args.trim().to_owned();
         if !COMMANDS.iter().any(|(n, _)| *n == name) {
-            if !self
-                .drafts
-                .suggestions
-                .catalog
-                .iter()
-                .any(|c| c.name == name && matches!(c.kind.as_str(), "command" | "skill"))
-            {
-                self.drafts.current.error = Some(if self.drafts.suggestions.loading {
-                    "Loading commands…".into()
-                } else {
-                    format!("Unknown command /{name}. Type / to see available commands.")
-                });
-                return true;
-            }
             return false;
         }
         self.drafts.suggestions.hide();

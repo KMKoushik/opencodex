@@ -64,6 +64,8 @@ thread at startup, also useful with `--snap`.
   on either composer or paste an image with its caption. Scroll the attachment
   row horizontally to preview or remove files. Each message accepts up to
   100 files, 10 MiB per image, 80 MiB across images and 20 MiB per other file.
+  Pasted and restored slash commands are checked against the project's current
+  commands and skills before starting a session or moving it to a worktree.
   Choose a primary agent with the bot menu or `/agent plan`. Selection is saved
   with the draft and applied on send through OpenCode's native agent switch.
   The model menu supports filtering; **Permissions** changes access for this

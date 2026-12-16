@@ -138,14 +138,12 @@ impl State {
         self.admit_side(id)
     }
     pub(super) fn admit_side(&mut self, id: String) {
-        let mut input = self.prompt_body(Pane::Side);
-        if let Some(model) = Pane::Side.model(self) {
-            input["model"] = json!(model)
-        }
+        let Some(capture) = self.capture(Pane::Side) else {
+            return;
+        };
         let draft = Pane::Side.edit(self);
         draft.sending = true;
         draft.error = None;
-        let capture = (draft.revision, input, draft.files.clone());
         self.admit(id, capture)
     }
     pub(super) fn stop_side(&mut self) {

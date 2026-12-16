@@ -15,7 +15,12 @@ mod suggest;
 use attachments::Attachment;
 pub use storage::{Persistence, Preferences};
 use suggest::Suggestions;
-type Capture = (u64, Value, Vec<Attachment>);
+struct Capture {
+    revision: u64,
+    input: Value,
+    files: Vec<Attachment>,
+    command_directory: Option<String>,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Model {
@@ -449,12 +454,15 @@ impl State {
             return;
         }
         self.drafts.suggestions.hide();
+        let Some(mut capture) = self.capture(Pane::Main) else {
+            return;
+        };
         self.drafts.current.sending = true;
         self.drafts.current.error = None;
         let key = self.drafts.key.clone();
         if let Some(thread) = &self.thread {
             tx.scroll_to_bottom(format!("timeline-{}", thread.id));
-            self.start_prompt(key, self.capture());
+            self.start_prompt(key, capture);
             return;
         }
         let project = self.project;
@@ -463,25 +471,25 @@ impl State {
             input["model"] = json!(model)
         }
         // Preserve the captured revision even while session creation is in flight.
-        let capture = self.capture();
         let full = self.drafts.current.full;
         self.request(
             move |api| {
+                capture.resolve(api)?;
                 let session = api.post("/sessions", input)?;
                 if full {
                     let id = session["id"].as_str().ok_or("Missing session ID")?;
                     api.post(&format!("/sessions/{id}/access"), json!({"mode":"full"}))?;
                 }
-                Ok(session)
+                Ok((thread_info(session)?, capture))
             },
-            move |s, res| match res.and_then(thread_info) {
+            move |s, res| match res {
                 Err(error) => {
                     if let Some(draft) = s.drafts.existing(&key) {
                         draft.sending = false;
                         draft.send_failed(error, Pane::Main);
                     }
                 }
-                Ok(thread) => {
+                Ok((thread, capture)) => {
                     let id = thread.id.clone();
                     s.sidebar.upsert(project, thread.clone());
                     if s.drafts.key == key {
@@ -495,21 +503,35 @@ impl State {
             },
         );
     }
-    fn capture(&self) -> Capture {
-        let mut input = self.prompt_body(Pane::Main);
-        if self.agent() != "build" {
+    fn capture(&mut self, pane: Pane) -> Option<Capture> {
+        let mut input = self.prompt_body(pane);
+        if input["text"].as_str().is_some_and(|text| {
+            text.len() > 200_000 && text.encode_utf16().take(200_001).count() > 200_000
+        }) {
+            pane.edit(self).send_failed(
+                "The draft is too long. Shorten it before sending.".into(),
+                pane,
+            );
+            return None;
+        }
+        if pane == Pane::Main && self.agent() != "build" {
             input["agent"] = json!(self.agent())
         }
-        if let Some(model) = &self.drafts.current.model {
+        let draft = pane.draft(self);
+        if let Some(model) = pane.model(self) {
             input["model"] = json!(model)
         }
-        (
-            self.drafts.current.revision,
+        Some(Capture {
+            revision: draft.revision,
+            command_directory: input["command"]
+                .as_str()
+                .map(|_| self.directory().unwrap_or_default().to_owned()),
             input,
-            self.drafts.current.files.clone(),
-        )
+            files: draft.files.clone(),
+        })
     }
-    fn admit(&mut self, id: String, (revision, mut input, files): Capture) {
+    fn admit(&mut self, id: String, mut capture: Capture) {
+        let revision = capture.revision;
         let pane = if self.children.id() == Some(&id) {
             Pane::Side
         } else {
@@ -518,6 +540,10 @@ impl State {
         let path = format!("/sessions/{id}/prompt");
         self.request(
             move |api| {
+                capture.resolve(api)?;
+                let Capture {
+                    mut input, files, ..
+                } = capture;
                 if !files.is_empty() {
                     input["files"] = Value::Array(files.iter().map(Attachment::payload).collect())
                 }

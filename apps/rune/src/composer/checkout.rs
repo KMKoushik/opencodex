@@ -85,7 +85,7 @@ impl State {
             },
         )
     }
-    pub(super) fn start_prompt(&mut self, id: String, capture: Capture) {
+    pub(super) fn start_prompt(&mut self, id: String, mut capture: Capture) {
         let Some(draft) = self.drafts.existing(&id) else {
             return;
         };
@@ -98,13 +98,16 @@ impl State {
         }
         let path = format!("/sessions/{id}/worktree");
         self.request(
-            move |api| thread_info(api.post(&path, body)?),
+            move |api| {
+                capture.resolve(api)?;
+                Ok((thread_info(api.post(&path, body)?)?, capture))
+            },
             move |s, result| {
                 let Some(draft) = s.drafts.existing(&id) else {
                     return;
                 };
                 match result {
-                    Ok(thread) => {
+                    Ok((thread, capture)) => {
                         draft.checkout = None;
                         if let Some(i) = s
                             .sidebar
