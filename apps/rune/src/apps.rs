@@ -27,8 +27,9 @@ pub struct Detail {
     tab: usize,
     model: Value,
     models: Vec<Value>,
-    files: Vec<(String, Vec<String>)>,
+    files: Vec<(String, crate::editor::ReadOnly)>,
     file: usize,
+    code_error: Option<String>,
     show_runs: bool,
     runs: Vec<Value>,
     runs_ready: bool,
@@ -51,6 +52,13 @@ enum Modal {
     Run,
 }
 impl Apps {
+    pub fn code_mut(&mut self) -> Option<&mut crate::editor::ReadOnly> {
+        let d = self.detail.as_mut()?;
+        if d.tab != 2 || d.modal.is_some() {
+            return None;
+        }
+        Some(&mut d.files.get_mut(d.file)?.1)
+    }
     pub fn showing(&self, id: &str) -> bool {
         self.detail.as_ref().is_some_and(|d| d.id == id)
     }
@@ -301,35 +309,49 @@ impl State {
             |s| &s.apps.preview,
             move |api| {
                 let files: Value = api.get(&format!("/canvases/{id}/files"), &[])?;
-                let mut result: Vec<(String, Vec<String>)> = list(&files["files"])
+                let mut result: Vec<_> = files["files"]
+                    .as_array()
+                    .ok_or("Missing app files")?
                     .iter()
                     .map(|v| {
+                        let name = field(v, "name");
                         (
-                            field(v, "name").into(),
-                            field(v, "text").split('\n').map(str::to_owned).collect(),
+                            name.to_owned(),
+                            crate::editor::ReadOnly::new(name, field(v, "text")),
                         )
                     })
                     .collect();
-                result.sort_by_key(|file| match file.0.as_str() {
-                    "app.tsx" => 0,
-                    "server.ts" => 1,
-                    _ => 2,
+                result.sort_by_cached_key(|(name, _)| {
+                    let rank = match name.as_str() {
+                        "app.tsx" => 0,
+                        "server.ts" => 1,
+                        _ => 2,
+                    };
+                    (rank, name.to_lowercase())
                 });
                 Ok(result)
             },
             |s, result| {
                 if let Some(d) = &mut s.apps.detail {
                     match result {
-                        Ok(files) => {
-                            let active = d.files.get(d.file).map(|(name, _)| name);
+                        Ok(mut files) => {
+                            d.code_error = None;
+                            let prior = d.file;
+                            let active = d.files.get(prior).map(|(name, _)| name);
                             d.file = files
                                 .iter()
                                 .position(|(name, _)| Some(name) == active)
                                 .unwrap_or(0);
+                            if let Some((name, next)) = files.get_mut(d.file)
+                                && let Some((old, previous)) = d.files.get_mut(prior)
+                                && old == name
+                            {
+                                next.restore(previous)
+                            }
                             d.files = files;
                             s.apps.version += 1;
                         }
-                        Err(e) => d.error = Some(e),
+                        Err(e) => d.code_error = Some(e),
                     }
                 }
             },
@@ -628,7 +650,7 @@ fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
             .grow(1.)
             .child(label("Loading…", 13., 400., t.muted).padding(20.)),
         1 => controls::settings(s, t, d, a),
-        _ => code(s, t, d),
+        _ => code(t, d),
     });
     out = out.child(el().w_full().h(1.).fill(t.border)).child(
         t.button("app-runs", "Runs")
@@ -832,13 +854,24 @@ fn run_row(s: &State, t: Theme, i: usize) -> El {
     }
     out
 }
-fn code(s: &State, t: Theme, d: &Detail) -> El {
-    let mut bar = row().h(38.).w_full().center_y().px(12.).gap(4.);
+fn code(t: Theme, d: &Detail) -> El {
+    let mut bar = row().h(38.).center_y().px(12.).gap(2.);
     for (i, (name, _)) in d.files.iter().enumerate() {
         bar = bar.child(
             t.button(&format!("app-file-{i}"), name)
-                .fill(if d.file == i { t.hover } else { t.surface })
-                .child(label(name, 12., 400., t.ink))
+                .h(26.)
+                .px(10.)
+                .role("tab")
+                .fill(if d.file == i { t.selected } else { t.surface })
+                .child(
+                    label(
+                        name,
+                        12.,
+                        400.,
+                        if d.file == i { t.ink } else { t.secondary },
+                    )
+                    .font(TextStyle::new(12., 400.).mono()),
+                )
                 .on_press(move |s: &mut State| {
                     if let Some(d) = &mut s.apps.detail {
                         d.file = i
@@ -850,40 +883,28 @@ fn code(s: &State, t: Theme, d: &Detail) -> El {
         .h(0.)
         .grow(1.)
         .w_full()
-        .child(bar)
-        .child(el().h(1.).w_full().fill(t.border));
-    if let Some((_, lines)) = d.files.get(d.file) {
-        out = out.child(
-            col()
+        .child(
+            el().key("app-files")
+                .role("tablist")
+                .label("Files")
                 .w_full()
-                .h(0.)
-                .grow(1.)
-                .pt(8.)
-                .key(format!("app-source-{}", d.file))
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    col()
-                        .w_full()
-                        .growth(Default::default())
-                        .virtual_rows(
-                            lines.len(),
-                            20.,
-                            |_: &State, n| format!("code-{n}").into(),
-                            move |s: &State, n| {
-                                let d = s.apps.detail.as_ref().unwrap();
-                                let (name, lines) = &d.files[d.file];
-                                row()
-                                    .w_full()
-                                    .px(10.)
-                                    .child(label(&(n + 1).to_string(), 11., 400., t.muted).w(28.))
-                                    .child(crate::workbench::code_line(name, &lines[n], t))
-                            },
-                        )
-                        .virtual_rows_version(s.apps.version),
-                ),
+                .h(38.)
+                .scroll_x()
+                .child(bar),
         )
+        .child(el().h(1.).w_full().fill(t.border));
+    if let Some(error) = &d.code_error {
+        out = out.child(
+            label(error, 13., 400., t.error)
+                .key("code-error")
+                .wrap_anywhere()
+                .padding(12.),
+        )
+    }
+    if let Some((name, code)) = d.files.get(d.file) {
+        out = out.child(code.view(t, name))
+    } else if d.code_error.is_none() {
+        out = out.child(label("Loading code…", 13., 400., t.muted).padding(12.))
     }
     out
 }

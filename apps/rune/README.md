@@ -139,7 +139,9 @@ thread at startup, also useful with `--snap`.
   level chosen for the task's project. Return to the linked chat from its card. Apps opens
   interactive views, run history, linked chats, code and settings. Run a
   scheduled function manually or check its next run in Settings. Expand a
-  run to see logs, model choices, timing, errors and linked sessions. Choose
+  run to see logs, model choices, timing, errors and linked sessions.
+  The Code tab uses the read-only file editor; ⌘F searches the selected
+  source file and ⌘G or ⇧⌘G steps through matches. Choose
   an icon or override the model inherited from the creating chat.
   Session details are in the title bar, with subagents,
   files, changes, terminals, browser, side chats and canvases in the right rail.

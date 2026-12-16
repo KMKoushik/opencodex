@@ -5,7 +5,9 @@ use serde_json::json;
 use std::collections::HashMap;
 mod markdown;
 mod notes;
+mod readonly;
 pub use markdown::markdown_view;
+pub use readonly::ReadOnly;
 
 const MAX: usize = 2 * 1024 * 1024;
 const ROW: f32 = 20.4;
@@ -14,6 +16,7 @@ type File = (String, String);
 pub struct Edits {
     visible: Option<File>,
     drafts: HashMap<File, Draft>,
+    width: f32,
     height: f32,
     find: Option<Find>,
     discard: bool,
@@ -138,6 +141,26 @@ struct Find {
     index: usize,
 }
 impl Find {
+    fn advance(&mut self, delta: isize) -> bool {
+        let n = self.count().min(2000);
+        if n == 0 {
+            return false;
+        }
+        self.index = (self.index as isize + delta).rem_euclid(n as isize) as usize;
+        true
+    }
+    fn highlights(&self, t: Theme) -> impl Iterator<Item = rune::TextHighlight> + '_ {
+        self.ranges
+            .iter()
+            .take(2000)
+            .enumerate()
+            .map(move |(i, r)| {
+                rune::TextHighlight::new(
+                    r.clone(),
+                    t.warning.alpha(if i == self.index { 0.45 } else { 0.15 }),
+                )
+            })
+    }
     fn count(&self) -> usize {
         self.ranges.len() + self.rendered.len()
     }
@@ -256,6 +279,9 @@ impl State {
         self.comment(target, tx)
     }
     fn file_search(&mut self, tx: &mut Tx) {
+        if let Some(code) = self.apps.code_mut() {
+            return code.search(tx);
+        }
         let Some(key) = &self.edits.visible else {
             return;
         };
@@ -288,30 +314,30 @@ impl State {
         true
     }
     fn file_step(&mut self, delta: isize, tx: &mut Tx) {
+        if let Some(code) = self.apps.code_mut() {
+            return code.step(delta, tx);
+        }
         self.refresh_file_find();
         let Some(f) = &mut self.edits.find else {
             return;
         };
-        let n = f.count().min(2000);
-        if n == 0 {
+        if !f.advance(delta) {
             return;
         }
-        f.index = (f.index as isize + delta).rem_euclid(n as isize) as usize;
         if let Some(hit) = f.rendered.get(f.index).and_then(|v| v.first()) {
             let byte = hit.start;
             self.edits.current().index().reveal(byte, tx);
             return;
         }
         let r = f.ranges[f.index].clone();
-        let height = self.edits.height;
-        let d = self.edits.current();
-        d.text.set_selection(r.start, r.end);
-        let line = d.starts().partition_point(|&i| i <= r.start) - 1;
-        let col = d.text.text[d.starts()[line]..r.start].chars().count();
-        tx.scroll_to_y("scroll", (line as f32 * ROW - height / 2.).max(0.));
-        tx.scroll_to_x("scroll-x", (col as f32 * 7.5 - 100.).max(0.))
+        let (width, height) = (self.edits.width, self.edits.height);
+        self.edits.current().select_match(r, width, height, tx)
     }
     fn close_file_find(&mut self, tx: &mut Tx) {
+        if let Some(code) = self.apps.code_mut() {
+            code.find = None;
+            return tx.focus("input", false);
+        }
         self.edits.find = None;
         if self.edits.markdown().is_some() {
             tx.focus("file-markdown", false)
@@ -320,33 +346,60 @@ impl State {
         }
     }
     pub fn editor_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        if !self.edits.active()
+        let app = self.apps.code_mut().is_some();
+        if (!app && (!self.edits.active() || self.board.title.is_some()))
             || self.settings.active()
-            || self.board.title.is_some()
             || tx.focused() == Some("review-editor")
             || tx.focus_within("composer")
             || (e.mods.ctrl && e.mods.cmd)
         {
             return false;
         }
+        let finding = self.active_find().is_some();
         match e.key {
-            Key::Command('s') => self.save_file(),
-            Key::Command('m') if e.mods.shift => self.comment_lines(None, tx),
+            Key::Command('s') if !app => self.save_file(),
+            Key::Command('m') if !app && e.mods.shift => self.comment_lines(None, tx),
             Key::Command('f') => {
-                self.edits.notes.editing = true;
-                self.edits.find.get_or_insert_with(Default::default);
+                if !app {
+                    self.edits.notes.editing = true;
+                }
+                self.active_find().get_or_insert_with(Default::default);
                 tx.focus_when_shown("file-find", true)
             }
-            Key::Escape if self.edits.find.is_some() => self.close_file_find(tx),
-            Key::Command('g') | Key::Function(3) if self.edits.find.is_some() => {
+            Key::Escape if finding => self.close_file_find(tx),
+            Key::Command('g') | Key::Function(3) if finding => {
                 self.file_step(if e.mods.shift { -1 } else { 1 }, tx)
             }
-            Key::Enter if self.edits.find.is_some() && tx.focused() == Some("file-find") => {
+            Key::Enter if finding && tx.focused() == Some("file-find") => {
                 self.file_step(if e.mods.shift { -1 } else { 1 }, tx)
             }
             _ => return false,
         }
         true
+    }
+    fn active_find(&mut self) -> &mut Option<Find> {
+        match self.apps.code_mut() {
+            Some(code) => &mut code.find,
+            None => &mut self.edits.find,
+        }
+    }
+}
+impl Draft {
+    fn select_match(&mut self, r: std::ops::Range<usize>, width: f32, height: f32, tx: &mut Tx) {
+        self.text.set_selection(r.start, r.end);
+        let line = self.starts().partition_point(|&i| i <= r.start) - 1;
+        let col = self.text.text[self.starts()[line]..r.start].chars().count();
+        tx.scroll_to_y("scroll", (line as f32 * ROW - height / 2.).max(0.));
+        let x = col as f32 * 7.5;
+        let end = x + (r.len().min(128) as f32) * 7.5;
+        tx.scroll_to_x(
+            "scroll-x",
+            if end <= width - 80. {
+                0.
+            } else {
+                (x - 100.).max(0.)
+            },
+        )
     }
 }
 pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
@@ -455,7 +508,7 @@ fn find_bar(t: Theme, f: &Find, preview: bool) -> El {
                 .color(t.ink)
                 .w(0.)
                 .grow(1.)
-                .on_edit_opt(|s: &mut State| Some(&mut s.edits.find.as_mut()?.query))
+                .on_edit_opt(|s: &mut State| Some(&mut s.active_find().as_mut()?.query))
                 .on_key_preview(State::editor_key)
                 .on_submit(|s: &mut State, tx| s.file_step(1, tx))
                 .on_input_change(State::file_search),
@@ -607,12 +660,7 @@ pub fn view(s: &State, t: Theme) -> El {
         )
     }
     if let Some(f) = &s.edits.find {
-        field = field.text_highlights(f.ranges.iter().take(2000).enumerate().map(|(i, r)| {
-            rune::TextHighlight::new(
-                r.clone(),
-                t.warning.alpha(if i == f.index { 0.45 } else { 0.15 }),
-            )
-        }))
+        field = field.text_highlights(f.highlights(t))
     }
     out = out.child(
         col()
@@ -621,7 +669,10 @@ pub fn view(s: &State, t: Theme) -> El {
             .h(0.)
             .grow(1.)
             .clip_rounded(0.)
-            .on_layout_tx(|s: &mut State, [_, _, _, h], _| s.edits.height = h)
+            .on_layout_tx(|s: &mut State, [_, _, w, h], _| {
+                s.edits.width = w;
+                s.edits.height = h
+            })
             .child(field.build(&Kit::neutral(t.dark))),
     );
     if let Some(f) = &s.edits.find {
