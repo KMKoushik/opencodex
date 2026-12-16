@@ -123,11 +123,15 @@ impl State {
                 self.invalidate()
             }
             ty if ty.starts_with("permission.") => self.load_permissions(),
+            ty if ty.starts_with("form.") => self.load_forms(),
+            ty if ty.starts_with("session.inbox.") => {
+                self.load_inbox();
+                self.invalidate()
+            }
             "session.execution.succeeded"
             | "session.execution.failed"
             | "session.step.ended"
             | "session.renamed"
-            | "session.inbox.delivered"
             | "session.model.selected" => self.invalidate(),
             ty if ty.starts_with("session.tool.") && !ty.ends_with(".delta") => self.invalidate(),
             _ => {}
@@ -165,6 +169,7 @@ fn read(
                     s.chat.clear_overlay();
                     s.load_models();
                     s.load_permissions();
+                    s.load_inbox();
                     s.refresh_threads();
                 }
                 s.invalidate()

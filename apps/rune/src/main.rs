@@ -246,6 +246,7 @@ impl State {
                 .unwrap_or_else(|| format!("new:{}", self.project)),
         );
         self.select_stream();
+        self.load_inbox();
         self.load_permissions();
         if catalog.valid(self.directory()) {
             self.chat.catalog = catalog
@@ -264,6 +265,8 @@ impl State {
             self.models.take(),
             self.panel_read.take(),
             self.chat.permissions.take(),
+            self.chat.form_read.take(),
+            self.chat.inbox.take(),
             self.board.update(),
             self.drafts.lookup.take(),
         ]
@@ -479,6 +482,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.form_key(e, tx) {
+            return true;
+        }
         if s.composer_key(e, tx) {
             return true;
         }

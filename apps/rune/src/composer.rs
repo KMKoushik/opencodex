@@ -85,6 +85,9 @@ pub struct Drafts {
     menu: Option<Menu>,
 }
 impl Drafts {
+    pub fn access_busy(&self) -> bool {
+        self.changing
+    }
     pub fn switch(&mut self, key: String) {
         self.lookup.cancel();
         self.suggestions = Default::default();
@@ -235,6 +238,9 @@ impl State {
         )
     }
     pub fn composer_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.answering() {
+            return false;
+        }
         if self.child_reader
             || self.board.title.is_some()
             || self.directory().is_none()
@@ -346,6 +352,7 @@ impl State {
                 api.post(&path, input)
             },
             move |s, result| {
+                let accepted = result.is_ok();
                 let draft = s.drafts.get_mut(&id);
                 draft.sending = false;
                 match result {
@@ -361,6 +368,10 @@ impl State {
                     _ => {}
                 }
                 if s.drafts.key == id {
+                    if accepted {
+                        s.background_work();
+                        s.load_inbox();
+                    }
                     s.refresh()
                 }
             },

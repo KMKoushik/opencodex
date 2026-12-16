@@ -9,11 +9,21 @@ use rune_kit::{Markdown, MarkdownStyle};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod forms;
 mod timeline;
 use timeline::{Display, Find};
 
 #[derive(Default)]
 pub struct Chat {
+    pub inbox: rune::Latest<crate::Update>,
+    waiting: Vec<Pending>,
+    inbox_error: Option<String>,
+    pub blocking: bool,
+    moving: bool,
+    pub context: Option<(u64, Model)>,
+    pub form_read: rune::Latest<crate::Update>,
+    form: Option<forms::Form>,
+    form_error: Option<String>,
     pub permissions: rune::Latest<crate::Update>,
     pending: Option<Permission>,
     deciding: bool,
@@ -49,6 +59,8 @@ struct Permission {
     action: String,
     message: Option<String>,
     resources: Vec<String>,
+    #[serde(default)]
+    save: Vec<Value>,
 }
 enum Kind {
     User(i64),
@@ -68,6 +80,13 @@ struct Block {
 struct Page {
     blocks: Vec<Block>,
     older: Option<String>,
+    blocking: bool,
+    context: Option<(u64, Model)>,
+}
+struct Pending {
+    id: String,
+    text: String,
+    files: Vec<String>,
 }
 fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
     let query = cursor.map(|c| [("cursor", c)]);
@@ -202,7 +221,38 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
             }
         }
     }
-    Ok(Page { blocks, older })
+    let mut latest = messages.iter().filter(|m| m["type"] == "assistant");
+    let blocking = latest.clone().next().is_some_and(|m| {
+        !m["time"]["completed"].is_number()
+            && m["content"].as_array().into_iter().flatten().any(|p| {
+                p["type"] == "tool"
+                    && p["state"]["status"] == "running"
+                    && matches!(p["name"].as_str(), Some("shell" | "subagent"))
+            })
+    });
+    let context = latest.find_map(|m| {
+        let tok = &m["tokens"];
+        let n = [
+            &tok["input"],
+            &tok["output"],
+            &tok["reasoning"],
+            &tok["cache"]["read"],
+            &tok["cache"]["write"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_u64)
+        .sum::<u64>();
+        if n == 0 {
+            return None;
+        }
+        Some((n, serde_json::from_value(m["model"].clone()).ok()?))
+    });
+    Ok(Page {
+        blocks,
+        older,
+        blocking,
+        context,
+    })
 }
 impl Chat {
     pub fn last_prompt(&self) -> Option<&str> {
@@ -241,6 +291,10 @@ impl Chat {
         }
     }
     fn replace(&mut self, mut page: Page) {
+        self.context = page.context;
+        self.blocking = page.blocking;
+        self.waiting
+            .retain(|v| !page.blocks.iter().any(|b| b.key == v.id));
         // Keep already loaded pages anchored as the newest 50-message window moves.
         if !self.history.is_empty() {
             if let Some(first) = page.blocks.first()
@@ -277,10 +331,64 @@ impl Chat {
     }
 }
 impl State {
+    pub fn load_inbox(&mut self) {
+        let Some(thread) = &self.thread else { return };
+        let path = format!("/sessions/{}/inbox", thread.id);
+        self.latest(
+            |s| &s.chat.inbox,
+            move |api| {
+                let items: Vec<Value> = api.get(&path, &[])?;
+                Ok(items
+                    .iter()
+                    .filter(|v| v["type"] == "user")
+                    .map(|v| Pending {
+                        id: v["id"].as_str().unwrap_or_default().into(),
+                        text: v["payload"]["text"].as_str().unwrap_or_default().into(),
+                        files: v["payload"]["files"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v["name"].as_str().map(str::to_owned))
+                            .collect(),
+                    })
+                    .collect::<Vec<_>>())
+            },
+            |s, r| match r {
+                Ok(mut items) => {
+                    items.retain(|i| !s.chat.locations.contains_key(&i.id));
+                    s.chat.waiting = items;
+                    s.chat.inbox_error = None
+                }
+                Err(e) => s.chat.inbox_error = Some(e),
+            },
+        )
+    }
+    pub fn background_work(&mut self) {
+        if self.chat.moving || !self.chat.blocking {
+            return;
+        }
+        let path = format!("/sessions/{}/background", self.drafts.key);
+        let generation = self.generation;
+        self.chat.moving = true;
+        self.request(
+            move |api| api.post(&path, serde_json::json!({})),
+            move |s, r| {
+                if s.generation != generation {
+                    return;
+                }
+                s.chat.moving = false;
+                match r {
+                    Ok(_) => s.refresh(),
+                    Err(e) => s.chat.failure = Some(e),
+                }
+            },
+        )
+    }
     pub fn load_permissions(&mut self) {
         if self.thread.is_none() {
             return;
         }
+        self.load_forms();
         let path = format!("/sessions/{}/permissions", self.drafts.key);
         self.latest(
             |s| &s.chat.permissions,
@@ -295,7 +403,10 @@ impl State {
         );
     }
     fn decide(&mut self, id: &str, decision: &str) {
-        if self.chat.deciding || self.chat.pending.as_ref().is_none_or(|p| p.id != id) {
+        if self.chat.deciding
+            || self.drafts.access_busy()
+            || self.chat.pending.as_ref().is_none_or(|p| p.id != id)
+        {
             return;
         }
         self.chat.deciding = true;
@@ -584,20 +695,108 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                 move |s: &State, i| render(s, i, t, dark, width),
             )
             .virtual_rows_version((s.generation, c.version));
-        center = center.child(
-            col()
-                .key(format!("timeline-{}", thread.id))
-                .w(width)
-                .h(0.)
-                .grow(1.)
-                .scroll(ScrollSpec {
-                    stick_bottom: !c.detached,
-                })
-                .on_scroll_tail_gap_if(8., |s: &mut State, far| {
-                    std::mem::replace(&mut s.chat.detached, far) != far
-                })
-                .child(stack),
-        );
+        let mut scroll = col()
+            .key(format!("timeline-{}", thread.id))
+            .w(width)
+            .h(0.)
+            .grow(1.)
+            .scroll(ScrollSpec {
+                stick_bottom: !c.detached,
+            })
+            .on_scroll_tail_gap_if(8., |s: &mut State, far| {
+                std::mem::replace(&mut s.chat.detached, far) != far
+            })
+            .child(stack);
+        if !c.waiting.is_empty() {
+            scroll = scroll.child(
+                col()
+                    .key("inbox")
+                    .w_full()
+                    .growth(Default::default())
+                    .virtual_rows(
+                        c.waiting.len(),
+                        75.,
+                        |s: &State, i| s.chat.waiting[i].id.as_str().into(),
+                        move |s: &State, i| {
+                            let v = &s.chat.waiting[i];
+                            let mut bubble = col()
+                                .max_w(width * 0.82)
+                                .fill(t.user)
+                                .radius(16.)
+                                .padding(12.)
+                                .gap(6.)
+                                .child(
+                                    text(v.text.clone())
+                                        .font(TextStyle::new(14., 400.).lh(22.))
+                                        .wrap()
+                                        .color(t.ink),
+                                );
+                            for file in &v.files {
+                                bubble = bubble.child(label(file, 13., 400., t.secondary))
+                            }
+                            row()
+                                .w_full()
+                                .pb(12.)
+                                .child(spacer())
+                                .child(bubble.child(label(
+                                    "Pending in OpenCode",
+                                    12.,
+                                    400.,
+                                    t.muted,
+                                )))
+                        },
+                    )
+                    .virtual_rows_version(c.waiting.len()),
+            )
+        }
+        let status = if c.pending.is_some() {
+            "Waiting for permission"
+        } else if c.form.is_some() {
+            "Waiting for your answer"
+        } else if c.active {
+            ""
+        } else if !c.waiting.is_empty() {
+            "Message accepted; waiting to run…"
+        } else if c.info["outcome"] == "interrupted" {
+            "Stopped"
+        } else {
+            ""
+        };
+        if !status.is_empty() {
+            scroll = scroll.child(label(status, 12., 400., t.muted).pb(16.))
+        }
+        if !c.active && c.info["outcome"] == "failed" {
+            scroll = scroll.child(label(
+                "The run failed. Check OpenCode’s provider configuration and try again.",
+                13.,
+                400.,
+                t.error,
+            ))
+        }
+        center = center.child(scroll);
+        if let Some(err) = &c.inbox_error {
+            center = center.child(
+                t.button("inbox-retry", "Refresh pending messages")
+                    .child(label(err, 13., 400., t.error))
+                    .on_press(State::load_inbox),
+            )
+        }
+        if c.blocking {
+            center = center.child(
+                t.button("background", "Move to background")
+                    .child(label(
+                        if c.moving {
+                            "Moving…"
+                        } else {
+                            "Move to background"
+                        },
+                        13.,
+                        500.,
+                        t.secondary,
+                    ))
+                    .on_press(State::background_work),
+            )
+        }
         if c.detached {
             let key = format!("timeline-{}", thread.id);
             center = center.child(
@@ -751,9 +950,24 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                 .on_press(State::load_permissions),
         )
     }
+    if let Some(e) = &c.form_error {
+        center = center.child(
+            t.button("retry-form", "Retry questions")
+                .w(width)
+                .child(label(e, 13., 400., t.error))
+                .on_press(State::load_forms),
+        )
+    }
     if let Some(request) = &c.pending {
         let mut actions = row().w_full().center_y().gap(6.);
-        for (id, name) in [("once", "Allow once"), ("reject", "Reject")] {
+        for (id, name) in [
+            ("once", "Allow once"),
+            ("always", "Always allow"),
+            ("reject", "Reject"),
+        ] {
+            if id == "always" && request.save.is_empty() {
+                continue;
+            }
             let key = request.id.clone();
             actions = actions.child(
                 t.button(id, name)
@@ -761,6 +975,11 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                     .on_press(move |s: &mut State| s.decide(&key, id)),
             )
         }
+        actions = actions.child(
+            t.button("access-request", "Enable full access for this thread")
+                .child(label("Enable full access…", 13., 400., t.secondary))
+                .on_press(State::confirm_access),
+        );
         let description = format!(
             "{}\n{}",
             request.message.as_deref().unwrap_or_default(),
@@ -796,6 +1015,8 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
     }
     if s.child_reader {
         center = center.child(label("Subagent · Read only", 13., 450., t.muted))
+    } else if let Some(form) = &c.form {
+        center = center.child(form.view(t, width))
     } else {
         center = center.child(composer::view(s, t, width));
     }

@@ -37,6 +37,10 @@ thread at startup, also useful with `--snap`.
   on the composer or paste an image. Limits match the gateway contract.
   The model menu supports filtering; **Permissions** changes access for this
   thread, with explicit confirmation before enabling full access.
+- The request dock handles permission decisions and conditional forms with
+  choices, free text, numbers, booleans, external links and answer review.
+  Pending prompts appear from the native inbox. Sending while blocked on
+  a shell or subagent asks the gateway to background that work.
 - New threads have starter prompts. ⌘[ and ⌘] navigate thread history.
   Right-click a thread or use its title-bar menu for rename, fork, compact,
   undo/redo, metadata, links and Markdown/JSON export.
@@ -59,4 +63,4 @@ thread at startup, also useful with `--snap`.
   configured OpenCode service. Appearance follows macOS until changed in settings.
 
 This is a source-tree client. Packaging, updates, remote pairing, notifications,
-form workflows, and full web feature parity are still pending.
+and full web feature parity are still pending.
