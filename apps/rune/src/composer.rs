@@ -50,6 +50,14 @@ struct Provider {
     name: String,
 }
 impl Catalog {
+    pub fn capacity(&self, m: &Model) -> Option<u64> {
+        self.data
+            .iter()
+            .find(|c| c.model.id == m.id && c.model.provider == m.provider)?
+            .limit["context"]
+            .as_u64()
+            .filter(|n| *n > 0)
+    }
     pub fn valid(&self, dir: Option<&str>) -> bool {
         self.error.is_none() && dir == Some(self.directory.as_str())
     }
@@ -706,7 +714,8 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         .child(spacer());
     if s.thread.is_some() && width >= 430. {
         toolbar = toolbar.child(
-            t.button("context", "Context usage")
+            t.button("context", &s.context_label())
+                .help(s.context_label())
                 .size(32., 32.)
                 .px(0.)
                 .center()

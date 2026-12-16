@@ -48,6 +48,8 @@ thread at startup, also useful with `--snap`.
   tasks plugin; external connections report it as unavailable. The app list
   opens a canvas preview. Session details are in the title bar, with subagents,
   files, changes, terminals, browser, side chats and canvases in the right rail.
+  The session popover shows context, Git totals, subagent costs, skills and MCP.
+  Sign-in uses the system browser and the gateway's OAuth status and code routes.
   Escape closes the panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
 - Text previews and diffs render visible lines only. Files up to 128 KiB can be
   edited. ⌘S saves against the original gateway version. Unsaved file edits,

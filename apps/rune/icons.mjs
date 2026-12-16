@@ -9,7 +9,8 @@ const names =
 ArrowLeft02 ArrowRight02 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeftClose PanelRightOpen
 Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet
 FileEdit Bot BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal
-Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch`.split(
+Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch
+Link01 Layers01 Coins01 FolderGit2`.split(
     /\s+/,
   );
 const output = names.map((name) => {

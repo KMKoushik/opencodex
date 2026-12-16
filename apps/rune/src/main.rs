@@ -5,6 +5,7 @@ mod board;
 mod browser;
 mod chat;
 mod composer;
+mod details;
 mod editor;
 mod events;
 mod sidebar;
@@ -20,6 +21,7 @@ use theme::*;
 
 type Update = Box<dyn FnOnce(&mut State) + Send>;
 struct State {
+    details: details::Details,
     board: board::Board,
     hero: Pixels,
     history: Vec<(usize, Option<Thread>)>,
@@ -62,6 +64,7 @@ impl State {
             rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/dev-384.png"))
                 .unwrap();
         let mut s = Self {
+            details: Default::default(),
             board: Default::default(),
             history: vec![],
             future: vec![],
@@ -264,6 +267,7 @@ impl State {
             self.snapshot.take(),
             self.models.take(),
             self.panel_read.take(),
+            self.details.cost_read.take(),
             self.chat.permissions.take(),
             self.chat.form_read.take(),
             self.chat.inbox.take(),
@@ -287,6 +291,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        self.poll_sign_in(tx);
         changed |= self.chat.tick(tx);
         changed
     }
@@ -448,6 +453,23 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(workbench::rail(s, t))
     }
     if s.panel.popup() {
+        let popover = if s.panel.details() {
+            details::view(s, t)
+                .absolute((available - 344.).max(0.), 48.)
+                .w(288.)
+                .max_h((cx.window_size().1 - 65.).max(120.))
+                .px(12.)
+                .radius(12.)
+                .fill(t.surface)
+        } else {
+            workbench::actions(s, t)
+                .absolute((available - 390.).max(0.), 38.)
+                .w(250.)
+                .max_h((cx.window_size().1 - 55.).max(120.))
+                .padding(5.)
+                .radius(9.)
+                .fill(t.elevated)
+        };
         root = root
             .child(
                 el().absolute(0., 0.)
@@ -455,17 +477,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .h_full()
                     .on_press(State::close_panel),
             )
-            .child(
-                workbench::actions(s, t)
-                    .absolute((available - 390.).max(0.), 38.)
-                    .w(250.)
-                    .max_h((cx.window_size().1 - 55.).max(120.))
-                    .padding(5.)
-                    .radius(9.)
-                    .fill(t.elevated)
-                    .border(1., t.border)
-                    .shadow(5., 18., t.shadow),
-            );
+            .child(popover.border(1., t.border).shadow(5., 18., t.shadow));
     }
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));

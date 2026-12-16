@@ -80,7 +80,10 @@ pub struct Panel {
 }
 impl Panel {
     pub fn popup(&self) -> bool {
-        self.page == Some(Page::Actions)
+        self.page == Some(Page::Actions) || self.details()
+    }
+    pub fn details(&self) -> bool {
+        self.page == Some(Page::Details)
     }
     pub fn active(&self) -> bool {
         self.page.is_some()
@@ -155,44 +158,7 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
             Ok(Content::List(entries))
         }
         Page::Terminal(..) => unreachable!(),
-        Page::Details => {
-            let vcs: Value = api.get("/workspace/vcs", &[directory])?;
-            let mut rows = vec![
-                (
-                    "Branch".into(),
-                    vcs["info"]["branch"]["current"]
-                        .as_str()
-                        .unwrap_or("No branch")
-                        .into(),
-                ),
-                (
-                    "Changed files".into(),
-                    vcs["files"]
-                        .as_array()
-                        .ok_or("Missing file status")?
-                        .len()
-                        .to_string(),
-                ),
-            ];
-            let servers = list(api, "/workspace/mcp", &[directory])?;
-            rows.push(("MCP servers".into(), servers.len().to_string()));
-            for v in servers {
-                rows.push((
-                    string(&v, "name")?,
-                    v["status"]["type"]
-                        .as_str()
-                        .or_else(|| v["status"].as_str())
-                        .unwrap_or("Unknown")
-                        .into(),
-                ))
-            }
-            let skills = list(api, "/workspace/skills", &[directory])?;
-            rows.push(("Skills".into(), skills.len().to_string()));
-            for v in skills {
-                rows.push((string(&v, "name")?, String::new()))
-            }
-            fields(rows)
-        }
+        Page::Details => unreachable!(),
         Page::Files(path) => {
             let mut entries = vec![];
             let mut params = vec![directory];
@@ -467,6 +433,9 @@ impl State {
         )
     }
     pub fn close_panel(&mut self) {
+        if self.panel.details() {
+            self.details = Default::default()
+        }
         self.panel.notice = None;
         self.edits.hide();
         self.browser = None;
@@ -486,6 +455,10 @@ impl State {
         self.close_panel();
         self.panel.revision += 1;
         self.panel.page = Some(page.clone());
+        if page == Page::Details {
+            self.load_details();
+            return;
+        }
         if page == Page::Actions {
             self.panel.query = rune::TextEdit::new(self.thread.as_ref().map_or("", |t| &t.title));
             return;
@@ -1085,29 +1058,7 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
                 .child(field(t, "Settings", "⌘ ,"))
                 .child(field(t, "Close panel", "Esc"));
         }
-        Page::Details => {
-            let v = &s.chat.info;
-            if s.parent.is_none() {
-                out = out.child(action(t, "subagents", "Subagents  ›", Page::Children(None)))
-            }
-            if v.is_object() {
-                out = out
-                    .child(field(t, "Agent", v["agent"].as_str().unwrap_or("—")))
-                    .child(field(
-                        t,
-                        "Model",
-                        v["model"]["id"].as_str().unwrap_or("Default"),
-                    ))
-                    .child(field(t, "Session cost", &usd(v)));
-                for k in ["input", "output", "reasoning"] {
-                    out = out.child(field(
-                        t,
-                        &format!("Tokens · {k}"),
-                        &v["tokens"][k].to_string(),
-                    ))
-                }
-            }
-        }
+        Page::Details => return crate::details::view(s, t).w(width),
         Page::Stats(period) => {
             let mut periods = row().w_full().gap(4.).py(8.);
             for value in ["24h", "7d", "30d", "90d"] {
