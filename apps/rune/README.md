@@ -19,3 +19,8 @@ OPENCODEX_GATEWAY=http://127.0.0.1:4310 cargo run --locked --manifest-path apps/
 Append `-- --snap /tmp/rune.png --scale 1` for an offscreen frame. Snapshot mode
 waits for initial reads; interactive launch does them on a worker. The binary expects
 the source tree and installed dependencies. See [PLAN.md](PLAN.md) for parity work.
+
+Click a thread or use **+** beside a project. A new conversation is created on
+first send. Return sends, Shift+Return inserts a line. Click the model or thinking
+level to change the next prompt. `OPENCODEX_SESSION=ses_…` opens a specific
+thread at startup, also useful with `--snap`.

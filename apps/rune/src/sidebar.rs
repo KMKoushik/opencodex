@@ -28,7 +28,7 @@ pub struct Thread {
     pub title: String,
     pub directory: String,
     #[serde(rename = "updatedAt")]
-    updated: i64,
+    pub updated: i64,
 }
 #[derive(Deserialize)]
 struct Page {
@@ -71,8 +71,33 @@ fn page(api: &Api, project: &str, cursor: Option<&str>) -> Result<Page> {
 }
 
 impl Sidebar {
-    pub fn load(api: &Api) -> Result<Self> {
-        let projects: Vec<Project> = api.get("/projects", &[])?;
+    pub fn upsert(&mut self, i: usize, thread: Thread) {
+        let g = &mut self.groups[i];
+        let Some(page) = &mut g.page else { return };
+        if let Some(prev) = page.sessions.iter_mut().find(|v| v.id == thread.id) {
+            *prev = thread;
+        } else {
+            page.sessions.insert(0, thread);
+        }
+        self.rebuild();
+    }
+    pub fn load(api: &Api) -> Result<(Self, Option<Thread>)> {
+        let mut projects: Vec<Project> = api.get("/projects", &[])?;
+        let mut selected = None;
+        if let Ok(id) = std::env::var("OPENCODEX_SESSION") {
+            if !id.starts_with("ses_")
+                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Err("Invalid OPENCODEX_SESSION".into());
+            }
+            let info: serde_json::Value = api.get(&format!("/sessions/{id}"), &[])?;
+            let index = projects
+                .iter()
+                .position(|p| info["projectID"] == p.id)
+                .ok_or("Thread project not available")?;
+            projects.swap(0, index);
+            selected = Some(crate::composer::thread_info(info)?);
+        }
         let mut groups: Vec<_> = projects.iter().map(|_| Group::default()).collect();
         if let Some(first) = projects.first() {
             groups[0].open = true;
@@ -84,7 +109,7 @@ impl Sidebar {
             ..Self::default()
         };
         sidebar.rebuild();
-        Ok(sidebar)
+        Ok((sidebar, selected))
     }
     fn rebuild(&mut self) {
         self.version += 1;
@@ -123,7 +148,6 @@ impl State {
         let group = &mut self.sidebar.groups[i];
         if toggle {
             group.open = !group.open;
-            self.project = i;
         }
         if !group.open || group.loading || (toggle && group.page.is_some()) {
             self.sidebar.rebuild();
@@ -167,10 +191,24 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
     match e.item {
         Item::Project => {
             let name = s.sidebar.projects[i].title();
-            button(name)
-                .child(label(if group.open { "⌄" } else { "›" }, 15., 500., t.muted).w(12.))
-                .child(label(name, 13., 600., t.ink))
-                .on_press(move |s: &mut State| s.expand(i, true))
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    t.button(&e.key, name)
+                        .h(32.)
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .child(label(if group.open { "⌄" } else { "›" }, 15., 500., t.muted).w(12.))
+                        .child(label(name, 13., 600., t.ink))
+                        .on_press(move |s: &mut State| s.expand(i, true)),
+                )
+                .child(
+                    t.button(&format!("new-{i}"), "New thread")
+                        .child(label("+", 18., 450., t.secondary))
+                        .on_press(move |s: &mut State| s.new_thread(i)),
+                )
         }
         Item::Thread(j) => {
             let thread = &group.page.as_ref().unwrap().sessions[j];
@@ -232,7 +270,13 @@ pub fn view(s: &State, t: Theme) -> El {
             move |s: &State, n| entry(s, n, t),
         )
         .virtual_rows_version(s.sidebar.version);
-    let status = if s.api.is_some() { t.success } else { t.muted };
+    let status = if s.stream.offline {
+        t.error
+    } else if s.api.is_some() {
+        t.success
+    } else {
+        t.muted
+    };
     col()
         .w(300.)
         .h_full()
@@ -286,6 +330,15 @@ pub fn view(s: &State, t: Theme) -> El {
                 .center_y()
                 .gap(8.)
                 .child(el().size(7., 7.).radius(4.).fill(status))
-                .child(label(&s.status, 12., 450., t.muted)),
+                .child(label(
+                    if s.stream.offline {
+                        "Reconnecting…"
+                    } else {
+                        &s.status
+                    },
+                    12.,
+                    450.,
+                    t.muted,
+                )),
         )
 }

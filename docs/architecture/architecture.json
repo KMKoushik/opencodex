@@ -113,8 +113,8 @@
       "color": "#7bb8ff",
       "align": "left",
       "lines": [
-        "Rust + Rune window; virtual project and thread list",
-        "HTTP /api on loopback; start Node gateway on a free port",
+        "Rust + Rune; virtual threads and chat; in-memory drafts",
+        "HTTP /api + SSE via a loopback Node gateway on a free port",
         "Parent pipe closes → child unregisters and exits",
         "Optional existing dev gateway stays externally owned"
       ]
@@ -153,6 +153,15 @@
         [76, 37],
         [76, 63],
         [88, 63]
+      ],
+      "color": "#5eead4"
+    },
+    {
+      "points": [
+        [5, 25],
+        [0, 25],
+        [0, 64],
+        [4, 64]
       ],
       "color": "#5eead4"
     },

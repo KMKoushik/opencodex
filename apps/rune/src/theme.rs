@@ -3,6 +3,8 @@ use rune::{Color, El, TextStyle, el, row, text};
 /// Default light/dark output of apps/web/src/features/theme/theme.ts deriveTokens.
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub user: Color,
+    pub elevated: Color,
     pub surface: Color,
     pub under: Color,
     pub ink: Color,
@@ -20,6 +22,8 @@ impl Theme {
         let pair = |light, night| Color::srgb(if dark { night } else { light });
         let ink = pair(0x18181a, 0xededf0);
         Self {
+            user: pair(0xdededd, 0x303033),
+            elevated: pair(0xfafaf9, 0x242427),
             surface: pair(0xf9f9f8, 0x1a1a1d),
             under: pair(0xf1f1ef, 0x141416),
             ink,

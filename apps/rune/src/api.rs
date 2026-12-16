@@ -44,7 +44,9 @@ impl Api {
                 .read_line(&mut line)
                 .map_err(|e| e.to_string())?;
             if line.is_empty() {
-                return Err("Gateway exited during startup. Run bun install and bun canvas.".into());
+                return Err(
+                    "Gateway exited during startup. Run bun install and bun canvas.".into(),
+                );
             }
             (line.trim().to_owned(), Some(child))
         };
@@ -76,6 +78,14 @@ impl Api {
             req = req.query(*key, *value);
         }
         decode(req.call())
+    }
+
+    pub fn post(&self, path: &str, body: Value) -> Result<Value> {
+        decode(
+            self.agent
+                .post(format!("{}/api{path}", self.origin))
+                .send_json(body),
+        )
     }
 }
 
