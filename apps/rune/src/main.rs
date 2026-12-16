@@ -738,6 +738,9 @@ fn main() {
             }
             return true;
         }
+        if s.review_group_open() {
+            return s.review_group_key(e, tx);
+        }
         if s.app_key(e) {
             return true;
         }

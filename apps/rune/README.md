@@ -56,7 +56,9 @@ thread at startup, also useful with `--snap`.
   response to copy its original Markdown. Select part of a response to quote it, add a
   comment or ask in a side chat. File selections and image points can also
   be attached to the next message. Review chips above the composer let you
-  edit or remove these comments before sending.
+  inspect the original excerpt, edit or remove comments before sending.
+  In an open group Return saves an edit, Shift+Return adds a line and
+  Escape cancels the edit or closes the group.
   Select a sent comment chip to inspect quotes and notes. Select an image
   in the draft or transcript for a larger preview; Escape dismisses it.
   DOCX attachments open a searchable document preview with a Download action.

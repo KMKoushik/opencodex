@@ -1,5 +1,7 @@
 use super::*;
 use rune::{Cx, Key, KeyEvent, PopupItem, el, text};
+mod group;
+pub(super) use group::Group;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Comment {
@@ -328,33 +330,10 @@ impl State {
             }
             r.target.text = value.into()
         }
-        let draft = &mut self.drafts.current;
-        let mut comments = draft.comments.clone();
-        if let Some(i) = r.index
-            && i < comments.len()
-        {
-            comments[i] = r.target.clone()
-        } else {
-            comments.push(r.target.clone())
-        }
-        if comments.len() > 32 {
-            r.error = Some("Send or remove a comment first (32-comment limit).".into());
+        if let Err(error) = self.drafts.current.update_review(r.index, r.target.clone()) {
+            r.error = Some(error);
             return;
         }
-        let mut input = json!({});
-        encode(&mut input, &draft.editor.text, &comments);
-        if input["text"]
-            .as_str()
-            .unwrap_or_default()
-            .encode_utf16()
-            .count()
-            > 200_000
-        {
-            r.error = Some("Send or shorten the draft before adding this comment.".into());
-            return;
-        }
-        draft.comments = comments;
-        draft.revision += 1;
         self.dismiss_review(tx);
         if self.panel.expanded() {
             self.panel.files.expanded_panel = false
@@ -362,12 +341,6 @@ impl State {
         tx.focus_when_shown(format!("draft-{}", self.drafts.key), false)
     }
     pub(super) fn review_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        if e.key == Key::Escape
-            && self.drafts.review.is_none()
-            && self.drafts.review_group.take().is_some()
-        {
-            return true;
-        }
         let Some(r) = &self.drafts.review else {
             return false;
         };
@@ -377,6 +350,33 @@ impl State {
             _ => return false,
         }
         true
+    }
+}
+impl Draft {
+    fn update_review(&mut self, index: Option<usize>, target: Comment) -> Result<(), String> {
+        let mut comments = self.comments.clone();
+        if let Some(i) = index {
+            *comments.get_mut(i).ok_or("This comment was removed.")? = target;
+        } else {
+            if comments.len() >= 32 {
+                return Err("Send or remove a comment first (32-comment limit).".into());
+            }
+            comments.push(target);
+        }
+        let mut input = json!({});
+        encode(&mut input, &self.editor.text, &comments);
+        if input["text"]
+            .as_str()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count()
+            > 200_000
+        {
+            return Err("Send or shorten the draft before adding this comment.".into());
+        }
+        self.comments = comments;
+        self.revision += 1;
+        Ok(())
     }
 }
 fn docked(s: &State, r: &Review) -> bool {
@@ -405,6 +405,9 @@ pub fn file_editor(s: &State, t: Theme) -> Option<El> {
     })
 }
 pub fn overlay(s: &State, t: Theme, cx: &Cx<State>, root: El) -> El {
+    if s.review_group_open() {
+        return group::overlay(s, t, cx.window_size(), root);
+    }
     let Some(r) = &s.drafts.review else {
         return root;
     };
@@ -581,7 +584,7 @@ fn review_panel(s: &State, t: Theme, r: &Review, mut panel: El) -> El {
     panel
 }
 pub(super) fn chips(s: &State, t: Theme) -> El {
-    let mut groups = row().key("review-groups").w_full().scroll_x().gap(6.);
+    let mut groups = row().gap(6.);
     for (i, name) in ["Review comments", "Chat quotes", "Page comments"]
         .into_iter()
         .enumerate()
@@ -596,66 +599,26 @@ pub(super) fn chips(s: &State, t: Theme) -> El {
         if n == 0 {
             continue;
         }
+        let open = s.drafts.review_group.as_ref().is_some_and(|g| g.kind == i);
         groups = groups.child(
             t.button(&format!("reviews-{i}"), &format!("{name} {n}"))
-                .h(27.)
+                .h(26.)
+                .px(11.)
+                .gap(6.)
                 .radius(14.)
-                .border(1., t.hover)
-                .child(symbol(&glyph::BubbleChatQuestion, 14., t.secondary))
-                .child(label(name, 12., 450., t.secondary))
-                .child(label(&n.to_string(), 11., 500., t.muted))
-                .on_press(move |s: &mut State| {
-                    s.drafts.review_group = (s.drafts.review_group != Some(i)).then_some(i)
-                }),
+                .fill(if open { t.selected } else { t.surface })
+                .border(1., if open { t.hover } else { t.border })
+                .child(symbol(&glyph::BubbleChat, 14., t.secondary))
+                .child(label(name, 12., 400., t.secondary))
+                .child(label(&n.to_string(), 12., 400., t.ink))
+                .on_press(move |s: &mut State| s.open_review_group(i)),
         )
     }
-    let Some(group) = s.drafts.review_group else {
-        return groups;
-    };
-    let mut out = col()
+    el().key("review-groups")
         .w_full()
-        .key("comments")
-        .gap(4.)
-        .max_h(136.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    for (i, c) in s.drafts.current.comments.iter().enumerate() {
-        if c.group() != group {
-            continue;
-        }
-        let summary = if c.text.is_empty() { &c.quote } else { &c.text };
-        out = out.child(
-            row()
-                .w_full()
-                .center_y()
-                .fill(t.hover)
-                .radius(8.)
-                .child(
-                    t.button(&format!("review-{i}"), &c.label)
-                        .w(0.)
-                        .grow(1.)
-                        .h(34.)
-                        .child(symbol(&glyph::BubbleChatQuestion, 14., t.secondary))
-                        .child(label(&c.label, 11., 500., t.secondary).max_w(117.))
-                        .child(
-                            label(summary.lines().next().unwrap_or_default(), 12., 400., t.ink)
-                                .w(0.)
-                                .grow(1.),
-                        )
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.edit_comment(i, tx)),
-                )
-                .child(
-                    t.icon(
-                        &format!("remove-comment-{i}"),
-                        "Remove comment",
-                        &glyph::Cancel01,
-                    )
-                    .on_press(move |s: &mut State| s.remove_comment(i)),
-                ),
-        )
-    }
-    col().w_full().gap(5.).child(out).child(groups)
+        .h(26.)
+        .scroll_x()
+        .child(groups)
 }
 
 impl State {

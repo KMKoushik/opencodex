@@ -135,7 +135,7 @@ pub struct Drafts {
     picker: Pane,
     pub checkout: checkout::Checkout,
     review: Option<review::Review>,
-    review_group: Option<usize>,
+    review_group: Option<review::Group>,
     project_models: Vec<(String, Model)>,
     variants: Vec<Model>,
     suggestions: Suggestions,
@@ -591,6 +591,9 @@ impl State {
                 }
                 if s.drafts.key == id {
                     if accepted {
+                        if s.drafts.current.comments.is_empty() {
+                            s.drafts.review_group = None;
+                        }
                         s.sync_annotations();
                         s.background_work();
                         s.load_inbox();
