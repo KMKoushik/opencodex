@@ -8,7 +8,9 @@ use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod timeline;
+use timeline::{Display, Find};
 
 #[derive(Default)]
 pub struct Chat {
@@ -31,6 +33,12 @@ pub struct Chat {
     loading_older: bool,
     version: u64,
     expanded: HashSet<String>,
+    display: Vec<Display>,
+    overrides: HashMap<String, bool>,
+    prefix: (usize, usize),
+    ticker: u64,
+    detached: bool,
+    find: Option<Find>,
     // Live parts exist only between their native start and a completed snapshot.
     live: HashMap<String, String>,
     locations: HashMap<String, usize>,
@@ -43,10 +51,12 @@ struct Permission {
     resources: Vec<String>,
 }
 enum Kind {
-    User,
+    User(i64),
+    End(i64, bool),
     Reply,
     Reasoning,
-    Tool(String),
+    Tool(timeline::Tool),
+    Note,
     Notice,
 }
 struct Block {
@@ -81,7 +91,7 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
         match m["type"].as_str().unwrap_or_default() {
             "user" => blocks.push(Block {
                 key: id.into(),
-                kind: Kind::User,
+                kind: Kind::User(m["time"]["created"].as_i64().unwrap_or_default()),
                 body: m["text"].as_str().unwrap_or_default().to_owned(),
                 complete: true,
             }),
@@ -95,7 +105,7 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
                             let key = format!("{id}:{ty}:{index}");
                             *index += 1;
                             let body = part["text"].as_str().unwrap_or_default().to_owned();
-                            if !body.is_empty() || !complete {
+                            if !body.trim().is_empty() || !complete {
                                 blocks.push(Block {
                                     key,
                                     kind: if think { Kind::Reasoning } else { Kind::Reply },
@@ -105,20 +115,10 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
                             }
                         }
                         "tool" => {
-                            let title = format!(
-                                "{}   ·   {}",
-                                part["name"].as_str().unwrap_or("Tool"),
-                                part["state"]["status"].as_str().unwrap_or("unknown")
-                            );
-                            let mut body = serde_json::to_string_pretty(&part["state"])
-                                .map_err(|e| e.to_string())?;
-                            if body.len() > 32000 {
-                                body.truncate(body.floor_char_boundary(32000));
-                                body.push_str("\n… output truncated")
-                            }
+                            let (tool, body) = timeline::Tool::read(part);
                             blocks.push(Block {
                                 key: format!("{id}:tool:{}", part["id"]),
-                                kind: Kind::Tool(title),
+                                kind: Kind::Tool(tool),
                                 body,
                                 complete,
                             });
@@ -126,18 +126,80 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
                         _ => {}
                     }
                 }
+                if let Some(error) = m["error"]["message"]
+                    .as_str()
+                    .or(m["retry"]["error"]["message"].as_str())
+                {
+                    blocks.push(Block {
+                        key: format!("{id}:error"),
+                        kind: Kind::Notice,
+                        body: if m["retry"].is_object() {
+                            format!("Retrying: {error}")
+                        } else {
+                            error.into()
+                        },
+                        complete,
+                    })
+                }
+                if let Some(end) = m["time"]["completed"].as_i64() {
+                    blocks.push(Block {
+                        key: format!("{id}:end"),
+                        kind: Kind::End(end, false),
+                        body: String::new(),
+                        complete: true,
+                    })
+                }
             }
-            "idle" if m["outcome"] != "succeeded" => blocks.push(Block {
+            "idle" => blocks.push(Block {
                 key: id.into(),
-                kind: Kind::Notice,
-                body: format!(
-                    "Run {}  {}",
-                    m["outcome"].as_str().unwrap_or("ended"),
-                    m["error"]["message"].as_str().unwrap_or("")
+                kind: Kind::End(
+                    m["time"]["created"].as_i64().unwrap_or_default(),
+                    m["outcome"] == "interrupted",
                 ),
+                body: String::new(),
                 complete: true,
             }),
-            _ => {}
+            "skill" => blocks.push(Block {
+                key: id.into(),
+                kind: Kind::Tool(timeline::Tool::skill(m)),
+                body: m["skill"].as_str().unwrap_or_default().into(),
+                complete: true,
+            }),
+            ty => {
+                let body = match ty {
+                    "agent-switched" => {
+                        format!("Agent: {}", m["agent"].as_str().unwrap_or_default())
+                    }
+                    "model-switched" => format!(
+                        "Model: {}{}",
+                        m["model"]["id"].as_str().unwrap_or_default(),
+                        m["model"]["variant"]
+                            .as_str()
+                            .map(|v| format!(" · {v}"))
+                            .unwrap_or_default()
+                    ),
+                    "location-switched" => format!(
+                        "Directory: {}",
+                        m["location"]["directory"].as_str().unwrap_or_default()
+                    ),
+                    "compaction" => m["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Context compacted")
+                        .to_owned(),
+                    "shell" => format!(
+                        "$ {}\n{}",
+                        m["command"].as_str().unwrap_or_default(),
+                        m["output"].as_str().unwrap_or_default()
+                    ),
+                    _ => continue,
+                };
+                blocks.push(Block {
+                    key: id.into(),
+                    kind: Kind::Note,
+                    body,
+                    complete: true,
+                });
+            }
         }
     }
     Ok(Page { blocks, older })
@@ -148,7 +210,7 @@ impl Chat {
             .iter()
             .chain(&self.rows)
             .rev()
-            .find(|b| matches!(b.kind, Kind::User))
+            .find(|b| matches!(b.kind, Kind::User(_)))
             .map(|b| b.key.as_str())
     }
     pub fn clear_overlay(&mut self) {
@@ -173,7 +235,7 @@ impl Chat {
                     body: String::new(),
                     complete: false,
                 });
-                self.version += 1;
+                self.project(false);
             }
             self.live.insert(key, String::new());
         }
@@ -204,10 +266,9 @@ impl Chat {
             }
         }
         self.rows = page.blocks;
-        self.version += 1;
+        self.project(false);
     }
     fn block(&self, n: usize) -> Option<&Block> {
-        let n = n.checked_sub(self.older.is_some() as usize)?;
         if n < self.history.len() {
             self.history.get(n)
         } else {
@@ -272,7 +333,12 @@ impl State {
             move |api| {
                 let info: Value = api.get(&format!("/sessions/{id}"), &[])?;
                 let since = side_start(&info);
-                let page = page(api, &id, None, since)?;
+                let mut page = page(api, &id, None, since)?;
+                if let Some(revert) = info["revert"]["messageID"].as_str()
+                    && let Some(index) = page.blocks.iter().position(|b| b.key == revert)
+                {
+                    page.blocks.truncate(index)
+                }
                 let active: Value = api.get("/sessions/active", &[])?;
                 Ok((info, page, active.get(&id).is_some()))
             },
@@ -334,7 +400,7 @@ impl State {
                         p.blocks.append(&mut s.chat.history);
                         s.chat.history = p.blocks;
                         s.chat.older = p.older;
-                        s.chat.version += 1;
+                        s.chat.project(true);
                     }
                     Err(e) => s.chat.failure = Some(e),
                 }
@@ -351,7 +417,15 @@ fn side_start(info: &Value) -> i64 {
 }
 fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
     let c = &s.chat;
-    let Some(b) = c.block(n) else {
+    if n == 0 {
+        if c.older.is_none() {
+            return row().w_full().h(43.).center().child(label(
+                "Beginning of conversation",
+                11.,
+                400.,
+                t.muted,
+            ));
+        }
         return t
             .button("older", "Earlier messages")
             .child(label(
@@ -365,7 +439,14 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                 t.secondary,
             ))
             .on_press(State::older);
+    }
+    let Some(display) = c.display.get(n - 1) else {
+        return col();
     };
+    let Display::Part(i, answer) = display else {
+        return display.header(c, t);
+    };
+    let Some(b) = c.block(*i) else { return col() };
     let expanded = c.expanded.contains(&b.key);
     let body = c
         .live
@@ -375,93 +456,117 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
     let font = TextStyle::new(14., 400.).lh(22.75);
     memo(
         b.key.as_str(),
-        (c.version, body.len(), expanded, dark, width.to_bits()),
+        (
+            c.version,
+            body.len(),
+            expanded,
+            dark,
+            width.to_bits(),
+            (*answer, c.find.as_ref().map(|f| f.current)),
+        ),
         || {
+            let matches = c.find.as_ref().map(|f| f.highlights(b)).unwrap_or_default();
             let item = col().w_full().pb(16.);
             match &b.kind {
-                Kind::User => row().w_full().pt(12.).pb(22.).child(spacer()).child(
+                Kind::User(_) => row().w_full().pb(28.).child(spacer()).child(
                     col()
                         .max_w(width * 0.82)
                         .shrink()
-                        .px(15.)
-                        .py(10.)
+                        .px(13.)
+                        .py(8.)
                         .radius(16.)
                         .fill(t.user)
                         .child(
                             text(body.clone())
+                                .text_highlights(matches.into_iter().flat_map(|(rs, active)| {
+                                    rs.into_iter().map(move |r| {
+                                        rune::TextHighlight::new(
+                                            r,
+                                            rune::Color::srgb(0xffbe46).alpha(if active {
+                                                0.5
+                                            } else {
+                                                0.27
+                                            }),
+                                        )
+                                    })
+                                }))
                                 .font(font)
                                 .wrap()
                                 .color(t.ink)
                                 .selectable(true),
                         ),
                 ),
-                Kind::Reply => item.child(
-                    Markdown::new(body.clone())
-                        .key(format!("md-{}", b.key))
-                        .selectable(true)
-                        .tasks_read_only()
-                        .streaming(!b.complete)
-                        .windowed(true)
-                        .render(
-                            &MarkdownStyle::neutral(dark)
-                                .text(t.ink)
-                                .muted(t.muted)
-                                .body_font(font)
-                                .inline_code_bg(t.hover)
-                                .prose_width(width),
-                        ),
-                ),
-                Kind::Notice => item.child(label(body, 13., 450., t.error)),
-                Kind::Tool(_) | Kind::Reasoning => {
-                    let title = if let Kind::Tool(title) = &b.kind {
-                        title
-                    } else {
-                        body.lines()
-                            .next()
-                            .filter(|v| !v.is_empty())
-                            .unwrap_or("Thinking…")
-                    };
-                    let key = b.key.clone();
-                    let mut result = item.child(
-                        t.button(&format!("fold-{key}"), title)
-                            .w_full()
-                            .child(label(if expanded { "⌄" } else { "›" }, 16., 500., t.muted))
-                            .child(label(title, 13., 450., t.muted))
-                            .on_press(move |s: &mut State| {
-                                if !s.chat.expanded.remove(&key) {
-                                    s.chat.expanded.insert(key.clone());
-                                }
-                            }),
+                Kind::Reply => {
+                    let item = item.child(
+                        Markdown::new(body.clone())
+                            .highlights(matches.into_iter().map(|(rs, active)| {
+                                (
+                                    rs,
+                                    rune_kit::markdown::Highlight::new().current_match(active),
+                                )
+                            }))
+                            .key(format!("md-{}", b.key))
+                            .on_link_tx(timeline::link)
+                            .selectable(true)
+                            .tasks_read_only()
+                            .streaming(!b.complete)
+                            .windowed(true)
+                            .render(
+                                &MarkdownStyle::neutral(dark)
+                                    .text(t.ink)
+                                    .muted(t.muted)
+                                    .body_font(font)
+                                    .heading_font(1, TextStyle::new(24., 600.).lh(32.))
+                                    .heading_font(2, TextStyle::new(20., 600.).lh(29.))
+                                    .heading_font(3, TextStyle::new(17., 600.).lh(26.))
+                                    .heading_margin(2, 0., 15.)
+                                    .code_block(t.under, t.hover)
+                                    .code_block_font(TextStyle::new(13., 400.).mono().lh(24.))
+                                    .code_block_padding(16., 14.)
+                                    .code_block_radius(10.)
+                                    .list(24., 5.)
+                                    .inline_code_bg(t.hover)
+                                    .prose_width(width),
+                            ),
                     );
-                    if expanded {
-                        let font = if matches!(b.kind, Kind::Reasoning) {
-                            font
-                        } else {
-                            TextStyle::new(12., 400.).mono()
-                        };
-                        result = result.child(
-                            text(body.clone())
-                                .selectable(true)
-                                .font(font)
-                                .w_full()
-                                .wrap()
-                                .padding(12.)
-                                .color(t.secondary)
-                                .fill(t.under)
-                                .radius(9.),
+                    if *answer {
+                        let index = *i;
+                        item.child(
+                            t.icon(&format!("copy-{}", b.key), "Copy response", &glyph::Copy01)
+                                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                                    if let Some(block) = s.chat.block(index) {
+                                        tx.copy(block.body.clone())
+                                    }
+                                }),
                         )
+                    } else {
+                        item
                     }
-                    result
                 }
+                Kind::Notice | Kind::Note => item.child(
+                    text(body.clone())
+                        .w_full()
+                        .wrap()
+                        .font(TextStyle::new(13., 400.))
+                        .selectable(true)
+                        .color(if matches!(b.kind, Kind::Note) {
+                            t.muted
+                        } else {
+                            t.error
+                        }),
+                ),
+                Kind::Tool(_) | Kind::Reasoning => timeline::detail(t, b, body, expanded),
+                Kind::End(..) => col(),
             }
         },
     )
 }
-pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
+pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
+    let width = (viewport - 48.).clamp(160., 720.);
     let c = &s.chat;
     let mut center = col().w_full().h(0.).grow(1.).items_center().pb(12.);
     if let Some(thread) = &s.thread {
-        let count = c.rows.len() + c.history.len() + c.older.is_some() as usize;
+        let count = 1 + c.display.len();
         let stack = col()
             .key("blocks")
             .w_full()
@@ -469,7 +574,13 @@ pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
             .virtual_rows(
                 count,
                 72.,
-                |s: &State, i| s.chat.block(i).map_or("earlier", |b| &b.key).into(),
+                |s: &State, i| {
+                    if i == 0 {
+                        "earlier".into()
+                    } else {
+                        s.chat.display[i - 1].key(&s.chat).into()
+                    }
+                },
                 move |s: &State, i| render(s, i, t, dark, width),
             )
             .virtual_rows_version((s.generation, c.version));
@@ -479,9 +590,33 @@ pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
                 .w(width)
                 .h(0.)
                 .grow(1.)
-                .scroll(ScrollSpec { stick_bottom: true })
+                .scroll(ScrollSpec {
+                    stick_bottom: !c.detached,
+                })
+                .on_scroll_tail_gap_if(8., |s: &mut State, far| {
+                    std::mem::replace(&mut s.chat.detached, far) != far
+                })
                 .child(stack),
         );
+        if c.detached {
+            let key = format!("timeline-{}", thread.id);
+            center = center.child(
+                el().w(width).h(0.).child(
+                    t.ceramic(
+                        t.button("jump", "Jump to latest")
+                            .absolute(width / 2. - 61., -37.)
+                            .radius(14.)
+                            .h(27.),
+                    )
+                    .child(symbol(&glyph::ArrowDown01, 12., t.ink))
+                    .child(label("Jump to latest", 12., 400., t.ink))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.chat.detached = false;
+                        tx.scroll_to_bottom(key.clone())
+                    }),
+                ),
+            )
+        }
     } else {
         let mut hero = col()
             .w(width)
@@ -666,6 +801,9 @@ pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
     }
     if s.thread.is_none() {
         center = center.child(spacer().key("below"))
+    }
+    if let Some(find) = &c.find {
+        center = center.child(find.view(t, viewport - 12.))
     }
     center
 }

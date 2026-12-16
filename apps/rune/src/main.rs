@@ -283,6 +283,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        changed |= self.chat.tick(tx);
         changed
     }
 }
@@ -400,8 +401,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(State::connect),
         );
     } else if s.api.is_some() && !s.sidebar.projects.is_empty() {
-        let width = (space - panel_width - 48. - if s.thread.is_some() { 44. } else { 0. })
-            .clamp(160., 720.);
+        let width = space - panel_width - if s.thread.is_some() { 44. } else { 0. };
         center = chat::view(s, t, dark, width);
     } else {
         center = center
@@ -484,6 +484,12 @@ fn main() {
             rune::Key::Command('[') => s.back(false),
             rune::Key::Command(']') => s.back(true),
             rune::Key::Command('k') => s.lookup(false, tx),
+            rune::Key::Command('f')
+                if s.thread.is_some() && !s.panel.active() && s.board.title.is_none() =>
+            {
+                s.open_find(tx)
+            }
+            rune::Key::Escape if s.finding() => s.close_find(),
             rune::Key::Command('o') => s.lookup(true, tx),
             rune::Key::Command('s') if s.edits.active() => s.save_file(),
             rune::Key::Command(',') if s.api.is_some() => s.toggle(workbench::Page::Settings),
@@ -494,6 +500,7 @@ fn main() {
         true
     });
     App::new(spec)
+        .font_smoothing(rune::FontSmoothing::Off)
         .titlebar(rune::Titlebar::new(40.))
         .chrome(rune::Chrome {
             full_size_content: true,

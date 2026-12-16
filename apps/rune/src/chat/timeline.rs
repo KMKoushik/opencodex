@@ -1,0 +1,607 @@
+use super::*;
+use rune::{TextEdit, Tx, text_input};
+
+pub(super) struct Tool {
+    name: String,
+    target: String,
+    status: String,
+}
+impl Tool {
+    pub fn skill(v: &Value) -> Self {
+        Self {
+            name: "skill".into(),
+            target: v["name"].as_str().unwrap_or_default().into(),
+            status: "completed".into(),
+        }
+    }
+    pub fn read(part: &Value) -> (Self, String) {
+        let state = &part["state"];
+        let input = &state["input"];
+        let target = [
+            "path",
+            "filePath",
+            "command",
+            "pattern",
+            "url",
+            "description",
+            "name",
+        ]
+        .iter()
+        .find_map(|k| input[*k].as_str())
+        .or(state["title"].as_str())
+        .unwrap_or_default();
+        let tool = Self {
+            name: part["name"].as_str().unwrap_or("tool").into(),
+            target: target.to_owned(),
+            status: state["status"].as_str().unwrap_or_default().into(),
+        };
+        let mut body = input
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
+        if let Some(error) = state["error"]["message"].as_str() {
+            body.push_str("\n\n");
+            body.push_str(error)
+        }
+        for content in state["content"].as_array().into_iter().flatten() {
+            if body.len() > 65536 {
+                break;
+            }
+            body.push_str("\n\n");
+            if let Some(text) = content["text"].as_str() {
+                body.push_str(text)
+            } else if let Some(mime) = content["mime"].as_str() {
+                body.push_str(&format!("File output ({mime})"))
+            }
+        }
+        if body.len() > 65536 {
+            body.truncate(body.floor_char_boundary(65536));
+            body.push_str("\n… preview truncated")
+        }
+        (tool, body)
+    }
+    fn class(&self) -> usize {
+        match self.name.as_str() {
+            "read" | "read_file" => 0,
+            "grep" | "glob" | "search" | "list" | "ls" => 1,
+            "shell" | "bash" | "exec" | "execute" => 2,
+            "edit" | "write" | "patch" | "apply_patch" | "write_file" => 3,
+            "question" => 4,
+            "skill" => 5,
+            _ => 6,
+        }
+    }
+}
+pub(super) enum Display {
+    Part(usize, bool),
+    Turn {
+        key: String,
+        start: i64,
+        end: Option<i64>,
+        live: bool,
+        stopped: bool,
+        open: bool,
+    },
+    Activity {
+        key: String,
+        summary: String,
+        failed: usize,
+        active: bool,
+    },
+}
+fn duration(ms: i64) -> String {
+    let total = (ms.max(0) + 500) / 1000;
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    match (h, m, s) {
+        (0, 0, _) => format!("{s}s"),
+        (0, _, 0) => format!("{m}m"),
+        (0, _, _) => format!("{m}m {s}s"),
+        (_, 0, _) => format!("{h}h"),
+        _ => format!("{h}h {m}m"),
+    }
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+impl Display {
+    pub fn key<'a>(&'a self, c: &'a Chat) -> &'a str {
+        match self {
+            Self::Part(i, _) => &c.block(*i).unwrap().key,
+            Self::Turn { key, .. } | Self::Activity { key, .. } => key,
+        }
+    }
+    pub fn header(&self, c: &Chat, t: Theme) -> El {
+        match self {
+            Self::Turn {
+                key,
+                start,
+                end,
+                live,
+                stopped,
+                open,
+            } => {
+                let label_text = if *live {
+                    let elapsed = now() as i64 - start;
+                    if *start == 0 || elapsed < 1000 {
+                        "Working".into()
+                    } else {
+                        format!("Working for {}", duration(elapsed))
+                    }
+                } else {
+                    match (end.filter(|_| *start > 0), stopped) {
+                        (Some(v), true) => format!("Stopped after {}", duration(v - start)),
+                        (Some(v), false) => format!("Worked for {}", duration(v - start)),
+                        (_, true) => "Stopped".into(),
+                        _ => "Worked".into(),
+                    }
+                };
+                let key = key.clone();
+                let next = !*open;
+                col().w_full().pb(12.).child(
+                    t.button(&key, &label_text)
+                        .h(24.)
+                        .px(0.)
+                        .gap(6.)
+                        .w_full()
+                        .child(label(&label_text, 13., 400., t.muted))
+                        .child(symbol(
+                            if *open {
+                                &glyph::ArrowDown01
+                            } else {
+                                &glyph::ArrowRight01
+                            },
+                            12.,
+                            t.muted,
+                        ))
+                        .on_press(move |s: &mut State| {
+                            s.chat.overrides.insert(key.clone(), next);
+                            s.chat.project(true)
+                        }),
+                )
+            }
+            Self::Activity {
+                key,
+                summary,
+                failed,
+                active,
+            } => {
+                let open = c.expanded.contains(key);
+                let mut b = t.button(key, summary).h(32.).px(2.).w_full();
+                if *active {
+                    b = b.child(label("Working", 13., 500., t.secondary))
+                }
+                b = b.child(label(summary, 13., 400., t.secondary));
+                if *failed > 0 {
+                    b = b.child(label(&format!("{failed} failed"), 13., 400., t.error))
+                }
+                let k = key.clone();
+                col()
+                    .w_full()
+                    .pb(if open { 4. } else { 8. })
+                    .child(b.on_press(move |s: &mut State| s.chat.toggle(&k)))
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+fn summary(blocks: &[&Block], key: String) -> Display {
+    let mut counts = [0; 7];
+    let mut failed = 0;
+    let mut active = false;
+    for b in blocks {
+        if let Kind::Tool(tool) = &b.kind {
+            counts[tool.class()] += 1;
+            failed += usize::from(tool.status == "error");
+            active |= matches!(tool.status.as_str(), "running" | "streaming")
+        } else {
+            active |= !b.complete
+        }
+    }
+    let mut items = vec![];
+    for (n, (verb, name, plural)) in counts.into_iter().zip([
+        ("Read ", "file", "files"),
+        ("", "search", "searches"),
+        ("ran ", "command", "commands"),
+        ("", "edit", "edits"),
+        ("", "question", "questions"),
+        ("used ", "skill", "skills"),
+        ("", "tool call", "tool calls"),
+    ]) {
+        if n > 0 {
+            items.push(format!("{verb}{n} {}", if n == 1 { name } else { plural }))
+        }
+    }
+    let mut summary = if items.is_empty() {
+        "Thought process".into()
+    } else {
+        items.join(" · ")
+    };
+    summary[..1].make_ascii_uppercase();
+    Display::Activity {
+        key,
+        summary,
+        failed,
+        active,
+    }
+}
+fn work(b: &Block) -> bool {
+    matches!(b.kind, Kind::Tool(_) | Kind::Reasoning)
+}
+impl Chat {
+    fn toggle(&mut self, key: &str) {
+        if !self.expanded.remove(key) {
+            self.expanded.insert(key.to_owned());
+        }
+        self.project(true)
+    }
+    pub fn tick(&mut self, tx: &mut Tx) -> bool {
+        if !self.active {
+            return false;
+        }
+        let time = now();
+        tx.wake_after(Duration::from_millis(1000 - time % 1000));
+        std::mem::replace(&mut self.ticker, time / 1000) != time / 1000
+    }
+    // A page boundary can split a turn. Reuse the closed history prefix and
+    // rebuild only the boundary turn and the latest page on snapshots. Deltas
+    // never run this projection; they touch just the part's live text buffer.
+    pub(super) fn project(&mut self, all: bool) {
+        self.version += 1;
+        if all {
+            self.prefix = (0, 0)
+        }
+        let (base, keep) = self.prefix;
+        self.display.truncate(keep);
+        let blocks: Vec<_> = self.history[base..].iter().chain(&self.rows).collect();
+        let mut i = 0;
+        let needle = self
+            .find
+            .as_ref()
+            .map(|v| v.field.text.to_lowercase())
+            .filter(|v| !v.is_empty());
+        while i < blocks.len() {
+            let start = i;
+            if start + base <= self.history.len() {
+                self.prefix = (start + base, self.display.len())
+            }
+            let (time, user) = if let Kind::User(ms) = blocks[i].kind {
+                self.display.push(Display::Part(base + i, false));
+                i += 1;
+                (ms, true)
+            } else {
+                (0, false)
+            };
+            let mut end = i;
+            let mut finish = None;
+            let mut stopped = false;
+            while end < blocks.len() && !matches!(blocks[end].kind, Kind::User(_)) {
+                if let Kind::End(at, stop) = blocks[end].kind {
+                    finish = Some(at);
+                    stopped = stop
+                }
+                end += 1;
+            }
+            let latest = end == blocks.len();
+            let live = latest && self.active;
+            let answer = (i..end)
+                .rev()
+                .find(|n| matches!(blocks[*n].kind, Kind::Reply) || live && work(blocks[*n]))
+                .filter(|n| !work(blocks[*n]));
+            let key = format!("turn:{}", blocks[start].key);
+            let hit = |slice: &[&Block]| {
+                needle.as_ref().is_some_and(|q| {
+                    slice
+                        .iter()
+                        .any(|b| matches!(b.kind, Kind::Reply) && b.body.to_lowercase().contains(q))
+                })
+            };
+            let open = self.overrides.get(&key).copied().unwrap_or(latest) || hit(&blocks[i..end]);
+            let mut header = false;
+            while i < end {
+                let b = blocks[i];
+                let member = work(b) || matches!(b.kind, Kind::Reply) && Some(i) != answer;
+                if member && !header {
+                    self.display.push(Display::Turn {
+                        key: key.clone(),
+                        start: time,
+                        end: finish,
+                        live,
+                        stopped,
+                        open,
+                    });
+                    header = true
+                }
+                if member && !open || matches!(b.kind, Kind::End(..)) {
+                    i += 1;
+                    continue;
+                }
+                if !work(b) {
+                    self.display
+                        .push(Display::Part(base + i, !live && Some(i) == answer));
+                    i += 1;
+                    continue;
+                }
+                let first = i;
+                while i < end && (work(blocks[i]) || matches!(blocks[i].kind, Kind::End(..))) {
+                    i += 1
+                }
+                let key = format!("activity:{}", b.key);
+                let slice = &blocks[first..i];
+                let expanded = self.expanded.contains(&key) || hit(slice);
+                self.display.push(summary(slice, key));
+                if expanded {
+                    for (offset, part) in slice.iter().enumerate() {
+                        if work(part) {
+                            self.display
+                                .push(Display::Part(base + first + offset, false))
+                        }
+                    }
+                }
+            }
+            debug_assert!(i > start || user)
+        }
+        if let Some(f) = &mut self.find {
+            f.matches.clear();
+            f.ranges.clear();
+            if let Some(q) = needle {
+                for d in &self.display {
+                    if let Display::Part(i, _) = d {
+                        let b = if *i < self.history.len() {
+                            &self.history[*i]
+                        } else {
+                            &self.rows[*i - self.history.len()]
+                        };
+                        if !matches!(b.kind, Kind::User(_) | Kind::Reply) {
+                            continue;
+                        }
+                        let hits = if matches!(b.kind, Kind::User(_)) {
+                            let mut hits = vec![];
+                            let lower = b.body.to_lowercase();
+                            if lower.len() == b.body.len() {
+                                for (start, _) in lower.match_indices(&q) {
+                                    hits.push(std::iter::once(start..start + q.len()).collect())
+                                }
+                            } else {
+                                hits = Markdown::find(&b.body, &q, rune_kit::Case::Insensitive)
+                            }
+                            hits
+                        } else {
+                            Markdown::find(&b.body, &q, rune_kit::Case::Insensitive)
+                        };
+                        if hits.is_empty() {
+                            continue;
+                        }
+                        let first = f.matches.len();
+                        f.matches.extend(std::iter::repeat_n(*i, hits.len()));
+                        f.ranges.insert(b.key.clone(), (first, hits));
+                    }
+                }
+            }
+            f.current = f.current.min(f.matches.len().saturating_sub(1))
+        }
+    }
+}
+pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool) -> El {
+    let key = b.key.clone();
+    let trigger = t
+        .button(&format!("fold-{key}"), "Show details")
+        .px(2.)
+        .w_full()
+        .on_press(move |s: &mut State| s.chat.toggle(&key));
+    let mut out = col().w_full().pl(20.);
+    if let Kind::Tool(tool) = &b.kind {
+        let (title, svg) = match tool.class() {
+            0 => ("Read", &glyph::File01),
+            1 => ("Search", &glyph::Search01),
+            2 => ("Ran", &glyph::CommandLine),
+            3 => ("Edit", &glyph::FileEdit),
+            4 => ("Question", &glyph::BubbleChatQuestion),
+            _ => (&*tool.name, &glyph::Bot),
+        };
+        let failed = tool.status == "error";
+        out = out.child(
+            trigger
+                .h(32.)
+                .child(symbol(svg, 14., t.secondary))
+                .child(label(title, 12., 400., t.secondary))
+                .child(label(&tool.target, 11., 400., t.muted).grow(1.))
+                .child(symbol(
+                    if failed {
+                        &glyph::Cancel01
+                    } else {
+                        &glyph::Tick02
+                    },
+                    14.,
+                    if failed { t.error } else { t.success },
+                )),
+        );
+        if expanded {
+            out = out.child(label("Input", 12., 500., t.muted)).child(
+                col()
+                    .key(format!("output-{}", b.key))
+                    .w_full()
+                    .max_h(300.)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(
+                        text(body.to_owned())
+                            .font(TextStyle::new(12., 400.).lh(19.).mono())
+                            .wrap()
+                            .w_full()
+                            .padding(12.)
+                            .selectable(true)
+                            .color(t.secondary)
+                            .fill(t.under)
+                            .radius(10.),
+                    ),
+            )
+        }
+    } else {
+        out = out.child(trigger.h(29.).child(label(
+            if body.is_empty() { "Thinking…" } else { body },
+            12.,
+            400.,
+            t.muted,
+        )));
+        if expanded {
+            out = out.child(
+                text(body.to_owned())
+                    .font(TextStyle::new(13., 400.).lh(20.))
+                    .color(t.secondary)
+                    .wrap()
+                    .w_full()
+                    .selectable(true),
+            )
+        }
+    }
+    out
+}
+#[derive(Default)]
+pub(super) struct Find {
+    field: TextEdit,
+    matches: Vec<usize>,
+    pub current: usize,
+    ranges: HashMap<String, (usize, Hits)>,
+}
+type Hits = Vec<Vec<std::ops::Range<usize>>>;
+impl Find {
+    pub fn highlights(&self, b: &Block) -> Vec<(Vec<std::ops::Range<usize>>, bool)> {
+        self.ranges
+            .get(&b.key)
+            .map(|(first, hits)| {
+                hits.iter()
+                    .enumerate()
+                    .map(|(i, h)| (h.clone(), first + i == self.current))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub fn view(&self, t: Theme, width: f32) -> El {
+        row()
+            .absolute((width - 340.).max(0.), 9.)
+            .w(width.min(340.))
+            .h(38.)
+            .center_y()
+            .gap(4.)
+            .px(7.)
+            .radius(9.)
+            .fill(t.elevated)
+            .border(1., t.border)
+            .shadow(2., 10., t.shadow)
+            .child(
+                text_input(&self.field, TextStyle::new(13., 400.))
+                    .key("find")
+                    .label("Find in thread")
+                    .placeholder("Find in thread", t.muted)
+                    .color(t.ink)
+                    .w(0.)
+                    .grow(1.)
+                    .on_edit(|s: &mut State| &mut s.chat.find.as_mut().unwrap().field)
+                    .on_input_change(|s: &mut State, tx| {
+                        s.chat.project(true);
+                        s.find_step(0, tx)
+                    })
+                    .on_submit(|s: &mut State, tx| s.find_step(1, tx)),
+            )
+            .child(label(
+                &format!(
+                    "{} / {}",
+                    if self.matches.is_empty() {
+                        0
+                    } else {
+                        1 + self.current
+                    },
+                    self.matches.len()
+                ),
+                12.,
+                400.,
+                t.muted,
+            ))
+            .child(
+                t.icon("previous", "Previous match", &glyph::ArrowLeft02)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.find_step(-1, tx)),
+            )
+            .child(
+                t.icon("next", "Next match", &glyph::ArrowRight02)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.find_step(1, tx)),
+            )
+            .child(
+                t.icon("close-find", "Close find", &glyph::Cancel01)
+                    .on_press(|s: &mut State| s.close_find()),
+            )
+    }
+}
+impl State {
+    pub fn open_find(&mut self, tx: &mut Tx) {
+        self.chat.find.get_or_insert_with(Default::default);
+        tx.focus_when_shown("find", false)
+    }
+    pub fn finding(&self) -> bool {
+        self.chat.find.is_some()
+    }
+    pub fn close_find(&mut self) {
+        self.chat.find = None;
+        self.chat.project(true)
+    }
+    fn find_step(&mut self, step: isize, tx: &mut Tx) {
+        if let Some(f) = &mut self.chat.find
+            && !f.matches.is_empty()
+        {
+            f.current = (f.current as isize + step).rem_euclid(f.matches.len() as isize) as usize;
+            let i = f.matches[f.current];
+            if let Some(b) = self.chat.block(i) {
+                tx.scroll_center_in(format!("timeline-{}", self.drafts.key), b.key.clone())
+            }
+        }
+    }
+}
+pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
+    if let Some(id) = url
+        .strip_prefix("opencodex://session/")
+        .map(|v| v.trim_end_matches('/'))
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 128
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+    {
+        let path = format!("/sessions/{id}");
+        s.request(
+            move |api| api.get::<Value>(&path, &[]),
+            |s, r| {
+                let result = r.and_then(|v| {
+                    let i = s
+                        .sidebar
+                        .projects
+                        .iter()
+                        .position(|p| v["projectID"] == p.id)
+                        .ok_or("Open the linked project first")?;
+                    Ok((i, composer::thread_info(v)?))
+                });
+                match result {
+                    Ok((i, t)) => s.open(i, t),
+                    Err(e) => s.chat.failure = Some(e),
+                }
+            },
+        )
+    } else if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("mailto:")
+    {
+        if !s.headless
+            && let Err(e) = tx.open_url(url)
+        {
+            s.chat.failure = Some(e.to_string())
+        }
+    } else if !url.contains(':') && !url.starts_with('/') && !url.starts_with('#') {
+        s.show(crate::workbench::Page::Document(
+            url.split('#').next().unwrap_or_default().into(),
+            false,
+        ))
+    }
+}
