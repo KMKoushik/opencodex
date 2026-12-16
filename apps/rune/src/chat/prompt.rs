@@ -193,8 +193,19 @@ pub fn overlay(s: &State, t: Theme, (w, h): (f32, f32)) -> Option<El> {
             let width = (w - 32.).clamp(180., 1000.);
             let body = match data {
                 Some(Ok(doc)) => doc.view(t, name, width - 2., true),
-                Some(Err(e)) => label(e, 13., 400., t.error).padding(16.).wrap_anywhere(),
-                None => label("Loading document…", 13., 400., t.muted).padding(16.),
+                Some(Err(e)) => {
+                    let (file, bytes) = (name.clone(), source.clone());
+                    docx::pending(
+                        t,
+                        preview_error(t, e, move |s, tx| {
+                            s.open_attachment(file.clone(), bytes.clone(), false, tx)
+                        }),
+                    )
+                }
+                None => docx::pending(
+                    t,
+                    label("Loading document…", 13., 400., t.muted).padding(16.),
+                ),
             };
             let source = source.clone();
             let file = name.clone();

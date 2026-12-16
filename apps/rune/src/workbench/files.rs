@@ -890,7 +890,15 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
         crate::editor::view(s, t)
     } else if matches!(s.panel.page, Some(Page::Document(..))) {
         match &s.panel.data {
-            Some(Err(e)) => label(e, 13., 400., t.error).wrap_anywhere().padding(14.),
+            Some(Err(e)) => {
+                let error=preview_error(t,e,|s,_|{
+                    s.panel.data=None;
+                    s.load_document()
+                });
+                if matches!(&s.panel.page, Some(Page::Document(path,false)) if crate::docx::supported(path)){
+                    crate::docx::pending(t,error)
+                }else{error}
+            },
             _ => {
                 let mut view = preview::view(s, t, w);
                 if let Some(Page::Document(path, diff)) = &s.panel.page {

@@ -12,6 +12,7 @@ struct Style {
     bold: bool,
     italic: bool,
     underline: bool,
+    strike: bool,
     small: bool,
 }
 #[derive(Default)]
@@ -25,7 +26,55 @@ struct Paragraph {
 }
 enum Block {
     Text(Paragraph),
-    Row(Vec<Vec<Paragraph>>),
+    Row(Vec<Cell>),
+}
+struct Cell {
+    span: u8,
+    blocks: Vec<Block>,
+}
+impl Block {
+    fn visit(&self, scan: &mut impl FnMut(&Paragraph)) {
+        match self {
+            Self::Text(p) => scan(p),
+            Self::Row(cells) => {
+                for cell in cells {
+                    for block in &cell.blocks {
+                        block.visit(scan)
+                    }
+                }
+            }
+        }
+    }
+    fn render(
+        &self,
+        t: Theme,
+        width: f32,
+        nested: bool,
+        paragraph: &mut impl FnMut(&Paragraph, f32, bool) -> El,
+    ) -> El {
+        let cells = match self {
+            Self::Text(p) => return paragraph(p, width, nested),
+            Self::Row(cells) => cells,
+        };
+        let columns = cells.iter().map(|c| c.span as usize).sum::<usize>() as f32;
+        let mut line = row().w_full();
+        for cell in cells {
+            let weight = f32::from(cell.span);
+            let w = width * weight / columns;
+            let pad = (w * 0.1).clamp(0., 8.);
+            let mut column = col()
+                .w(0.)
+                .grow(weight)
+                .padding(pad)
+                .border(1., t.border)
+                .gap(8.);
+            for block in &cell.blocks {
+                column = column.child(block.render(t, w - 2. * pad, true, paragraph))
+            }
+            line = line.child(column)
+        }
+        line
+    }
 }
 struct Hit {
     block: usize,
@@ -62,6 +111,21 @@ pub fn supported(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("docx"))
 }
+fn toolbar(t: Theme) -> El {
+    col()
+        .w_full()
+        .fill(t.surface)
+        .child(row().h(31.).w_full().center_y().px(16.).child(label(
+            "Word document · Read-only preview",
+            12.,
+            400.,
+            t.secondary,
+        )))
+        .child(el().w_full().h(1.).fill(t.border))
+}
+pub fn pending(t: Theme, body: El) -> El {
+    col().w_full().child(toolbar(t)).child(body)
+}
 impl Word {
     pub fn read(bytes: &[u8]) -> crate::Result<Box<Self>> {
         let blocks = parse::parse(bytes)?;
@@ -89,26 +153,21 @@ impl Word {
             return;
         };
         for (block, item) in self.blocks.iter().enumerate() {
-            let mut scan = |paragraph, p: &Paragraph| {
-                find.hits.extend(
-                    pattern
-                        .find_iter(&p.text)
-                        .take(2001 - find.hits.len())
-                        .map(|m| Hit {
-                            block,
-                            paragraph,
-                            range: m.range(),
-                        }),
-                )
-            };
-            match item {
-                Block::Text(p) => scan(0, p),
-                Block::Row(cells) => {
-                    for (i, p) in cells.iter().flatten().enumerate() {
-                        scan(i, p)
-                    }
-                }
-            }
+            let mut paragraph = 0;
+            item.visit(&mut |p| {
+                find.hits
+                    .extend(
+                        pattern
+                            .find_iter(&p.text)
+                            .take(2001 - find.hits.len())
+                            .map(|m| Hit {
+                                block,
+                                paragraph,
+                                range: m.range(),
+                            }),
+                    );
+                paragraph += 1;
+            });
             if find.hits.len() > 2000 {
                 break;
             }
@@ -189,6 +248,12 @@ impl Word {
                     .w_full()
                     .wrap_anywhere()
                     .selectable(true)
+                    .strikes(
+                        p.styles
+                            .iter()
+                            .filter(|(_, s)| s.strike)
+                            .map(|(r, _)| (r.start, r.end, Some(t.ink))),
+                    )
                     .spans(spans);
                 if let Some(find) = &self.find {
                     let first = find
@@ -227,28 +292,12 @@ impl Word {
             out
         };
         let inner = width - pad * 2.;
-        let content = match block {
-            Block::Text(p) => paragraph(p, inner, false),
-            Block::Row(cells) => {
-                let mut line = row().w_full();
-                for cell in cells {
-                    let mut box_ = col()
-                        .w(0.)
-                        .grow(1.)
-                        .padding(8.)
-                        .border(1., t.border)
-                        .gap(8.);
-                    for p in cell {
-                        box_ = box_.child(paragraph(p, inner / cells.len() as f32 - 16., true))
-                    }
-                    line = line.child(box_)
-                }
-                if !matches!(self.blocks.get(index + 1), Some(Block::Row(_))) {
-                    line = line.pb(15.)
-                }
-                line
-            }
-        };
+        let mut content = block.render(t, inner, false, &mut paragraph);
+        if matches!(block, Block::Row(_))
+            && !matches!(self.blocks.get(index + 1), Some(Block::Row(_)))
+        {
+            content = content.pb(15.)
+        }
         col()
             .w_full()
             .fill(t.surface)
@@ -270,21 +319,7 @@ impl Word {
             .h(0.)
             .grow(1.)
             .fill(t.under)
-            .child(
-                row()
-                    .h(31.)
-                    .w_full()
-                    .center_y()
-                    .px(16.)
-                    .fill(t.surface)
-                    .child(label(
-                        "Word document · Read-only preview",
-                        12.,
-                        400.,
-                        t.secondary,
-                    )),
-            )
-            .child(el().w_full().h(1.).fill(t.border));
+            .child(toolbar(t));
         let mut root = root.child(
             col()
                 .key(page_key(modal))

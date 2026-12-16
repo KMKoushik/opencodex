@@ -6,6 +6,25 @@ pub mod glyph {
 pub fn symbol(svg: &'static rune::Icon, size: f32, color: Color) -> El {
     rune::icon(svg, size).color(color)
 }
+pub fn preview_error(
+    t: Theme,
+    message: &str,
+    retry: impl Fn(&mut crate::State, &mut rune::Tx) + 'static,
+) -> El {
+    rune::col()
+        .w_full()
+        .role("alert")
+        .gap(8.)
+        .padding(16.)
+        .child(label(message, 13., 400., t.error).w_full().wrap_anywhere())
+        .child(
+            t.button("preview-retry", "Retry")
+                .w(54.)
+                .fill(t.selected)
+                .child(label("Retry", 13., 500., t.ink))
+                .on_press(retry),
+        )
+}
 
 /// Default light/dark output of apps/web/src/features/theme/theme.ts deriveTokens.
 #[derive(Clone, Copy)]

@@ -169,7 +169,7 @@ thread at startup, also useful with `--snap`.
   page number, use the arrows, zoom, rotate or download the original. Rasterization
   runs one page at a time, with a 48 MiB cache target and a 64 MiB input limit.
   The virtual DOCX preview
-  supports headings, styled runs, lists, simple tables, embedded raster images
+  supports headings, styled runs, lists, nested tables, embedded raster images
   and ⌘F. It reflows content rather than reproducing Word's print layout.
   Video, PDF and large image streaming require the gateway's local-file support.
   Text files open directly in Rune Kit’s code editor up to the gateway’s 2 MiB
