@@ -101,7 +101,9 @@ thread at startup, also useful with `--snap`.
   Text files open directly in Rune Kit’s code editor up to the gateway’s 2 MiB
   limit. Use ⌘F to search the file, Return to advance, and Escape to return to
   the selection. Drag the gutter or press ⇧⌘M to comment on a line range.
-  ⌘S saves against the original gateway version. Up to eight unsaved file
+  ⌘S saves against the original gateway version. Workspace events refresh the
+  active tree and changed document. A dot marks unsaved tabs; if the disk
+  version changes, the editor preserves your work. Up to eight unsaved file
   edits live in memory. Draft text, attachments, mentions, model preferences and local
   appearance are saved in `~/Library/Application Support/dev.opencodex.rune/workspace.json`
   (private mode, 128 MiB limit). `OPENCODEX_RUNE_HOME` redirects that directory;
@@ -139,3 +141,6 @@ thread at startup, also useful with `--snap`.
   and revocation routes. Turn on notifications per event in General in the
   bundled macOS app. The offscreen renderer never requests notification access.
   Live OS delivery and pairing with an external device need separate verification.
+
+For an isolated offscreen event test, `OPENCODEX_RUNE_LIVE_SNAP=1` enables the
+gateway SSE subscription during `--snap`. Normal snapshots use initial reads only.

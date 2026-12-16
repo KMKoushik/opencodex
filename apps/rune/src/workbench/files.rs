@@ -2,11 +2,51 @@ use super::*;
 use rune::{TextEdit, Tx, el, text_input};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::{Duration, Instant},
 };
 pub(super) mod diff;
 pub(super) mod preview;
 pub(super) use preview::Document;
+
+// A checkout can emit thousands of filesystem events. The SSE reader only
+// wakes the UI for the first relevant one in each batch.
+const TREE: u8 = 1;
+const DOCUMENT: u8 = 2;
+#[derive(Default)]
+pub struct FileEvents {
+    active: RwLock<Option<(String, Option<String>)>>,
+    pending: AtomicU8,
+}
+impl FileEvents {
+    pub(super) fn clear(&self) {
+        let mut active = self.active.write().unwrap();
+        *active = None;
+        self.pending.store(0, Ordering::Release);
+    }
+    pub fn changed(&self, directory: Option<&str>, file: Option<&str>) -> bool {
+        let active = self.active.read().unwrap();
+        let Some((dir, path)) = active.as_ref() else {
+            return false;
+        };
+        if directory.is_some_and(|d| d != dir) {
+            return false;
+        }
+        let document = path.as_ref().is_some_and(|p| {
+            file.is_none_or(|name| {
+                let name = std::path::Path::new(name);
+                name.strip_prefix(dir).unwrap_or(name) == std::path::Path::new(p)
+            })
+        });
+        self.pending.fetch_or(
+            if document { TREE | DOCUMENT } else { TREE },
+            Ordering::AcqRel,
+        ) == 0
+    }
+}
 
 impl Page {
     pub(super) fn workspace(&self) -> bool {
@@ -15,6 +55,8 @@ impl Page {
 }
 #[derive(Default)]
 pub struct Workspace {
+    due: Option<Instant>,
+    fallback: Option<Instant>,
     pub expanded_panel: bool,
     pub video_full: bool,
     annotate: bool,
@@ -242,6 +284,43 @@ impl Workspace {
     }
 }
 impl State {
+    pub fn poll_files(&mut self, tx: &mut Tx) -> bool {
+        if !self.panel.page.as_ref().is_some_and(Page::workspace) {
+            return false;
+        }
+        let f = &mut self.panel.files;
+        let now = Instant::now();
+        if self.stream.offline {
+            let fallback = *f.fallback.get_or_insert(now + Duration::from_secs(15));
+            if now >= fallback {
+                f.fallback = None;
+                self.stream.files.changed(None, None);
+            }
+            tx.wake_after(fallback.saturating_duration_since(now));
+        } else {
+            f.fallback = None
+        }
+        if self.stream.files.pending.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let due = *f.due.get_or_insert(now + Duration::from_millis(500));
+        if now < due {
+            tx.wake_after(due - now);
+            return false;
+        }
+        // An outstanding read will wake us. Don't supersede it continually
+        // during an agent's write loop or a large tree might never land.
+        if f.read.is_busy() || self.panel_read.is_busy() || self.edits.saving() {
+            return false;
+        }
+        f.due = None;
+        let bits = self.stream.files.pending.swap(0, Ordering::AcqRel);
+        self.load_tree(true);
+        if bits & DOCUMENT != 0 {
+            self.load_document();
+        }
+        true
+    }
     fn load_tree(&mut self, reset: bool) {
         let f = &mut self.panel.files;
         f.error = None;
@@ -319,6 +398,11 @@ impl State {
     }
     pub(super) fn show_workspace(&mut self, page: Page, entering: bool) {
         let dir = self.directory().unwrap_or_default().to_owned();
+        let path = match &page {
+            Page::Document(path, _) => Some(path.clone()),
+            _ => None,
+        };
+        *self.stream.files.active.write().unwrap() = Some((dir.clone(), path));
         let f = &mut self.panel.files;
         let changes = matches!(page, Page::Changes | Page::Document(_, true));
         if f.directory != dir {
@@ -365,10 +449,15 @@ impl State {
         };
         let f = &self.panel.files;
         let (dir, mode, full) = (f.directory.clone(), f.mode(), f.full);
+        let version = self.edits.visible_version().map(str::to_owned);
         self.latest(
             |s| &s.panel_read,
             move |api| preview::load(api, &dir, &path, diff, mode, full),
-            |s, res| {
+            move |s, res| {
+                if s.edits.saving() || s.edits.visible_version() != version.as_deref() {
+                    s.stream.files.changed(None, None);
+                    return;
+                }
                 s.panel.revision += 1;
                 if let Ok(Document::Text(draft)) = res {
                     if let Some(Page::Document(path, false)) = &s.panel.page {
@@ -377,6 +466,17 @@ impl State {
                         s.panel.data = None;
                     }
                     return;
+                }
+                if s.edits.active() {
+                    let message = res
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .unwrap_or("This file is no longer text.");
+                    if s.edits.retain_unsaved(message) {
+                        return;
+                    }
+                    s.edits.hide()
                 }
                 s.panel.data = Some(res.map(|doc| Content::Document(Box::new(doc))));
                 if let Some(Document::Video(player)) = s.document() {
@@ -605,6 +705,18 @@ fn header(s: &State, t: Theme) -> El {
         if f.preview.as_ref() == Some(page) {
             title = title.font(TextStyle::new(12., 400.).italic())
         }
+        let dirty = matches!(page,Page::Document(path,false) if s.edits.dirty(&f.directory,path));
+        let close_key = format!("close-file-{i}");
+        let close = if dirty {
+            t.button(&close_key, "Close file · Unsaved edits")
+                .center()
+                .px(0.)
+                .child(el().size(8., 8.).radius(4.).fill(t.ink))
+        } else {
+            t.icon(&close_key, "Close file", &glyph::Cancel01)
+        }
+        .size(23., 24.)
+        .on_press(move |s: &mut State| s.close_tab(i));
         tabs = tabs.child(
             tab.child(
                 t.button(&format!("file-tab-{i}"), page.title())
@@ -631,11 +743,7 @@ fn header(s: &State, t: Theme) -> El {
                         }
                     }),
             )
-            .child(
-                t.icon(&format!("close-file-{i}"), "Close file", &glyph::Cancel01)
-                    .size(23., 24.)
-                    .on_press(move |s: &mut State| s.close_tab(i)),
-            ),
+            .child(close),
         )
     }
     row()

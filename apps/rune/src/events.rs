@@ -10,16 +10,23 @@ use std::{
 #[derive(Default)]
 pub struct Stream {
     selected: Arc<RwLock<(String, Option<String>)>>,
+    pub files: Arc<crate::workbench::FileEvents>,
     pub offline: bool,
 }
 #[derive(Deserialize)]
 struct Event {
     #[serde(rename = "type")]
     kind: String,
+    location: Option<Location>,
     data: Data,
 }
 #[derive(Deserialize)]
+struct Location {
+    directory: Option<String>,
+}
+#[derive(Deserialize)]
 struct Data {
+    file: Option<String>,
     form: Option<Form>,
     #[serde(rename = "sessionID")]
     session: Option<String>,
@@ -119,6 +126,7 @@ impl State {
     pub fn listen(&mut self) {
         let url = format!("{}/api/events", self.api.as_ref().unwrap().origin);
         let selected = self.stream.selected.clone();
+        let files = self.stream.files.clone();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -131,7 +139,7 @@ impl State {
             loop {
                 if let Ok(response) = agent.get(&url).call() {
                     let reader = BufReader::new(response.into_body().into_reader());
-                    if !read(reader, &selected, &tx, &wake) {
+                    if !read(reader, &selected, &files, &tx, &wake) {
                         return;
                     }
                 }
@@ -256,6 +264,7 @@ impl State {
 fn read(
     mut input: impl BufRead,
     selected: &RwLock<(String, Option<String>)>,
+    files: &crate::workbench::FileEvents,
     tx: &SyncSender<Update>,
     wake: &Waker,
 ) -> bool {
@@ -287,6 +296,7 @@ fn read(
                     s.sync_canvas(None, "reconnect");
                     s.refresh_apps();
                     s.children.invalidate(None);
+                    s.stream.files.changed(None, None);
                 }
                 s.invalidate()
             }),
@@ -316,6 +326,18 @@ fn read(
                 let Ok(mut event) = serde_json::from_str::<Event>(body) else {
                     continue;
                 };
+                if matches!(
+                    event.kind.as_str(),
+                    "filesystem.changed" | "vcs.branch.updated"
+                ) {
+                    if files.changed(
+                        event.location.as_ref().and_then(|l| l.directory.as_deref()),
+                        event.data.file.as_deref(),
+                    ) {
+                        wake()
+                    }
+                    continue;
+                }
                 if event.data.session.is_none()
                     && let Some(form) = event.data.form.take()
                 {

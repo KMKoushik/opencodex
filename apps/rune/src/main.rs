@@ -156,7 +156,9 @@ impl State {
                     s.sidebar.restore(&s.prefs);
                     s.sidebar.focused = focused;
                     s.sync_sidebar();
-                    if !s.headless {
+                    if !s.headless
+                        || std::env::var("OPENCODEX_RUNE_LIVE_SNAP").as_deref() == Ok("1")
+                    {
                         s.listen();
                     }
                     if let Some(thread) = selected {
@@ -356,6 +358,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        changed |= self.poll_files(tx);
         changed |= self.poll_children(tx);
         self.poll_sidebar(tx);
         changed |= self.poll_board(tx);

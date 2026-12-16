@@ -57,6 +57,26 @@ impl Draft {
     }
 }
 impl Edits {
+    pub fn dirty(&self, dir: &str, path: &str) -> bool {
+        self.drafts
+            .iter()
+            .any(|((d, p), draft)| p == path && d == dir && draft.revision != 0)
+    }
+    pub fn visible_version(&self) -> Option<&str> {
+        Some(&self.drafts[self.visible.as_ref()?].version)
+    }
+    pub fn saving(&self) -> bool {
+        self.visible.as_ref().is_some_and(|k| self.drafts[k].saving)
+    }
+    pub fn retain_unsaved(&mut self, message: &str) -> bool {
+        let d = self.current();
+        if d.revision == 0 {
+            return false;
+        }
+        d.preview = false;
+        d.error = Some(message.to_owned());
+        true
+    }
     pub fn active(&self) -> bool {
         self.visible.is_some()
     }
@@ -148,6 +168,7 @@ impl State {
                 match res {
                     Err(e) => d.error = Some(e),
                     Ok(version) => {
+                        s.stream.files.changed(Some(&key.0), Some(&key.1));
                         d.version = version;
                         d.stale = false;
                         if revision == d.revision {
@@ -473,7 +494,9 @@ pub fn view(s: &State, t: Theme) -> El {
     let notice = if limit {
         Some("Save or discard an open edit before editing another file (8-file limit).")
     } else if d.stale {
-        Some("The disk version changed. Copy your edits or discard them to load the new version.")
+        Some(
+            "The disk version changed. Your unsaved edits are kept here. Copy them or discard to load the new version.",
+        )
     } else {
         d.error.as_deref()
     };
@@ -484,7 +507,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 .wrap()
                 .font(TextStyle::new(12., 400.))
                 .padding(8.)
-                .color(t.error),
+                .color(if d.stale { t.muted } else { t.error }),
         )
     }
     let mut field = CodeEditor::new(&d.text)
