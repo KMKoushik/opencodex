@@ -20,7 +20,29 @@ Append `-- --snap /tmp/rune.png --scale 1` for an offscreen frame. Snapshot mode
 waits for initial reads; interactive launch does them on a worker. The binary expects
 the source tree and installed dependencies. See [PLAN.md](PLAN.md) for parity work.
 
-Click a thread or use **+** beside a project. A new conversation is created on
+Open a folder with ⌘O or search threads with ⌘K. Click a thread or use **+**
+beside a project. A new conversation is created on
 first send. Return sends, Shift+Return inserts a line. Click the model or thinking
 level to change the next prompt. `OPENCODEX_SESSION=ses_…` opens a specific
 thread at startup, also useful with `--snap`.
+
+## Development scope
+
+- The right rail opens details and subagent transcripts, files, working changes,
+  terminals, browser, side chats, session canvases and settings. Escape closes the
+  panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
+- Text previews and diffs render visible lines only. Files up to 128 KiB can be
+  edited. ⌘S saves against the original gateway version. Unsaved file edits,
+  chat drafts and the appearance override live in memory until the app exits.
+- A terminal connects only while selected. Click its screen to type. Leaving the
+  panel detaches; use `exit` in the shell to end it. This is a plain-text, 80×24
+  Ghostty VT view with basic keys, not a complete terminal emulator UI. The first
+  build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
+- The browser accepts HTTP(S) addresses. Canvas previews use saved data without
+  writes, server calls or task actions. These two WebKit surfaces require a live
+  macOS window; `--snap` can show the controls and canvas source instead.
+- Usage periods use UTC. The gateway may decline plan limits for an externally
+  configured OpenCode service. Appearance follows macOS until changed in settings.
+
+This is a source-tree client. Packaging, updates, remote pairing, notifications,
+attachment and form workflows, and full web feature parity are still pending.

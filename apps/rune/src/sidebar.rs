@@ -144,6 +144,52 @@ impl Sidebar {
     }
 }
 impl State {
+    pub fn register_project(&mut self, project: Project) -> usize {
+        if let Some(index) = self
+            .sidebar
+            .projects
+            .iter()
+            .position(|p| p.id == project.id)
+        {
+            self.sidebar.groups[index].open = true;
+            self.sidebar.rebuild();
+            return index;
+        }
+        let index = self.sidebar.projects.len();
+        self.sidebar.projects.push(project);
+        self.sidebar.groups.push(Group {
+            open: true,
+            ..Group::default()
+        });
+        self.sidebar.rebuild();
+        index
+    }
+    pub fn refresh_threads(&mut self) {
+        let i = self.project;
+        let Some(group) = self.sidebar.groups.get_mut(i) else {
+            return;
+        };
+        if group.loading {
+            return;
+        }
+        group.loading = true;
+        let id = self.sidebar.projects[i].id.clone();
+        self.request(
+            move |api| page(api, &id, None),
+            move |s, result| {
+                let g = &mut s.sidebar.groups[i];
+                g.loading = false;
+                match result {
+                    Ok(page) => {
+                        g.page = Some(page);
+                        g.error = None
+                    }
+                    Err(error) => g.error = Some(error),
+                }
+                s.sidebar.rebuild()
+            },
+        )
+    }
     fn expand(&mut self, i: usize, toggle: bool) {
         let group = &mut self.sidebar.groups[i];
         if toggle {
@@ -166,11 +212,7 @@ impl State {
                 match result {
                     Ok(mut next) => {
                         if let Some(prev) = &mut group.page {
-                            prev.next = if next.sessions.is_empty() {
-                                None
-                            } else {
-                                next.next
-                            };
+                            prev.next = next.next;
                             prev.sessions.append(&mut next.sessions);
                         } else {
                             group.page = Some(next)
@@ -303,14 +345,35 @@ pub fn view(s: &State, t: Theme) -> El {
                 .center_y()
                 .child(el().size(26., 26.).pixels(&s.logo))
                 .child(label("open", 18., 800., t.muted).pl(8.))
-                .child(label("codex", 18., 800., t.ink)),
+                .child(label("codex", 18., 800., t.ink))
+                .child(spacer())
+                .child(
+                    t.button("search", "Search threads")
+                        .help("Search threads  ⌘K")
+                        .child(label("Search", 13., 500., t.secondary))
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(false, tx)),
+                ),
         )
         .child(
             row()
                 .h(36.)
+                .w_full()
                 .px(10.)
                 .center_y()
-                .child(label("Projects", 12., 550., t.muted)),
+                .child(label("Projects", 12., 550., t.muted))
+                .child(spacer())
+                .child(
+                    t.button("refresh-threads", "Refresh current project")
+                        .help("Refresh current project")
+                        .child(label("↻", 15., 450., t.secondary))
+                        .on_press(State::refresh_threads),
+                )
+                .child(
+                    t.button("open-project", "Open project")
+                        .help("Open project  ⌘O")
+                        .child(label("+", 16., 500., t.secondary))
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
+                ),
         )
         .child(
             col()

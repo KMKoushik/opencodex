@@ -122,6 +122,7 @@ impl State {
                 self.chat.active = true;
                 self.invalidate()
             }
+            ty if ty.starts_with("permission.") => self.load_permissions(),
             "session.execution.succeeded"
             | "session.execution.failed"
             | "session.step.ended"
@@ -163,6 +164,8 @@ fn read(
                     s.stream.offline = false;
                     s.chat.clear_overlay();
                     s.load_models();
+                    s.load_permissions();
+                    s.refresh_threads();
                 }
                 s.invalidate()
             }),

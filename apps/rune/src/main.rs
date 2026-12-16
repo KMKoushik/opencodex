@@ -1,11 +1,15 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod browser;
 mod chat;
 mod composer;
+mod editor;
 mod events;
 mod sidebar;
+mod terminal;
 mod theme;
+mod workbench;
 
 use api::{Api, Result, Sidecar};
 use rune::{App, AppSpec, Cx, El, Pixels, Tx, Waker, col, el, row};
@@ -15,6 +19,14 @@ use theme::*;
 
 type Update = Box<dyn FnOnce(&mut State) + Send>;
 struct State {
+    edits: editor::Edits,
+    browser: Option<browser::Browser>,
+    terminal: Option<terminal::Session>,
+    panel: workbench::Panel,
+    panel_read: rune::Latest<Update>,
+    parent: Option<Thread>,
+    child_reader: bool,
+    dark: Option<bool>,
     chat: chat::Chat,
     drafts: composer::Drafts,
     stream: events::Stream,
@@ -42,6 +54,14 @@ impl State {
             rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/calico-96.png"))
                 .unwrap();
         let mut s = Self {
+            edits: Default::default(),
+            browser: None,
+            terminal: None,
+            panel: Default::default(),
+            panel_read: Default::default(),
+            parent: None,
+            dark: None,
+            child_reader: false,
             chat: Default::default(),
             drafts: Default::default(),
             stream: Default::default(),
@@ -155,16 +175,21 @@ impl State {
         });
     }
     fn open(&mut self, i: usize, thread: Thread) {
+        self.parent = None;
+        self.child_reader = false;
         self.project = i;
         self.thread = Some(thread);
         self.navigate();
     }
     fn new_thread(&mut self, i: usize) {
+        self.parent = None;
+        self.child_reader = false;
         self.thread = None;
         self.project = i;
         self.navigate();
     }
     fn navigate(&mut self) {
+        self.close_panel();
         self.generation += 1;
         self.snapshot.cancel();
         self.models.cancel();
@@ -177,6 +202,7 @@ impl State {
                 .unwrap_or_else(|| format!("new:{}", self.project)),
         );
         self.select_stream();
+        self.load_permissions();
         if catalog.valid(self.directory()) {
             self.chat.catalog = catalog
         } else {
@@ -185,10 +211,18 @@ impl State {
         self.refresh();
     }
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
-        let mut changed = false;
-        for update in [self.snapshot.take(), self.models.take()]
-            .into_iter()
-            .flatten()
+        let mut changed = self.terminal.as_mut().is_some_and(terminal::Session::poll);
+        if let Some(browser) = &mut self.browser {
+            changed |= browser.poll(tx, self.wake.clone())
+        }
+        for update in [
+            self.snapshot.take(),
+            self.models.take(),
+            self.panel_read.take(),
+            self.chat.permissions.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             update(self);
             changed = true;
@@ -208,8 +242,17 @@ impl State {
     }
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
+    let dark = s.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::new(dark);
+    let available = cx.window_size().0;
+    let hide = s.hidden || (available < 800. && s.panel.active());
+    let space = available - if hide { 0. } else { 301. };
+    let panel_width = if s.panel.active() {
+        (space * 0.44).clamp(340., 720.)
+    } else {
+        0.
+    };
+    let compact = space - panel_width < 400.;
     let mut root = row().w_full().h_full().fill(t.surface);
     let mut bar = row()
         .h(40.)
@@ -218,7 +261,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(12.)
         .px(20.)
         .window_drag();
-    if s.hidden {
+    if hide {
         bar = bar.pl(84.).child(
             t.button("show-sidebar", "Show sidebar")
                 .child(label("◧", 18., 500., t.ink))
@@ -240,6 +283,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .as_ref()
         .map(|v| v.title.as_str())
         .unwrap_or(project);
+    if let Some(parent) = &s.parent {
+        let parent = parent.clone();
+        bar = bar.child(
+            t.button("main-chat", "Return to main chat")
+                .child(label("‹  Main chat", 13., 500., t.secondary))
+                .on_press(move |s: &mut State| s.open(s.project, parent.clone())),
+        );
+    }
     bar = bar.child(label(title, 14., 600., t.ink)).child(spacer());
     let mut center = col().w_full().grow(1.).center().gap(12.).px(40.);
     if let Some(error) = &s.error {
@@ -250,7 +301,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(State::connect),
         );
     } else if s.api.is_some() && !s.sidebar.projects.is_empty() {
-        let width = (cx.window_size().0 - if s.hidden { 0. } else { 301. } - 48.).clamp(160., 768.);
+        let width = (space - panel_width - 48. - 44.).clamp(160., 768.);
         center = chat::view(s, t, dark, width);
     } else {
         center = center
@@ -270,7 +321,28 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 t.muted,
             ));
     }
-    root.child(col().w(0.).grow(1.).h_full().child(bar).child(center))
+    if !compact || !s.panel.active() {
+        root = root.child(
+            col()
+                .key("conversation")
+                .w(0.)
+                .grow(1.)
+                .h_full()
+                .child(bar)
+                .child(center),
+        );
+    }
+    if s.panel.active() {
+        root = root.child(workbench::panel(
+            s,
+            t,
+            if compact { space - 44. } else { panel_width },
+        ));
+    }
+    if s.api.is_some() {
+        root = root.child(workbench::rail(s, t))
+    }
+    root
 }
 fn main() {
     let mut spec = AppSpec::new("OpenCodex", (1280., 800.), State::new, view);
@@ -281,6 +353,22 @@ fn main() {
         }
     });
     spec.poll = Some(State::poll);
+    spec.on_key = Some(|s, e, tx| {
+        if tx.key_repeat() {
+            return false;
+        }
+        match e.key {
+            rune::Key::Command('n') if s.directory().is_some() => s.new_thread(s.project),
+            rune::Key::Command('b') => s.hidden = !s.hidden,
+            rune::Key::Command('k') => s.lookup(false, tx),
+            rune::Key::Command('o') => s.lookup(true, tx),
+            rune::Key::Command('s') if s.edits.active() => s.save_file(),
+            rune::Key::Command(',') if s.api.is_some() => s.toggle(workbench::Page::Settings),
+            rune::Key::Escape if s.panel.active() => s.close_panel(),
+            _ => return false,
+        }
+        true
+    });
     App::new(spec)
         .titlebar(rune::Titlebar::new(40.))
         .chrome(rune::Chrome {

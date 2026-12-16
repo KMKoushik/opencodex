@@ -87,6 +87,13 @@ impl Api {
                 .send_json(body),
         )
     }
+    pub fn save_file(&self, body: Value) -> Result<Value> {
+        decode(
+            self.agent
+                .put(format!("{}/api/workspace/file", self.origin))
+                .send_json(body),
+        )
+    }
 }
 
 fn decode<T: DeserializeOwned>(

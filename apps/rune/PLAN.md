@@ -2,10 +2,10 @@
 
 Experimental macOS client, outside the Bun build and Electron release. One Rust workspace,
 feature modules first. Reference: [OpenCode desktop at edb8d03](https://github.com/anomalyco/opencode/tree/edb8d036c33e572cae937e0f689b848d2d6673a8/packages/desktop)
-(paths below relative to that directory). It pins Rune c0f4d22. Upstream f554b2e
-fails on macOS (`AdapterInfo.limit_bucket`), and the preceding window change
-duplicated `Clone` on `MacOsDisplayHandle`. Pin 0dedb52 immediately before both
-changes, including its renderer patches. No OpenCode desktop crate dependencies.
+(paths below relative to that directory). It pins Rune c0f4d22. The first two working
+increments used 0dedb52 because f554b2e failed on macOS (`AdapterInfo.limit_bucket`).
+The workbench moves every Rune and renderer pin to upstream's fix, 5ceff9cc.
+No OpenCode desktop crate dependencies.
 
 ## Sequence and parity map
 
@@ -36,6 +36,11 @@ changes, including its renderer patches. No OpenCode desktop crate dependencies.
    canvas frames with a validated host bridge. `updates` → `features/updater` and
    `docs/releasing.md`: separate app identity, signed Node payload and engine, verify
    signed bundles and update feed before considering a release.
+
+The development implementation uses ephemeral WebKit child views for the browser
+and read-only canvas previews, rather than bundling CEF. The existing gateway's
+opaque-origin frame runs the canvas with a single snapshot, following the iOS
+host pattern. See [README.md](README.md) for the current scope.
 
 ## Gates
 

@@ -59,10 +59,10 @@
 ││   └────────────────────────────────────────────────────────────────┘     │            └──────────────────────────┘
 ││                                                                          │
 ││   ┌────────────── NATIVE DESKTOP / apps/rune (DEV) ───────────────┐      │
-││   │ Rust + Rune; virtual threads and chat; in-memory drafts       │      │            ┌──── OPENCODE SQLITE ─────┐
-│└───┤ HTTP /api + SSE via a loopback Node gateway on a free port    │      │            │                          │
-│    │ Parent pipe closes → child unregisters and exits              │      └───────────▶│  Read-only local search  │
-└───▶│ Optional existing dev gateway stays externally owned          │                   │  + active usage sign-ins │
+││   │ Rune views + drafts; Ghostty VT; private WebKit children      │      │            ┌──── OPENCODE SQLITE ─────┐
+│└───┤ Loopback Node gateway: HTTP /api, SSE, visible PTY via WS     │      │            │                          │
+│    │ Pipe EOF → child exits; attached gateway stays running        │      └───────────▶│  Read-only local search  │
+└───▶│ Browser → HTTP(S); read-only canvas → sandboxed frame         │                   │  + active usage sign-ins │
      └───────────────────────────────────────────────────────────────┘                   └──────────────────────────┘
 
 

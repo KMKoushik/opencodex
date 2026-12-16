@@ -12,6 +12,10 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub struct Chat {
+    pub permissions: rune::Latest<crate::Update>,
+    pending: Option<Permission>,
+    deciding: bool,
+    permission_error: Option<String>,
     pub info: Value,
     pub catalog: Catalog,
     pub model: Option<Model>,
@@ -30,6 +34,13 @@ pub struct Chat {
     // Live parts exist only between their native start and a completed snapshot.
     live: HashMap<String, String>,
     locations: HashMap<String, usize>,
+}
+#[derive(serde::Deserialize)]
+struct Permission {
+    id: String,
+    action: String,
+    message: Option<String>,
+    resources: Vec<String>,
 }
 enum Kind {
     User,
@@ -197,6 +208,48 @@ impl Chat {
     }
 }
 impl State {
+    pub fn load_permissions(&mut self) {
+        if self.thread.is_none() {
+            return;
+        }
+        let path = format!("/sessions/{}/permissions", self.drafts.key);
+        self.latest(
+            |s| &s.chat.permissions,
+            move |api| api.get::<Vec<Permission>>(&path, &[]),
+            |s, res| match res {
+                Ok(pending) => {
+                    s.chat.pending = pending.into_iter().next();
+                    s.chat.permission_error = None
+                }
+                Err(e) => s.chat.permission_error = Some(e),
+            },
+        );
+    }
+    fn decide(&mut self, id: &str, decision: &str) {
+        if self.chat.deciding || self.chat.pending.as_ref().is_none_or(|p| p.id != id) {
+            return;
+        }
+        self.chat.deciding = true;
+        let generation = self.generation;
+        let path = format!("/sessions/{}/permissions/{id}", self.drafts.key);
+        let input = serde_json::json!({"decision":decision});
+        self.request(
+            move |api| api.post(&path, input),
+            move |s, res| {
+                if generation != s.generation {
+                    return;
+                }
+                s.chat.deciding = false;
+                match res {
+                    Ok(_) => {
+                        s.chat.pending = None;
+                        s.load_permissions()
+                    }
+                    Err(e) => s.chat.permission_error = Some(e),
+                }
+            },
+        )
+    }
     pub fn refresh(&mut self) {
         let Some(thread) = &self.thread else { return };
         if self.chat.loading {
@@ -230,6 +283,7 @@ impl State {
                             }
                             t.updated = info["time"]["updated"].as_i64().unwrap_or(t.updated);
                             if t.title != old_title
+                                && !s.child_reader
                                 && !info["metadata"]["opencodexSideChat"].is_object()
                             {
                                 s.sidebar.upsert(s.project, t.clone())
@@ -439,7 +493,67 @@ pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
                 .on_press(State::refresh),
         )
     }
-    center = center.child(composer::view(s, t, width));
+    if let Some(e) = &c.permission_error {
+        center = center.child(
+            t.button("retry-access", "Refresh permissions")
+                .w(width)
+                .child(label(
+                    &format!("Retry permissions · {e}"),
+                    13.,
+                    450.,
+                    t.error,
+                ))
+                .on_press(State::load_permissions),
+        )
+    }
+    if let Some(request) = &c.pending {
+        let mut actions = row().w_full().center_y().gap(6.);
+        for (id, name) in [("once", "Allow once"), ("reject", "Reject")] {
+            let key = request.id.clone();
+            actions = actions.child(
+                t.button(id, name)
+                    .child(label(name, 13., 500., t.ink))
+                    .on_press(move |s: &mut State| s.decide(&key, id)),
+            )
+        }
+        let description = format!(
+            "{}\n{}",
+            request.message.as_deref().unwrap_or_default(),
+            request.resources.join("\n")
+        );
+        center = center.child(
+            col()
+                .key(format!("permission-{}", request.id))
+                .w(width)
+                .padding(12.)
+                .fill(t.elevated)
+                .radius(12.)
+                .child(label(&request.action, 14., 600., t.ink))
+                .child(
+                    col()
+                        .key("resources")
+                        .w_full()
+                        .max_h(128.)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(
+                            text(description)
+                                .w_full()
+                                .wrap()
+                                .selectable(true)
+                                .font(TextStyle::new(13., 400.).mono())
+                                .color(t.secondary),
+                        ),
+                )
+                .child(actions),
+        )
+    }
+    if s.child_reader {
+        center = center.child(label("Subagent · Read only", 13., 450., t.muted))
+    } else {
+        center = center.child(composer::view(s, t, width));
+    }
     if s.thread.is_none() {
         center = center.child(spacer().key("below"))
     }

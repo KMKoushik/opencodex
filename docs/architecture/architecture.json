@@ -113,10 +113,10 @@
       "color": "#7bb8ff",
       "align": "left",
       "lines": [
-        "Rust + Rune; virtual threads and chat; in-memory drafts",
-        "HTTP /api + SSE via a loopback Node gateway on a free port",
-        "Parent pipe closes → child unregisters and exits",
-        "Optional existing dev gateway stays externally owned"
+        "Rune views + drafts; Ghostty VT; private WebKit children",
+        "Loopback Node gateway: HTTP /api, SSE, visible PTY via WS",
+        "Pipe EOF → child exits; attached gateway stays running",
+        "Browser → HTTP(S); read-only canvas → sandboxed frame"
       ]
     },
     {
