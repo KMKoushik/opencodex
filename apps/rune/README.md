@@ -67,10 +67,12 @@ thread at startup, also useful with `--snap`.
   appearance are saved in `~/Library/Application Support/dev.opencodex.rune/workspace.json`
   (private mode, 128 MiB limit). `OPENCODEX_RUNE_HOME` redirects that directory;
   offscreen runs disable persistence unless it is explicitly set.
-- A terminal connects only while selected. Click its screen to type. Leaving the
-  panel detaches; use `exit` in the shell to end it. This is a plain-text, 80×24
-  Ghostty VT view with basic keys, not a complete terminal emulator UI. The first
+- ⌘J opens a resizable terminal drawer (bottom or right under Appearance).
+  Ghostty VT decodes styles, graphemes, cursor position and scrollback and
+  encodes special keys and paste. Hiding the drawer or switching tabs detaches
+  without ending the shell. Closing a terminal tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
+  Mouse reporting and graphical terminal protocols are not implemented.
 - The browser accepts HTTP(S) addresses. Canvas previews use saved data without
   writes, server calls or task actions. These two WebKit surfaces require a live
   macOS window; `--snap` can show the controls and canvas source instead.

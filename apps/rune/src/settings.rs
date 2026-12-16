@@ -51,6 +51,7 @@ impl State {
             return;
         }
         self.close_panel();
+        self.hide_terminal();
         self.settings = Settings {
             section,
             version: self.settings.version + 1,
@@ -283,8 +284,14 @@ impl State {
                 self.hidden = false;
                 tx.focus_when_shown("new-thread", true)
             }
+            "tab.close"
+                if self.terminal.visible
+                    && (tx.focused() == Some("terminal") || !self.panel.active()) =>
+            {
+                self.close_terminal()
+            }
             "tab.close" if self.panel.active() => self.close_panel(),
-            "terminal.toggle" if self.directory().is_some() => self.toggle(Page::Terminals),
+            "terminal.toggle" if self.directory().is_some() => self.toggle_terminal(),
             "find.open"
                 if self.thread.is_some() && !self.panel.active() && self.board.title.is_none() =>
             {

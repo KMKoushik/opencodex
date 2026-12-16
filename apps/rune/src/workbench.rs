@@ -16,7 +16,6 @@ pub enum Page {
     Browser,
     Canvas(String, String),
     Terminals,
-    Terminal(String, String),
     Details,
     Files(String),
     Changes,
@@ -35,7 +34,6 @@ impl Page {
             Self::Browser => "Browser",
             Self::Canvas(_, title) => title,
             Self::Terminals => "Terminals",
-            Self::Terminal(_, name) => name,
             Self::Details => "Session details",
             Self::Files(path) if path.is_empty() => "Files",
             Self::Files(path) | Self::Document(path, _) | Self::Source(_, path) => path,
@@ -47,7 +45,6 @@ impl Page {
     fn back(&self) -> Option<Self> {
         match self {
             Self::Children(_) => Some(Self::Details),
-            Self::Terminal(..) => Some(Self::Terminals),
             Self::Document(_, true) => Some(Self::Changes),
             Self::Document(path, false) | Self::Files(path) if !path.is_empty() => {
                 let folder = path
@@ -136,19 +133,7 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
             Ok(Content::List(entries))
         }
         Page::Browser | Page::Canvas(..) => unreachable!(),
-        Page::Terminals => {
-            let mut entries = vec![];
-            for v in list(api, "/terminals", &[directory])? {
-                let name = string(&v, "title")?;
-                entries.push(Link {
-                    target: Target::Page(Page::Terminal(string(&v, "id")?, name.clone())),
-                    name,
-                    note: string(&v, "status")?,
-                });
-            }
-            Ok(Content::List(entries))
-        }
-        Page::Terminal(..) => unreachable!(),
+        Page::Terminals => unreachable!(),
         Page::Details => unreachable!(),
         Page::Files(path) => {
             let mut entries = vec![];
@@ -378,7 +363,6 @@ impl State {
         self.panel.notice = None;
         self.edits.hide();
         self.browser = None;
-        self.terminal = None;
         self.panel_read.cancel();
         self.panel.page = None;
         self.panel.data = None;
@@ -391,6 +375,12 @@ impl State {
         }
     }
     pub fn show(&mut self, page: Page) {
+        if page == Page::Terminals {
+            return self.toggle_terminal();
+        }
+        if self.prefs.terminal_right && !matches!(page, Page::Actions | Page::Details) {
+            self.hide_terminal()
+        }
         self.close_panel();
         self.panel.revision += 1;
         self.panel.page = Some(page.clone());
@@ -427,18 +417,6 @@ impl State {
             return;
         }
         let dir = self.directory().unwrap_or_default().to_owned();
-        if let Page::Terminal(id, _) = page {
-            match crate::terminal::Session::connect(
-                self.api.as_ref().unwrap(),
-                &dir,
-                &id,
-                self.wake.clone(),
-            ) {
-                Ok(session) => self.terminal = Some(session),
-                Err(e) => self.panel.data = Some(Err(e.to_string())),
-            }
-            return;
-        }
         let id = self.drafts.key.clone();
         self.latest(
             |s| &s.panel_read,
@@ -474,31 +452,6 @@ impl State {
     pub fn side(&mut self, thread: crate::Thread) {
         self.parent = self.thread.replace(thread);
         self.navigate();
-    }
-    fn create_terminal(&mut self) {
-        if self.panel.creating {
-            return;
-        }
-        let Some(dir) = self.directory() else { return };
-        let path = format!("/terminals?{}", crate::terminal::query(dir));
-        self.panel.creating = true;
-        let revision = self.panel.revision;
-        self.request(
-            move |api| {
-                let v = api.post(&path, serde_json::json!({}))?;
-                Ok(Page::Terminal(string(&v, "id")?, string(&v, "title")?))
-            },
-            move |s, res| {
-                s.panel.creating = false;
-                if s.panel.revision != revision || s.panel.page != Some(Page::Terminals) {
-                    return;
-                }
-                match res {
-                    Ok(page) => s.show(page),
-                    Err(e) => s.panel.data = Some(Err(e)),
-                }
-            },
-        )
     }
     fn create_side(&mut self) {
         if self.panel.creating {
@@ -559,7 +512,7 @@ pub fn rail(s: &State, t: Theme) -> El {
             .size(36., 36.)
             .px(0.)
             .center();
-        if Some(&page) == s.panel.page.as_ref() {
+        if Some(&page) == s.panel.page.as_ref() || page == Page::Terminals && s.terminal.visible {
             button = button.fill(t.selected)
         }
         result = result.child(
@@ -931,25 +884,6 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
         }
         Page::Browser | Page::Canvas(..) if s.browser.is_some() => {
             return out.child(crate::browser::view(s, t));
-        }
-        Page::Terminals => {
-            out = out.child(
-                t.button("new-terminal", "New terminal")
-                    .child(label(
-                        if s.panel.creating {
-                            "Creating…"
-                        } else {
-                            "+  New terminal"
-                        },
-                        13.,
-                        500.,
-                        t.ink,
-                    ))
-                    .on_press(State::create_terminal),
-            )
-        }
-        Page::Terminal(..) if s.terminal.is_some() => {
-            return out.child(crate::terminal::view(s, t));
         }
         Page::Details => return crate::details::view(s, t).w(width),
         Page::Side => {

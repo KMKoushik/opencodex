@@ -776,6 +776,15 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                 .on_press(State::choose_files),
         )
         .child(spacer());
+    let narrow = width < 360.;
+    let bottom = if narrow {
+        Some(std::mem::replace(
+            &mut toolbar,
+            row().w_full().gap(4.).center_y(),
+        ))
+    } else {
+        None
+    };
     if s.thread.is_some() && width >= 430. {
         toolbar = toolbar.child(
             t.button("context", &s.context_label())
@@ -839,6 +848,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
             }),
         );
     }
+    let top = bottom.map(|b| std::mem::replace(&mut toolbar, b));
     let full = s.full();
     let name = if full { "Full access" } else { "Permissions" };
     let mut permission = t.button("access", name).gap(6.).child(symbol(
@@ -911,20 +921,21 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     if !d.files.is_empty() {
         card = card.child(attachments::chips(d, t))
     }
-    outer = outer.child(
-        card.child(
-            col()
-                .key("input-scroll")
-                .w_full()
-                .max_h(160.)
-                .px(5.)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(editor),
-        )
-        .child(toolbar),
+    card = card.child(
+        col()
+            .key("input-scroll")
+            .w_full()
+            .max_h(160.)
+            .px(5.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(editor),
     );
+    if let Some(top) = top {
+        card = card.child(top)
+    }
+    outer = outer.child(card.child(toolbar));
     if let Some(menu @ (Menu::Thinking | Menu::Model)) = s.drafts.menu {
         outer = outer.child(options(s, t, menu, width))
     } else if s.suggesting() {

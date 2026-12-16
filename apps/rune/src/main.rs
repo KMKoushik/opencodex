@@ -35,7 +35,7 @@ struct State {
     future: Vec<(usize, Option<Thread>)>,
     edits: editor::Edits,
     browser: Option<browser::Browser>,
-    terminal: Option<terminal::Session>,
+    terminal: terminal::Drawer,
     panel: workbench::Panel,
     panel_read: rune::Latest<Update>,
     parent: Option<Thread>,
@@ -83,7 +83,7 @@ impl State {
             hero: Pixels::from_rgba(hw, hh, hbytes),
             edits: Default::default(),
             browser: None,
-            terminal: None,
+            terminal: Default::default(),
             panel: Default::default(),
             panel_read: Default::default(),
             parent: None,
@@ -256,6 +256,9 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        if self.directory() != Some(&self.terminal.directory) {
+            self.hide_terminal()
+        }
         self.leave_settings();
         self.link_read.cancel();
         self.board = Default::default();
@@ -282,7 +285,7 @@ impl State {
         self.refresh();
     }
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
-        let mut changed = self.terminal.as_mut().is_some_and(terminal::Session::poll);
+        let mut changed = self.poll_terminal(tx);
         if let Some(browser) = &mut self.browser {
             changed |= browser.poll(tx, self.wake.clone())
         }
@@ -291,6 +294,7 @@ impl State {
             self.link_read.take(),
             self.models.take(),
             self.panel_read.take(),
+            self.terminal.read.take(),
             self.details.cost_read.take(),
             self.chat.permissions.take(),
             self.chat.form_read.take(),
@@ -327,15 +331,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.prefs.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::resolve(dark, &s.prefs);
     let available = cx.window_size().0;
-    let dock = s.panel.active() && !s.panel.popup();
+    let term = s.terminal.visible && !s.settings.active() && s.board.title.is_none();
+    let right = term && s.prefs.terminal_right;
+    let dock = s.panel.active() && !s.panel.popup() || right;
     let hide = !s.settings.active() && (s.hidden || (available < 800. && dock));
     let space = available - if hide { 0. } else { 301. };
     let panel_width = if dock {
-        (space * 0.44).clamp(340., 720.)
+        let preferred = if s.prefs.panel_width > 0 {
+            s.prefs.panel_width as f32
+        } else {
+            820.
+        };
+        preferred.clamp(340., (space - 320.).max(340.))
     } else {
         0.
     };
-    let compact = space - panel_width < 400.;
+    let compact = space - panel_width < 320.;
     let mut root = row().w_full().h_full().fill(t.surface);
     let mut bar = row()
         .h(40.)
@@ -386,9 +397,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return root;
     }
     if s.api.is_some() {
+        if space - panel_width < 460. {
+            bar = bar.gap(4.).px(10.)
+        }
         bar = bar
             .child(
                 row()
+                    .max_w(if space - panel_width < 460. {
+                        54.
+                    } else {
+                        220.
+                    })
+                    .shrink()
+                    .min_w(0.)
                     .center_y()
                     .gap(6.)
                     .child(symbol(&glyph::Folder01, 14., t.secondary))
@@ -460,8 +481,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 t.muted,
             ));
     }
+    let mut body = row().w_full().h(0.).grow(1.);
     if !compact || !dock {
-        root = root.child(
+        body = body.child(
             col()
                 .key("conversation")
                 .w(0.)
@@ -473,15 +495,60 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if dock {
-        root = root.child(workbench::panel(
-            s,
-            t,
-            if compact { space - 44. } else { panel_width },
-        ));
+        let width = if compact { space - 44. } else { panel_width };
+        body = body.child(if right {
+            terminal::view(s, t).w(width).h_full()
+        } else {
+            workbench::panel(s, t, width)
+        });
+        if !compact {
+            body = body.child(
+                el().absolute(space - width - 48., 0.)
+                    .w(8.)
+                    .h_full()
+                    .key("resize-panel")
+                    .cursor(rune::Cursor::ResizeColumn)
+                    .label("Resize workspace")
+                    .on_drag(move |s: &mut State, d, _| {
+                        if d.data == 0. {
+                            d.data = width
+                        }
+                        s.prefs.panel_width =
+                            (d.data - d.dx).clamp(340., (space - 320.).max(340.)) as u16
+                    }),
+            )
+        }
     }
     if s.api.is_some() && s.thread.is_some() {
-        root = root.child(workbench::rail(s, t))
+        body = body.child(workbench::rail(s, t))
     }
+    let mut workspace = col().h_full().w(0.).grow(1.).child(body);
+    if term && !right {
+        let max = (cx.window_size().1 * 0.6).max(140.);
+        let h = if s.prefs.terminal_height == 0 {
+            280.
+        } else {
+            s.prefs.terminal_height as f32
+        }
+        .clamp(140., max);
+        workspace = workspace.child(
+            terminal::view(s, t).w_full().h(h).child(
+                el().absolute(0., -4.)
+                    .w_full()
+                    .h(8.)
+                    .key("resize-terminal")
+                    .cursor(rune::Cursor::ResizeRow)
+                    .label("Resize terminal")
+                    .on_drag(move |s: &mut State, d, _| {
+                        if d.data == 0. {
+                            d.data = h
+                        }
+                        s.prefs.terminal_height = (d.data - d.dy).clamp(140., max) as u16
+                    }),
+            ),
+        );
+    }
+    root = root.child(workspace);
     if s.panel.popup() {
         let popover = if s.panel.details() {
             details::view(s, t)
@@ -527,6 +594,9 @@ fn main() {
     spec.on_key = Some(|s, e, tx| {
         if s.settings.active() {
             return s.settings_key(e, tx);
+        }
+        if tx.focused() == Some("terminal") && !e.mods.cmd {
+            return s.terminal_key(e, tx);
         }
         if s.form_key(e, tx) {
             return true;

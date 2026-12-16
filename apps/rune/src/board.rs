@@ -59,6 +59,7 @@ enum Write {
 impl State {
     pub fn board(&mut self, title: &'static str) {
         self.close_panel();
+        self.hide_terminal();
         if self.board.title != Some(title) {
             self.board = Board {
                 title: Some(title),

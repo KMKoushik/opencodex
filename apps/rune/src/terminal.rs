@@ -1,10 +1,12 @@
 use crate::{State, api::Api, theme::*};
 use ghostty_vt::{
-    fmt::{Formatter, FormatterOptions},
-    terminal::{Event, Options, Terminal},
+    key,
+    terminal::{Event, Mode, Options, ScrollViewport, Terminal},
 };
-use rune::{El, GrowthSpec, Key, ScrollSpec, TextStyle, Waker, col, text};
+use rune::{El, Key, ScrollSpec, TextStyle, Tx, Waker, col, el, row, text};
+mod screen;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use screen::{CH, CW, Screen};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -24,19 +26,30 @@ pub fn query(dir: &str) -> String {
 }
 // Output always reflects a complete VT screen; only the latest unpainted
 // snapshot is retained. Dropping the input sender detaches, leaving the PTY
-// owned by OpenCode, including when returning to the terminal picker.
+// owned by OpenCode, including when switching tabs.
 #[derive(Default)]
 struct Frame {
-    screen: Option<Vec<String>>,
+    screen: Option<Screen>,
     status: Option<String>,
 }
 type Mailbox = Arc<Mutex<Frame>>;
+enum Input {
+    Text(String),
+    Key(key::Key, key::Mods),
+    Paste(String),
+    Resize(u16, u16),
+    Scroll(usize),
+}
 pub struct Session {
-    input: SyncSender<String>,
+    input: SyncSender<Input>,
     notify: UnixStream,
     mailbox: Mailbox,
-    screen: Vec<String>,
-    version: u64,
+    screen: Screen,
+    size: (u16, u16),
+    wanted: (u16, u16),
+    resizing: bool,
+    scroll: Arc<std::sync::atomic::AtomicUsize>,
+    distance: usize,
     status: String,
 }
 impl Session {
@@ -65,8 +78,12 @@ impl Session {
             input,
             notify,
             mailbox,
-            screen: Vec::new(),
-            version: 0,
+            screen: Default::default(),
+            size: (0, 0),
+            wanted: (0, 0),
+            resizing: false,
+            scroll: Default::default(),
+            distance: 0,
             status: "Connecting…".into(),
         })
     }
@@ -74,7 +91,6 @@ impl Session {
         let frame = std::mem::take(&mut *self.mailbox.lock().unwrap());
         let changed = frame.screen.is_some() || frame.status.is_some();
         if let Some(screen) = frame.screen {
-            self.version += 1;
             self.screen = screen
         }
         if let Some(status) = frame.status {
@@ -82,11 +98,18 @@ impl Session {
         }
         changed
     }
+    fn send(&mut self, input: Input) {
+        if self.input.try_send(input).is_err() {
+            self.status = "Terminal input unavailable".into()
+        } else {
+            let _ = self.notify.write(&[1]);
+        }
+    }
 }
 fn run(
     origin: String,
     url: String,
-    input: Receiver<String>,
+    input: Receiver<Input>,
     mut listener: UnixStream,
     out: &Mailbox,
     wake: &Waker,
@@ -109,15 +132,61 @@ fn run(
     let mut vt = Terminal::new(Options {
         cols: 80,
         rows: 24,
-        max_scrollback: 64 * 1024,
+        max_scrollback: 5000,
     })?;
+    vt.set_scrollback_max_lines(Some(5000))?;
+    let mut render = screen::Render::new()?;
+    let mut encoder = key::Encoder::new()?;
+    let mut event = key::Event::new()?;
+    let mut distance = 0;
     let mut replay = true;
     let mut dirty = false;
     let mut last = Instant::now();
+    let mut first = true;
     loop {
         loop {
             match input.try_recv() {
-                Ok(data) => ws.send(Message::Text(data.into()))?,
+                Ok(input) => {
+                    let data = match input {
+                        Input::Resize(cols, rows) => {
+                            vt.resize(cols, rows, CW.round() as u32, CH as u32)?;
+                            dirty = true;
+                            first = true;
+                            continue;
+                        }
+                        Input::Scroll(n) => {
+                            distance = n;
+                            dirty = true;
+                            continue;
+                        }
+                        Input::Text(s) => s,
+                        Input::Paste(s) => {
+                            let mut bytes = s.into_bytes();
+                            let mut buf = vec![0; bytes.len() + 16];
+                            let len = ghostty_vt::paste::encode(
+                                &mut bytes,
+                                vt.mode(Mode::BRACKETED_PASTE)?,
+                                &mut buf,
+                            )?;
+                            buf.truncate(len);
+                            String::from_utf8(buf)?
+                        }
+                        Input::Key(k, mods) => {
+                            event
+                                .set_action(key::Action::Press)
+                                .set_key(k)
+                                .set_mods(mods);
+                            let mut buf = Vec::with_capacity(32);
+                            encoder
+                                .set_options_from_terminal(&vt)
+                                .encode_to_vec(&event, &mut buf)?;
+                            String::from_utf8(buf)?
+                        }
+                    };
+                    if !data.is_empty() {
+                        ws.send(Message::Text(data.into()))?
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     let _ = ws.close(None);
@@ -143,7 +212,8 @@ fn run(
                     return Err("Invalid terminal cursor".into());
                 }
                 replay = false;
-                out.lock().unwrap().status = Some("Click the terminal to type".into());
+                dirty = true;
+                out.lock().unwrap().status = Some("Connected".into());
                 wake()
             }
             Ok(Message::Close(_)) => return Ok(()),
@@ -158,14 +228,15 @@ fn run(
             }
             Err(e) => return Err(e.into()),
         }
-        if dirty && last.elapsed() >= Duration::from_millis(16) {
-            let mut buf = Vec::new();
-            Formatter::new(&vt, FormatterOptions::new().with_trim(true))?.format_to(&mut buf)?;
-            let screen = String::from_utf8_lossy(&buf)
-                .trim_end()
-                .lines()
-                .map(str::to_owned)
-                .collect();
+        if dirty && (first && !replay || last.elapsed() >= Duration::from_millis(16)) {
+            first = replay;
+            let history = vt.scrollback_rows()?;
+            vt.scroll_viewport(if distance == 0 {
+                ScrollViewport::Bottom
+            } else {
+                ScrollViewport::Row(history.saturating_sub(distance))
+            });
+            let screen = render.draw(&vt, history, distance)?;
             out.lock().unwrap().screen = Some(screen);
             wake();
             dirty = false;
@@ -194,71 +265,433 @@ fn run(
         }
     }
 }
+#[derive(serde::Deserialize)]
+struct Tab {
+    id: String,
+    cwd: String,
+    status: String,
+}
+#[derive(Default)]
+pub struct Drawer {
+    grid: (u16, u16),
+    pub directory: String,
+    pub visible: bool,
+    pub read: rune::Latest<crate::Update>,
+    tabs: Vec<Tab>,
+    active: usize,
+    session: Option<Session>,
+    revision: u64,
+    focus: bool,
+    busy: bool,
+    error: Option<String>,
+}
+impl State {
+    pub fn hide_terminal(&mut self) {
+        let d = &mut self.terminal;
+        d.read.cancel();
+        d.visible = false;
+        d.session = None;
+        d.revision += 1;
+        d.busy = false;
+        d.focus = false
+    }
+    pub fn toggle_terminal(&mut self) {
+        if self.terminal.visible {
+            return self.hide_terminal();
+        }
+        let Some(dir) = self.directory().map(str::to_owned) else {
+            return;
+        };
+        if self.prefs.terminal_right {
+            self.close_panel()
+        }
+        self.board = Default::default();
+        let d = &mut self.terminal;
+        if d.directory != dir {
+            d.active = 0;
+            d.tabs.clear()
+        }
+        d.directory = dir.clone();
+        d.visible = true;
+        d.error = None;
+        d.busy = true;
+        self.latest(
+            |s| &s.terminal.read,
+            move |api| api.get::<Vec<Tab>>("/terminals", &[("directory", &dir)]),
+            |s, r| {
+                let d = &mut s.terminal;
+                d.busy = false;
+                match r {
+                    Err(e) => d.error = Some(e),
+                    Ok(tabs) => {
+                        let index = d
+                            .tabs
+                            .get(d.active)
+                            .and_then(|t| tabs.iter().position(|v| v.id == t.id))
+                            .unwrap_or_default();
+                        d.tabs = tabs;
+                        if d.tabs.is_empty() {
+                            s.create_terminal()
+                        } else {
+                            s.select_terminal(index)
+                        }
+                    }
+                }
+            },
+        )
+    }
+    fn select_terminal(&mut self, index: usize) {
+        let d = &mut self.terminal;
+        let Some(tab) = d.tabs.get(index) else { return };
+        d.active = index;
+        d.session = None;
+        d.error = None;
+        if tab.status == "exited" {
+            return;
+        }
+        match Session::connect(
+            self.api.as_ref().unwrap(),
+            &d.directory,
+            &tab.id,
+            self.wake.clone(),
+        ) {
+            Ok(mut session) => {
+                session.wanted = d.grid;
+                d.session = Some(session);
+                d.focus = true
+            }
+            Err(e) => d.error = Some(e.to_string()),
+        }
+    }
+    fn create_terminal(&mut self) {
+        let d = &mut self.terminal;
+        if d.busy {
+            return;
+        }
+        let path = format!("/terminals?{}", query(&d.directory));
+        let revision = d.revision;
+        d.busy = true;
+        self.request(
+            move |api| {
+                serde_json::from_value(api.post(&path, serde_json::json!({}))?)
+                    .map_err(|e| e.to_string())
+            },
+            move |s, r| {
+                let d = &mut s.terminal;
+                if d.revision != revision {
+                    return;
+                }
+                d.busy = false;
+                match r {
+                    Ok(tab) => {
+                        let i = d.tabs.len();
+                        d.tabs.push(tab);
+                        s.select_terminal(i)
+                    }
+                    Err(e) => d.error = Some(e),
+                }
+            },
+        )
+    }
+    pub fn close_terminal(&mut self) {
+        self.end_terminal(self.terminal.active)
+    }
+    fn end_terminal(&mut self, index: usize) {
+        let d = &mut self.terminal;
+        if d.busy {
+            return;
+        }
+        let Some(tab) = d.tabs.get(index) else { return };
+        let path = format!("/terminals/{}?{}", tab.id, query(&d.directory));
+        let revision = d.revision;
+        d.busy = true;
+        self.request(
+            move |api| api.delete(&path),
+            move |s, r| {
+                let d = &mut s.terminal;
+                if d.revision != revision {
+                    return;
+                }
+                d.busy = false;
+                if let Err(e) = r {
+                    d.error = Some(e);
+                    return;
+                }
+                d.tabs.remove(index);
+                if d.tabs.is_empty() {
+                    d.session = None;
+                    d.active = 0
+                } else if index == d.active {
+                    let next = index.min(d.tabs.len() - 1);
+                    s.select_terminal(next)
+                } else if index < d.active {
+                    d.active -= 1
+                }
+            },
+        )
+    }
+    pub fn poll_terminal(&mut self, tx: &mut Tx) -> bool {
+        let d = &mut self.terminal;
+        let Some(session) = &mut d.session else {
+            return false;
+        };
+        if std::mem::take(&mut d.focus) {
+            tx.focus_when_shown("terminal", false)
+        }
+        let changed = session.poll();
+        let distance = session.scroll.load(std::sync::atomic::Ordering::Relaxed);
+        if distance != session.distance {
+            session.distance = distance;
+            session.send(Input::Scroll(distance))
+        }
+        if !session.resizing && session.wanted != session.size {
+            let (cols, rows) = session.wanted;
+            session.size = session.wanted;
+            session.resizing = true;
+            session.send(Input::Resize(cols, rows));
+            let tab = &d.tabs[d.active];
+            let path = format!("/terminals/{}?{}", tab.id, query(&d.directory));
+            let handle = session.scroll.clone();
+            self.request(
+                move |api| api.patch(&path, serde_json::json!({"size":{"cols":cols,"rows":rows}})),
+                move |s, r| {
+                    if let Some(session) = &mut s.terminal.session
+                        && Arc::ptr_eq(&session.scroll, &handle)
+                    {
+                        session.resizing = false;
+                        if let Err(e) = r {
+                            s.terminal.error = Some(format!("Terminal resize failed: {e}"))
+                        }
+                    }
+                },
+            )
+        }
+        changed
+    }
+    pub fn terminal_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        use key::Key as K;
+        let Some(session) = &mut self.terminal.session else {
+            return false;
+        };
+        if e.mods.cmd {
+            return false;
+        }
+        if e.mods.shift && matches!(e.key, Key::PageUp | Key::PageDown) {
+            tx.scroll_page("terminal", if e.key == Key::PageUp { -1 } else { 1 });
+            return true;
+        }
+        let mut mods = key::Mods::empty();
+        mods.set(key::Mods::SHIFT, e.mods.shift);
+        mods.set(key::Mods::CTRL, e.mods.ctrl);
+        mods.set(key::Mods::ALT, e.mods.alt);
+        let input = match &e.key {
+            Key::Text(s) => {
+                let mut txt = if e.mods.ctrl && s.len() == 1 {
+                    char::from(s.as_bytes()[0] & 31).to_string()
+                } else {
+                    s.clone()
+                };
+                if e.mods.alt && txt.is_ascii() {
+                    txt.insert(0, '\x1b')
+                }
+                Input::Text(txt)
+            }
+            key => Input::Key(
+                match key {
+                    Key::Enter => K::Enter,
+                    Key::Backspace => K::Backspace,
+                    Key::Tab => K::Tab,
+                    Key::Up => K::ArrowUp,
+                    Key::Down => K::ArrowDown,
+                    Key::Left => K::ArrowLeft,
+                    Key::Right => K::ArrowRight,
+                    Key::Home => K::Home,
+                    Key::End => K::End,
+                    Key::Insert => K::Insert,
+                    Key::Delete => K::Delete,
+                    Key::Escape => K::Escape,
+                    Key::PageUp => K::PageUp,
+                    Key::PageDown => K::PageDown,
+                    Key::Function(n @ 1..=12) => [
+                        K::F1,
+                        K::F2,
+                        K::F3,
+                        K::F4,
+                        K::F5,
+                        K::F6,
+                        K::F7,
+                        K::F8,
+                        K::F9,
+                        K::F10,
+                        K::F11,
+                        K::F12,
+                    ][*n as usize - 1],
+                    _ => return false,
+                },
+                mods,
+            ),
+        };
+        if session.distance != 0 {
+            tx.scroll_to_bottom_instant("terminal")
+        }
+        session.send(input);
+        true
+    }
+}
 pub fn view(s: &State, t: Theme) -> El {
-    let session = s.terminal.as_ref().unwrap();
-    col()
-        .w_full()
-        .h(0.)
-        .grow(1.)
-        .gap(6.)
+    let d = &s.terminal;
+    let mut tabs = row().center_y().gap(4.);
+    for (n, tab) in d.tabs.iter().enumerate() {
+        let name = format!("Terminal {}", n + 1);
+        let mut item = row().h(28.).center_y().radius(7.);
+        if n == d.active {
+            item = item.fill(t.hover)
+        }
+        tabs = tabs.child(
+            item.child(
+                t.button(&format!("terminal-tab-{n}"), &name)
+                    .h(28.)
+                    .child(symbol(&glyph::CommandLine, 14., t.secondary))
+                    .child(label(&name, 12.5, 400., t.ink))
+                    .on_press(move |s: &mut State| s.select_terminal(n)),
+            )
+            .child(
+                t.icon(
+                    &format!("end-{n}"),
+                    &format!("Close {name} and end shell"),
+                    &glyph::Cancel01,
+                )
+                .size(24., 24.)
+                .on_press(move |s: &mut State| s.end_terminal(n)),
+            )
+            .key(format!("tab-{}", tab.id)),
+        )
+    }
+    let mut out = col()
+        .fill(t.surface)
+        .border(1., t.hover)
         .child(
+            row()
+                .w_full()
+                .h(40.)
+                .px(10.)
+                .gap(8.)
+                .center_y()
+                .child(
+                    el().key("terminal-tabs")
+                        .scroll_x()
+                        .w(0.)
+                        .grow(1.)
+                        .child(tabs),
+                )
+                .child(
+                    t.icon("new-terminal", "New terminal", &glyph::Add01)
+                        .on_press(State::create_terminal),
+                )
+                .child(
+                    t.icon("hide-terminal", "Hide terminal", &glyph::Cancel01)
+                        .on_press(State::hide_terminal),
+                ),
+        )
+        .child(el().w_full().h(1.).fill(t.hover));
+    if let Some(error) = &d.error {
+        out = out.child(label(error, 12., 400., t.error).wrap_anywhere().padding(6.))
+    }
+    let Some(session) = &d.session else {
+        return out.child(
             col()
-                .key("terminal")
-                .label("Terminal")
-                .focusable(true)
                 .w_full()
                 .h(0.)
                 .grow(1.)
-                .fill(t.under)
-                .padding(8.)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("terminal", true))
-                .on_key(|s: &mut State, e, _| {
-                    let Some(session) = &mut s.terminal else {
-                        return false;
-                    };
-                    let data = match &e.key {
-                        Key::Text(txt) if e.mods.ctrl && txt.len() == 1 => {
-                            char::from(txt.as_bytes()[0] & 31).to_string()
-                        }
-                        Key::Text(txt) if !e.mods.cmd => txt.clone(),
-                        Key::Enter => "\r".into(),
-                        Key::Backspace => "\x7f".into(),
-                        Key::Tab => "\t".into(),
-                        Key::Up => "\x1b[A".into(),
-                        Key::Down => "\x1b[B".into(),
-                        Key::Right => "\x1b[C".into(),
-                        Key::Left => "\x1b[D".into(),
-                        _ => return false,
-                    };
-                    if session.input.try_send(data).is_err() {
-                        session.status = "Terminal input unavailable".into()
+                .center()
+                .gap(8.)
+                .child(label(
+                    if d.busy {
+                        "Opening…"
+                    } else if d.tabs.is_empty() {
+                        "Your project terminal"
                     } else {
-                        // A full notification pipe already has a wake pending.
-                        let _ = session.notify.write(&[1]);
-                    }
-                    true
-                })
+                        "Terminal exited"
+                    },
+                    14.,
+                    500.,
+                    t.secondary,
+                ))
                 .child(
-                    col()
-                        .w_full()
-                        .key("screen")
-                        .growth(GrowthSpec::default())
-                        .virtual_rows(
-                            session.screen.len(),
-                            18.,
-                            |_: &State, i| format!("vt-{i}").into(),
-                            move |s: &State, i| {
-                                text(s.terminal.as_ref().unwrap().screen[i].clone())
-                                    .w_full()
-                                    .min_h(18.)
-                                    .font(TextStyle::new(12., 400.).mono().lh(18.))
-                                    .wrap()
-                                    .color(t.ink)
-                            },
-                        )
-                        .virtual_rows_version(session.version),
+                    t.button("start-terminal", "New terminal")
+                        .child(label("New terminal", 13., 500., t.ink))
+                        .on_press(State::create_terminal),
                 ),
+        );
+    };
+    let mut toolbar = row()
+        .h(34.)
+        .w_full()
+        .center_y()
+        .px(12.)
+        .gap(8.)
+        .child(label(&d.tabs[d.active].cwd, 11., 400., t.muted).grow(1.))
+        .child(label(&session.status, 11., 400., t.muted));
+    if session.status.starts_with("Disconnected") {
+        toolbar = toolbar.child(
+            t.button("reconnect", "Reconnect")
+                .child(label("Reconnect", 12., 500., t.ink))
+                .on_press(|s: &mut State| s.select_terminal(s.terminal.active)),
         )
-        .child(label(&session.status, 12., 450., t.muted).wrap())
+    }
+    let scroll = session.scroll.clone();
+    let wake = s.wake.clone();
+    let viewport = col()
+        .key("terminal")
+        .label("Terminal")
+        .focusable(true)
+        .w_full()
+        .h(0.)
+        .grow(1.)
+        .on_layout_tx(|s: &mut State, [_, _, w, h], tx| {
+            if let Some(session) = &mut s.terminal.session {
+                let size = (
+                    (w / CW).floor().clamp(2., 1000.) as u16,
+                    (h / CH).floor().clamp(1., 500.) as u16,
+                );
+                if size != session.wanted {
+                    s.terminal.grid = size;
+                    session.wanted = size;
+                    tx.wake_after(Duration::ZERO)
+                }
+            }
+        })
+        .scroll(ScrollSpec {
+            stick_bottom: session.distance == 0,
+        })
+        .on_scroll_offset(move |pos| {
+            let n = ((pos.max[1] - pos.offset[1]) / CH).round().max(0.) as usize;
+            if scroll.swap(n, std::sync::atomic::Ordering::Relaxed) != n {
+                wake()
+            }
+        })
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal", false))
+        .on_paste(|s: &mut State, v, tx| {
+            if v.len() > 1024 * 1024 {
+                s.terminal.error = Some("Paste up to 1 MiB at a time.".into());
+                return;
+            }
+            if let Some(session) = &mut s.terminal.session {
+                session.send(Input::Paste(v.to_owned()));
+                tx.scroll_to_bottom_instant("terminal")
+            }
+        })
+        .on_key(State::terminal_key)
+        .child(session.screen.view(t));
+    out.child(toolbar).child(
+        col()
+            .key(format!("viewport-{}", d.tabs[d.active].id))
+            .w_full()
+            .h(0.)
+            .grow(1.)
+            .px(10.)
+            .pt(3.)
+            .pb(9.)
+            .child(viewport),
+    )
 }
