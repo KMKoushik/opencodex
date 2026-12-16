@@ -1,17 +1,28 @@
 use super::*;
 use rune::{TextEdit, Tx, text_input};
 
+#[derive(Default)]
 pub(super) struct Tool {
     name: String,
     target: String,
     status: String,
+    input_end: usize,
+    error: Option<String>,
+    child: Option<String>,
+    changes: Vec<(String, Arc<crate::workbench::Patch>)>,
+    notice: Option<String>,
 }
 impl Tool {
     pub fn skill(v: &Value) -> Self {
         Self {
             name: "skill".into(),
-            target: v["name"].as_str().unwrap_or_default().into(),
+            target: v["name"]
+                .as_str()
+                .or(v["skill"].as_str())
+                .unwrap_or_default()
+                .into(),
             status: "completed".into(),
+            ..Default::default()
         }
     }
     pub fn read(part: &Value) -> (Self, String) {
@@ -22,34 +33,70 @@ impl Tool {
             "filePath",
             "command",
             "pattern",
+            "query",
             "url",
             "description",
             "name",
+            "id",
         ]
         .iter()
         .find_map(|k| input[*k].as_str())
         .or(state["title"].as_str())
         .unwrap_or_default();
-        let tool = Self {
+        let mut tool = Self {
             name: part["name"].as_str().unwrap_or("tool").into(),
             target: target.to_owned(),
             status: state["status"].as_str().unwrap_or_default().into(),
+            error: state["error"]["message"].as_str().map(str::to_owned),
+            ..Default::default()
         };
+        let metadata = &state["metadata"];
+        if tool.name == "subagent" {
+            tool.child = metadata["sessionID"]
+                .as_str()
+                .filter(|id| {
+                    id.starts_with("ses_")
+                        && id.len() <= 128
+                        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                })
+                .map(str::to_owned);
+        }
+        let mut budget = 256 * 1024;
+        for file in metadata["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&metadata["filediff"]))
+        {
+            let Some(raw) = file["patch"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if raw.len() > budget || tool.changes.len() >= 8 {
+                tool.notice = Some("Additional changes exceed the inline preview limit.".into());
+                break;
+            }
+            budget -= raw.len();
+            let path = file["file"].as_str().unwrap_or(target);
+            match crate::workbench::Patch::parse(file, false) {
+                Ok(patch) => tool.changes.push((path.into(), Arc::new(patch))),
+                Err(e) => tool.notice = Some(e),
+            }
+        }
+        if metadata["truncated"] == true {
+            tool.notice = Some("Output truncated by OpenCode.".into())
+        }
         let mut body = input
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
-        if let Some(error) = state["error"]["message"].as_str() {
-            body.push_str("\n\n");
-            body.push_str(error)
-        }
+        tool.input_end = body.floor_char_boundary(body.len().min(65536));
         for content in state["content"].as_array().into_iter().flatten() {
             if body.len() > 65536 {
                 break;
             }
             body.push_str("\n\n");
             if let Some(text) = content["text"].as_str() {
-                body.push_str(text)
+                body.push_str(&text[..text.floor_char_boundary(text.len().min(65537))])
             } else if let Some(mime) = content["mime"].as_str() {
                 body.push_str(&format!("File output ({mime})"))
             }
@@ -157,6 +204,7 @@ impl Display {
                             t.muted,
                         ))
                         .on_press(move |s: &mut State| {
+                            s.chat.detached |= next;
                             s.chat.overrides.insert(key.clone(), next);
                             s.chat.project(true)
                         }),
@@ -233,6 +281,7 @@ fn work(b: &Block) -> bool {
 impl Chat {
     pub(super) fn toggle(&mut self, key: &str) {
         if !self.expanded.remove(key) {
+            self.detached = true;
             self.expanded.insert(key.to_owned());
         }
         self.project(true)
@@ -384,6 +433,23 @@ impl Chat {
         }
     }
 }
+fn pre(t: Theme, key: String, value: &str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .max_h(320.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            text(value.to_owned())
+                .font(TextStyle::new(12., 400.).lh(19.2).mono())
+                .wrap_anywhere()
+                .w_full()
+                .selectable(true)
+                .color(t.ink),
+        )
+}
 pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool) -> El {
     let key = b.key.clone();
     let trigger = t
@@ -392,12 +458,55 @@ pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool) -> El {
         .w_full()
         .on_press(move |s: &mut State| s.chat.toggle(&key));
     let mut out = col().w_full().pl(20.);
+    if let Kind::Shell(command, truncated) = &b.kind {
+        let mut shell = col().w_full().child(
+            trigger
+                .h(32.)
+                .child(symbol(&glyph::CommandLine, 14., t.secondary))
+                .child(
+                    label(command, 12., 400., t.ink)
+                        .font(TextStyle::new(12., 400.).mono())
+                        .shrink(),
+                ),
+        );
+        if expanded {
+            shell = shell.child(
+                pre(t, format!("shell-{}", b.key), body)
+                    .fill(t.hover)
+                    .padding(12.)
+                    .radius(8.),
+            );
+            if *truncated {
+                shell = shell.child(label("Output truncated by OpenCode.", 12., 400., t.muted))
+            }
+        }
+        return shell;
+    }
     if let Kind::Tool(tool) = &b.kind {
+        if tool.name == "skill" {
+            let verb = match tool.status.as_str() {
+                "completed" => "Used skill",
+                "error" => "Failed to load skill",
+                _ => "Loading skill",
+            };
+            out = out.child(
+                row()
+                    .h(32.)
+                    .center_y()
+                    .gap(6.)
+                    .child(symbol(&glyph::Layers01, 14., t.accent))
+                    .child(label(&format!("{verb}: {}", tool.target), 12., 450., t.ink)),
+            );
+            if let Some(e) = &tool.error {
+                out = out.child(label(e, 12., 400., t.error).wrap())
+            }
+            return out;
+        }
         let (title, svg) = match tool.class() {
             0 => ("Read", &glyph::File01),
-            1 => ("Search", &glyph::Search01),
-            2 => ("Ran", &glyph::CommandLine),
-            3 => ("Edit", &glyph::FileEdit),
+            1 => (tool.name.as_str(), &glyph::Search01),
+            2 => ("Run", &glyph::CommandLine),
+            3 => (tool.name.as_str(), &glyph::FileEdit),
             4 => ("Question", &glyph::BubbleChatQuestion),
             _ => (&*tool.name, &glyph::Bot),
         };
@@ -407,56 +516,108 @@ pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool) -> El {
                 .h(32.)
                 .child(symbol(svg, 14., t.secondary))
                 .child(label(title, 12., 400., t.secondary))
-                .child(label(&tool.target, 11., 400., t.muted).grow(1.))
-                .child(symbol(
-                    if failed {
-                        &glyph::Cancel01
-                    } else {
-                        &glyph::Tick02
-                    },
-                    14.,
-                    if failed { t.error } else { t.success },
-                )),
+                .child(
+                    label(&tool.target, 11., 400., t.muted)
+                        .font(TextStyle::new(11., 400.).mono())
+                        .w(0.)
+                        .grow(1.),
+                )
+                .child(if matches!(tool.status.as_str(), "running" | "streaming") {
+                    label(
+                        if tool.status == "running" {
+                            "Running…"
+                        } else {
+                            "Preparing…"
+                        },
+                        12.,
+                        400.,
+                        t.muted,
+                    )
+                } else {
+                    symbol(
+                        if failed {
+                            &glyph::Cancel01
+                        } else {
+                            &glyph::CheckmarkCircle02
+                        },
+                        14.,
+                        if failed { t.error } else { t.muted },
+                    )
+                }),
         );
         if expanded {
-            out = out.child(label("Input", 12., 500., t.muted)).child(
-                col()
-                    .key(format!("output-{}", b.key))
-                    .w_full()
-                    .max_h(300.)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(
-                        text(body.to_owned())
-                            .font(TextStyle::new(12., 400.).lh(19.).mono())
-                            .wrap()
-                            .w_full()
-                            .padding(12.)
-                            .selectable(true)
-                            .color(t.secondary)
-                            .fill(t.under)
-                            .radius(10.),
-                    ),
-            )
+            let (input, output) = body.split_at(tool.input_end);
+            let mut content = col()
+                .w_full()
+                .px(12.)
+                .py(10.)
+                .gap(10.)
+                .radius(8.)
+                .fill(t.hover)
+                .child(label("Input", 11., 400., t.muted))
+                .child(pre(t, format!("input-{}", b.key), input));
+            if let Some(e) = &tool.error {
+                content = content.child(
+                    text(e.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .font(TextStyle::new(12., 400.).lh(18.))
+                        .color(t.error)
+                        .w_full()
+                        .wrap_anywhere()
+                        .selectable(true),
+                )
+            }
+            for (i, (path, patch)) in tool.changes.iter().enumerate() {
+                content =
+                    content.child(patch.inline(format!("patch-{}-{i}", b.key), path.clone(), t))
+            }
+            if let Some(id) = &tool.child {
+                let path = format!("/sessions/{id}");
+                content = content.child(
+                    t.button("read-subagent", "Open subagent")
+                        .child(symbol(&glyph::Bot, 14., t.secondary))
+                        .child(label("Open subagent", 12., 500., t.ink))
+                        .on_press(move |s: &mut State| {
+                            let path = path.clone();
+                            s.latest(
+                                |s| &s.link_read,
+                                move |api| composer::thread_info(api.get(&path, &[])?),
+                                |s, result| match result {
+                                    Ok(thread) => {
+                                        s.child_reader = true;
+                                        s.side(thread)
+                                    }
+                                    Err(e) => s.chat.failure = Some(e),
+                                },
+                            )
+                        }),
+                )
+            }
+            if !output.is_empty() {
+                content = content.child(pre(
+                    t,
+                    format!("output-{}", b.key),
+                    output.trim_start_matches('\n'),
+                ))
+            }
+            if let Some(note) = &tool.notice {
+                content = content.child(label(note, 12., 400., t.muted).wrap())
+            }
+            out = out.child(col().w_full().pl(22.).pr(8.).pt(4.).pb(12.).child(content))
         }
     } else {
-        out = out.child(trigger.h(29.).child(label(
-            if body.is_empty() { "Thinking…" } else { body },
-            12.,
-            400.,
-            t.muted,
-        )));
-        if expanded {
-            out = out.child(
-                text(body.to_owned())
-                    .font(TextStyle::new(13., 400.).lh(20.))
-                    .color(t.secondary)
-                    .wrap()
-                    .w_full()
-                    .selectable(true),
-            )
+        let mut thought = text(if body.is_empty() {
+            "Thinking…".into()
+        } else {
+            body.to_owned()
+        })
+        .font(TextStyle::new(12., 400.).lh(19.))
+        .color(t.muted)
+        .w_full()
+        .wrap_anywhere();
+        if !expanded {
+            thought = thought.max_lines(2)
         }
+        out = out.child(trigger.py(5.).child(thought))
     }
     out
 }

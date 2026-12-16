@@ -39,6 +39,8 @@ thread at startup, also useful with `--snap`.
 ## Development scope
 
 - The virtual transcript groups turns and nested tool and reasoning disclosures.
+  Expand a tool to see its arguments, result, errors and historical file
+  patches when supplied by OpenCode. Subagent calls link to their conversation.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   A detached timeline offers **Jump to latest**. Click a response's copy icon
   for its original Markdown. Select part of a response to quote it, add a

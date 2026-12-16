@@ -72,6 +72,7 @@ enum Kind {
     Reply,
     Reasoning,
     Tool(timeline::Tool),
+    Shell(String, bool),
     Note,
     Notice,
 }
@@ -161,18 +162,19 @@ fn page(
                         _ => {}
                     }
                 }
-                if let Some(error) = m["error"]["message"]
-                    .as_str()
-                    .or(m["retry"]["error"]["message"].as_str())
-                {
+                if let Some(error) = m["retry"]["error"]["message"].as_str() {
+                    blocks.push(Block {
+                        key: format!("{id}:retry"),
+                        kind: Kind::Note,
+                        body: format!("Retrying: {error}"),
+                        complete,
+                    })
+                }
+                if let Some(error) = m["error"]["message"].as_str() {
                     blocks.push(Block {
                         key: format!("{id}:error"),
                         kind: Kind::Notice,
-                        body: if m["retry"].is_object() {
-                            format!("Retrying: {error}")
-                        } else {
-                            error.into()
-                        },
+                        body: error.into(),
                         complete,
                     })
                 }
@@ -200,6 +202,19 @@ fn page(
                 body: m["skill"].as_str().unwrap_or_default().into(),
                 complete: true,
             }),
+            "shell" => blocks.push(Block {
+                key: id.into(),
+                kind: Kind::Shell(
+                    m["command"].as_str().unwrap_or_default().into(),
+                    m["output"]["truncated"] == true,
+                ),
+                body: m["output"]["output"]
+                    .as_str()
+                    .or(m["output"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+                complete,
+            }),
             ty => {
                 let body = match ty {
                     "agent-switched" => {
@@ -217,15 +232,14 @@ fn page(
                         "Directory: {}",
                         m["location"]["directory"].as_str().unwrap_or_default()
                     ),
-                    "compaction" => m["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Context compacted")
-                        .to_owned(),
-                    "shell" => format!(
-                        "$ {}\n{}",
-                        m["command"].as_str().unwrap_or_default(),
-                        m["output"].as_str().unwrap_or_default()
-                    ),
+                    "compaction" => match m["status"].as_str() {
+                        Some("running") => "Compacting context…".into(),
+                        Some("failed") => format!(
+                            "Compaction failed: {}",
+                            m["error"]["message"].as_str().unwrap_or_default()
+                        ),
+                        _ => "Context compacted".into(),
+                    },
                     _ => continue,
                 };
                 blocks.push(Block {
@@ -723,7 +737,9 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                             t.error
                         }),
                 ),
-                Kind::Tool(_) | Kind::Reasoning => timeline::detail(t, b, body, expanded),
+                Kind::Tool(_) | Kind::Reasoning | Kind::Shell(..) => {
+                    timeline::detail(t, b, body, expanded)
+                }
                 Kind::End(..) => col(),
             }
         },

@@ -21,6 +21,49 @@ pub struct Patch {
     minus: usize,
 }
 impl Patch {
+    /// A tool result is a historical patch, never the current working tree.
+    pub fn inline(self: &Arc<Self>, key: String, path: String, t: Theme) -> El {
+        let patch = self.clone();
+        let title = row()
+            .w_full()
+            .h(26.)
+            .px(8.)
+            .gap(6.)
+            .center_y()
+            .child(label(&path, 12., 500., t.ink).shrink())
+            .child(spacer())
+            .child(label(&format!("+{}", self.plus), 11., 500., t.success))
+            .child(label(&format!("−{}", self.minus), 11., 500., t.error));
+        col()
+            .w_full()
+            .radius(8.)
+            .border(1., t.border)
+            .child(title)
+            .child(
+                col()
+                    .w_full()
+                    .h((self.lines.len() as f32 * 20.).clamp(20., 220.))
+                    .key(key.clone())
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(col().w_full().growth(Default::default()).virtual_rows(
+                        self.lines.len(),
+                        20.,
+                        move |_: &State, i| format!("{key}-{i}").into(),
+                        move |_: &State, i| {
+                            if patch.lines[i].header() {
+                                return label(&patch.lines[i].text, 11., 400., t.muted)
+                                    .w_full()
+                                    .h(20.)
+                                    .px(8.)
+                                    .fill(t.hover);
+                            }
+                            patch.row(t, i, false, &path)
+                        },
+                    )),
+            )
+    }
     pub fn parse(body: &Value, full: bool) -> Result<Self> {
         let src = body["patch"]
             .as_str()

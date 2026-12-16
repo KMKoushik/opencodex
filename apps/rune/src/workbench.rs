@@ -10,6 +10,7 @@ mod canvases;
 mod files;
 mod layout;
 pub use canvases::delete_dialog;
+pub use files::diff::Patch;
 pub use files::preview::code_line;
 pub use layout::Layout;
 

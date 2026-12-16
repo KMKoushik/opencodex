@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-mod diff;
+pub(super) mod diff;
 pub(super) mod preview;
 pub(super) use preview::Document;
 
