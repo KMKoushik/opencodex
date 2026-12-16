@@ -79,7 +79,10 @@ thread at startup, also useful with `--snap`.
   complete tokens remain in the draft.
   Choose a primary agent with the bot menu or `/agent plan`. Selection is saved
   with the draft and applied on send through OpenCode's native agent switch.
-  The model menu supports filtering; **Permissions** changes access for this
+  The model menu groups models by provider and shows up to five most-used
+  choices. Search by provider, name or ID, use ↑/↓ to navigate, ←/→ to
+  collapse or expand groups and Return to choose. Thinking effort is remembered
+  per model. **Permissions** changes access for this
   thread, with explicit confirmation before enabling full access.
 - The request dock handles permission decisions and conditional forms. Use
   the number keys to choose an option and ⌘Return to advance. Enter custom

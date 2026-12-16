@@ -57,6 +57,8 @@ pub struct Snapshot {
     drafts: Vec<SavedDraft>,
     models: Vec<(String, Model)>,
     variants: Vec<Model>,
+    #[serde(default)]
+    usage: models::Usage,
 }
 #[derive(Default)]
 pub struct Persistence {
@@ -138,6 +140,7 @@ impl State {
         self.panel.restore_layouts(saved.layouts);
         self.hidden = self.prefs.sidebar_hidden;
         self.drafts.variants = saved.variants;
+        self.drafts.usage = saved.usage;
         self.drafts.project_models = saved.models;
         for item in saved.drafts {
             let mut draft = Draft {
@@ -185,6 +188,7 @@ impl State {
             prefs,
             models: drafts.project_models.clone(),
             variants: drafts.variants.clone(),
+            usage: drafts.usage.clone(),
             drafts: std::iter::once((&drafts.key, &drafts.current))
                 .chain(&drafts.others)
                 .filter(|(_, d)| {

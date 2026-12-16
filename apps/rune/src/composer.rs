@@ -1,11 +1,12 @@
 use crate::{State, sidebar::Thread, theme::*};
-use rune::{El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text_input};
+use rune::{El, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text_input};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod attachments;
 pub mod checkout;
 pub mod fork;
+mod models;
 pub mod review;
 mod rewind;
 mod side;
@@ -47,6 +48,8 @@ struct Choice {
     model: Model,
     name: String,
     enabled: bool,
+    #[serde(skip)]
+    search: String,
     #[serde(default)]
     limit: Value,
     #[serde(default)]
@@ -70,6 +73,7 @@ pub struct Catalog {
 struct Provider {
     id: String,
     name: String,
+    canonical: Option<String>,
 }
 impl Catalog {
     pub fn display(&self, model: &Model) -> String {
@@ -142,8 +146,8 @@ pub struct Drafts {
     pub lookup: rune::Latest<crate::Update>,
     pub thumbs: rune::Latest<crate::Update>,
     pub side_thumbs: rune::Latest<crate::Update>,
-    search: TextEdit,
-    selection: Vec<usize>,
+    models: models::Picker,
+    usage: models::Usage,
     agent_index: usize,
     changing: bool,
     pub key: String,
@@ -238,13 +242,7 @@ impl State {
                 let mut catalog: Catalog =
                     api.get("/models", &[("directory", &dir), ("agents", "1")])?;
                 catalog.directory = dir;
-                catalog.data.retain(|v| v.enabled);
-                catalog.data.sort_by(|a, b| {
-                    a.model
-                        .provider
-                        .cmp(&b.model.provider)
-                        .then(a.name.cmp(&b.name))
-                });
+                catalog.prepare();
                 Ok(catalog)
             },
             move |s, result| {
@@ -255,7 +253,7 @@ impl State {
                     Ok(catalog) => {
                         s.chat.catalog = catalog;
                         if s.drafts.menu == Some(Menu::Model) {
-                            s.filter_models()
+                            s.filter_models(None)
                         }
                     }
                     Err(e) => s.chat.catalog.error = Some(e),
@@ -300,16 +298,7 @@ impl State {
     fn choice(&self) -> Option<&Choice> {
         self.drafts.picker.choice(self)
     }
-    fn pick(&mut self, mut model: Model) {
-        if self.drafts.menu == Some(Menu::Model)
-            && let Some(saved) = self
-                .drafts
-                .variants
-                .iter()
-                .find(|m| m.id == model.id && m.provider == model.provider)
-        {
-            model.variant = saved.variant.clone()
-        }
+    fn remember_variant(&mut self, model: &Model) {
         self.drafts
             .variants
             .retain(|m| m.id != model.id || m.provider != model.provider);
@@ -317,6 +306,33 @@ impl State {
         if self.drafts.variants.len() > 64 {
             self.drafts.variants.remove(0);
         }
+    }
+    fn pick(&mut self, mut model: Model) {
+        let previous = self.drafts.picker.model(self).cloned();
+        if previous
+            .as_ref()
+            .is_none_or(|m| m.id != model.id || m.provider != model.provider)
+        {
+            if let Some(previous) = previous {
+                self.remember_variant(&previous);
+            }
+            if model.variant.is_none()
+                && let Some(saved) = self
+                    .drafts
+                    .variants
+                    .iter()
+                    .find(|m| m.id == model.id && m.provider == model.provider)
+                    .and_then(|m| m.variant.as_ref())
+                && self.chat.catalog.data.iter().any(|c| {
+                    c.model.id == model.id
+                        && c.model.provider == model.provider
+                        && c.variants.iter().any(|v| v.id == *saved)
+                })
+            {
+                model.variant = Some(saved.clone())
+            }
+        }
+        self.remember_variant(&model);
         if let Some(dir) = self.directory().map(str::to_string) {
             self.drafts.project_models.retain(|(d, _)| d != &dir);
             self.drafts.project_models.push((dir, model.clone()));
@@ -609,13 +625,8 @@ impl State {
         self.drafts.picker = Pane::Main;
         match action {
             "composer.focus" => tx.focus_when_shown(format!("draft-{}", self.drafts.key), false),
-            "model.choose" => {
-                self.drafts.menu = Some(Menu::Model);
-                self.drafts.search = Default::default();
-                self.filter_models();
-                tx.focus_when_shown("model-search", false)
-            }
-            "thinking.choose" if self.model().is_some() => self.drafts.menu = Some(Menu::Thinking),
+            "model.choose" => self.open_models(tx),
+            "thinking.choose" if self.model().is_some() => self.open_thinking(tx),
             "thinking.cycle"
                 if let Some(mut model) = self.model().cloned()
                     && let Some(c) = self.choice() =>
@@ -690,47 +701,6 @@ pub(crate) fn title(value: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
-}
-impl State {
-    fn filter_models(&mut self) {
-        let q = self.drafts.search.text.to_lowercase();
-        self.drafts.selection.clear();
-        let current = self.drafts.picker.model(self).cloned();
-        if q.is_empty()
-            && let Some(m) = current
-            && let Some(i) = self
-                .chat
-                .catalog
-                .data
-                .iter()
-                .position(|v| v.model.id == m.id && v.model.provider == m.provider)
-        {
-            self.drafts.selection.push(i)
-        }
-        for (i, c) in self.chat.catalog.data.iter().enumerate() {
-            let provider = self
-                .chat
-                .catalog
-                .providers
-                .iter()
-                .find(|p| p.id == c.model.provider);
-            if q.is_empty()
-                || [&c.name, &c.model.id, &c.model.provider]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(&q))
-                || provider.is_some_and(|p| p.name.to_lowercase().contains(&q))
-            {
-                self.drafts.selection.push(i)
-            }
-        }
-    }
-    fn choose_model(&mut self) {
-        if let Some(i) = self.drafts.selection.first()
-            && let Some(c) = self.chat.catalog.data.get(*i)
-        {
-            self.pick(c.model.clone())
-        }
-    }
 }
 pub fn access_dialog(s: &State, t: Theme, height: f32) -> El {
     col()
@@ -810,165 +780,7 @@ fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
             .child(row().w_full().child(spacer()).child(t.button("cancel-access","Cancel").child(label("Cancel",13.,500.,t.ink)).on_press(|s:&mut State|s.drafts.menu=None))
                 .child(t.button("allow-full","Enable full access").fill(t.ink).child(label("Enable full access",13.,500.,t.surface)).on_press(|s:&mut State|s.change_access(true))));
     }
-    let model = menu == Menu::Model;
-    let count = match menu {
-        Menu::Model => s.drafts.selection.len(),
-        Menu::Thinking => 1 + s.choice().map_or(0, |c| c.variants.len()),
-        Menu::Access | Menu::Agent => unreachable!(),
-    };
-    let rows = col()
-        .w_full()
-        .key("choices")
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            count,
-            36.,
-            |_: &State, i| format!("option-{i}").into(),
-            move |s: &State, i| {
-                let (name, model) = match menu {
-                    Menu::Model => {
-                        let Some(c) = s
-                            .drafts
-                            .selection
-                            .get(i)
-                            .and_then(|n| s.chat.catalog.data.get(*n))
-                        else {
-                            return col();
-                        };
-                        (c.name.clone(), c.model.clone())
-                    }
-                    Menu::Thinking => {
-                        let Some(c) = s.choice() else { return col() };
-                        let mut m = c.model.clone();
-                        m.variant = if i == 0 {
-                            None
-                        } else {
-                            Some(c.variants[i - 1].id.clone())
-                        };
-                        (title(m.variant.as_deref().unwrap_or("Default")), m)
-                    }
-                    Menu::Access | Menu::Agent => unreachable!(),
-                };
-                let selected = s.drafts.picker.model(s).is_some_and(|m| {
-                    m.id == model.id
-                        && m.provider == model.provider
-                        && (menu == Menu::Model || m.variant == model.variant)
-                });
-                let mut base = col().w_full();
-                let mut b = t
-                    .button(&format!("pick-{i}"), &name)
-                    .w_full()
-                    .h(36.)
-                    .child(label(&name, 13., 400., t.ink).grow(1.));
-                if menu == Menu::Model {
-                    let c = &s.chat.catalog.data[s.drafts.selection[i]];
-                    let separate = s.drafts.search.text.is_empty() && s.choice().is_some();
-                    if i == 0
-                        || i == 1 && separate
-                        || s.chat.catalog.data[s.drafts.selection[i - 1]]
-                            .model
-                            .provider
-                            != model.provider
-                    {
-                        let provider = if separate && i == 0 {
-                            "Current model"
-                        } else {
-                            s.chat
-                                .catalog
-                                .providers
-                                .iter()
-                                .find(|p| p.id == model.provider)
-                                .map_or(&*model.provider, |p| p.name.as_str())
-                        };
-                        base = base.child(
-                            row()
-                                .w_full()
-                                .h(36.)
-                                .center_y()
-                                .gap(8.)
-                                .px(8.)
-                                .child(symbol(provider_icon(&model.provider), 16., t.secondary))
-                                .child(label(provider, 12., 500., t.secondary)),
-                        )
-                    }
-                    if let Some(limit) = c.limit["context"].as_u64() {
-                        b = b.child(label(&format!("{}K", limit / 1000), 11., 400., t.muted))
-                    }
-                }
-                if selected {
-                    b = b
-                        .fill(t.hover)
-                        .child(symbol(&glyph::Tick02, 16., t.secondary))
-                }
-                base.child(b.on_press(move |s: &mut State| s.pick(model.clone())))
-            },
-        )
-        .virtual_rows_version((s.drafts.search.text.clone(), count));
-    let h = if model {
-        296.
-    } else {
-        36. * count.min(7) as f32 + 12.
-    };
-    let w = width.min(if model { 400. } else { 190. });
-    let mut picker = col()
-        .key("picker")
-        .absolute(
-            (width - if model { 350. } else { 245. })
-                .min(width - w)
-                .max(0.),
-            -h + 74.,
-        )
-        .w(w)
-        .h(h)
-        .padding(6.)
-        .fill(t.elevated)
-        .border(1., t.border)
-        .radius(12.)
-        .shadow(5., 18., t.shadow);
-    if model {
-        picker = picker.child(
-            row()
-                .w_full()
-                .gap(8.)
-                .px(8.)
-                .h(38.)
-                .center_y()
-                .child(symbol(&glyph::Search01, 16., t.muted))
-                .child(
-                    text_input(&s.drafts.search, TextStyle::new(13., 400.))
-                        .key("model-search")
-                        .label("Search model")
-                        .placeholder("Search models…", t.muted)
-                        .color(t.ink)
-                        .grow(1.)
-                        .w(0.)
-                        .on_edit(|s: &mut State| &mut s.drafts.search)
-                        .on_input_change(|s: &mut State, tx| {
-                            s.filter_models();
-                            tx.scroll_to_y("picker-list", 0.)
-                        })
-                        .on_submit(|s: &mut State, _| s.choose_model()),
-                ),
-        );
-        if count == 0 {
-            picker = picker.child(label("No matching models", 13., 400., t.muted).padding(12.))
-        }
-    }
-    picker = picker.child(
-        col()
-            .key("picker-list")
-            .grow(1.)
-            .h(0.)
-            .w_full()
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(rows),
-    );
-    if model {
-        picker = picker.child(label("↵  Select       Esc  Close", 11., 400., t.muted).padding(6.))
-    }
-    picker
+    models::view(s, t, menu)
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
     compose(s, t, width, Pane::Main)
@@ -1144,13 +956,14 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
         } else {
             key.to_string()
         };
-        let mut b = t.button(&key, name).shrink().min_w(0.);
+        let expanded = s.drafts.picker == pane && s.drafts.menu == Some(menu);
+        let mut b = t.button(&key, name).expanded(expanded).shrink().min_w(0.);
         if menu == Menu::Model
             && let Some(m) = pane.model(s)
         {
             b = t
                 .ceramic(b)
-                .child(symbol(provider_icon(&m.provider), 16., t.ink))
+                .child(symbol(s.chat.catalog.logo(&m.provider), 18., t.ink))
         }
         toolbar = toolbar.child(
             b.child(label(
@@ -1163,22 +976,40 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
                     t.secondary
                 },
             ))
-            .child(symbol(&glyph::ArrowDown01, 12., t.muted))
+            .child(symbol(
+                if expanded {
+                    &glyph::ArrowUp01
+                } else {
+                    &glyph::ArrowDown01
+                },
+                14.,
+                t.muted,
+            ))
+            .on_key_preview(move |s: &mut State, event, tx| {
+                if !matches!(event.key, rune::Key::Up | rune::Key::Down) {
+                    return false;
+                }
+                s.drafts.picker = pane;
+                s.drafts.suggestions.hide();
+                if menu == Menu::Model {
+                    s.open_models(tx)
+                } else {
+                    s.open_thinking(tx)
+                }
+                true
+            })
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.drafts.suggestions.hide();
                 if s.drafts.picker != pane {
                     s.drafts.menu = None
                 }
                 s.drafts.picker = pane;
-                if menu == Menu::Model && s.drafts.menu != Some(menu) {
-                    s.drafts.search = Default::default();
-                    s.filter_models();
-                    tx.focus_when_shown("model-search", false)
-                }
-                s.drafts.menu = if s.drafts.menu == Some(menu) {
-                    None
+                if s.drafts.menu == Some(menu) {
+                    s.drafts.menu = None
+                } else if menu == Menu::Model {
+                    s.open_models(tx)
                 } else {
-                    Some(menu)
+                    s.open_thinking(tx)
                 }
             }),
         );
@@ -1204,13 +1035,15 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
                 if full { t.error } else { t.secondary },
             ))
         }
-        toolbar = toolbar.child(permission.on_press(|s: &mut State, tx: &mut Tx| {
-            if s.full() {
-                s.change_access(false)
-            } else {
-                s.confirm_access(tx)
-            }
-        }));
+        toolbar = toolbar
+            .child(rune::el().w(4.))
+            .child(permission.px(8.).on_press(|s: &mut State, tx: &mut Tx| {
+                if s.full() {
+                    s.change_access(false)
+                } else {
+                    s.confirm_access(tx)
+                }
+            }));
     }
     let active = pane.chat(s).active;
     if active {
