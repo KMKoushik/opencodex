@@ -99,6 +99,7 @@ impl State {
                             draft.files = content.files;
                             draft.attachment_error = None;
                             draft.mentions = content.mentions;
+                            draft.refresh_mentions();
                             draft.comments.clear();
                             draft.revision += 1;
                         }

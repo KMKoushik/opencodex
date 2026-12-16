@@ -361,6 +361,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        changed |= self.poll_suggestions(tx);
         changed |= self.poll_side(tx);
         changed |= self.poll_files(tx);
         changed |= self.poll_children(tx);

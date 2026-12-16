@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 const COMMANDS: [(&str, &str); 9] = [
     (
         "undo",
@@ -75,14 +76,20 @@ impl Mention {
 pub(super) struct Suggestions {
     pub(super) pane: Pane,
     catalog: Vec<Mention>,
-    loaded: bool,
-    referenced: bool,
+    skills: bool,
+    commands: bool,
+    chats: bool,
+    canvases: bool,
+    loaded_at: Option<Instant>,
     files: Vec<Mention>,
     trigger: Option<(usize, usize, char, String)>,
     visible: Vec<Mention>,
     selected: usize,
     version: u64,
     loading: bool,
+    error: Option<String>,
+    searching: bool,
+    file_due: Option<Instant>,
 }
 fn slash(text: &str) -> Option<(&str, &str)> {
     let s = text.trim().strip_prefix('/')?;
@@ -90,12 +97,23 @@ fn slash(text: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && !name.contains('/')).then_some((name, rest.trim_start()))
 }
 fn token(edit: &TextEdit) -> Option<(usize, usize, char, String)> {
+    if edit.focus != edit.anchor {
+        return None;
+    }
     let before = edit.text.get(..edit.focus)?;
-    for (i, ch) in before.char_indices().rev().take(128) {
-        if ch.is_whitespace() {
+    if edit.text.starts_with('/')
+        && !edit.text.contains(char::is_whitespace)
+        && !edit.text[1..].contains('/')
+    {
+        return Some((0, edit.text.len(), '/', edit.text[1..].to_lowercase()));
+    }
+    let mut units = 0;
+    for (i, ch) in before.char_indices().rev() {
+        units += ch.len_utf16();
+        if units > 128 || ch.is_whitespace() {
             break;
         }
-        if ch == '@' || i == 0 && ch == '/' {
+        if ch == '@' {
             return boundary(&before[..i])
                 .then(|| (i, edit.focus, ch, before[i + 1..].to_lowercase()));
         }
@@ -118,24 +136,74 @@ fn mentions<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + '
         .then_some(i)
     })
 }
-fn catalog(api: &crate::Api, dir: &str) -> crate::Result<Vec<Mention>> {
-    let mut out = vec![];
-    for (kind, path) in [("skill", "/workspace/skills"), ("command", "/commands")] {
-        let items: Vec<Value> = api.get(path, &[("directory", dir)])?;
-        for v in items {
-            let Some(name) = v["name"].as_str() else {
-                continue;
-            };
-            if kind == "command" && out.iter().any(|m: &Mention| m.name == name) {
-                continue;
+impl Draft {
+    // Keep ranges on the draft. Streaming frames only paint them, never
+    // rescan the draft text. An edited-away token loses its attachment.
+    pub(super) fn refresh_mentions(&mut self) {
+        let ranges = &mut self.mention_ranges;
+        ranges.clear();
+        self.mentions.retain(|item| {
+            let word = format!("@{}", item.name);
+            let mut matches = mentions(&self.editor.text, &word).peekable();
+            if matches.peek().is_none() {
+                return false;
             }
-            out.push(Mention {
-                kind: kind.into(),
-                id: v["id"].as_str().unwrap_or(name).into(),
-                name: name.into(),
-                note: v["description"].as_str().unwrap_or(kind).into(),
-            })
-        }
+            ranges.extend(
+                matches
+                    .take(2048 - ranges.len())
+                    .map(|i| (i, i + word.len())),
+            );
+            true
+        });
+        ranges.sort_unstable_by_key(|&(i, _)| i);
+        let mut end = 0;
+        ranges.retain(|&(i, j)| {
+            if i < end {
+                return false;
+            }
+            end = j;
+            true
+        });
+    }
+    fn clear_command(&mut self) {
+        self.editor = Default::default();
+        self.mentions.clear();
+        self.mention_ranges.clear();
+        self.error = None;
+        self.revision += 1;
+    }
+}
+pub(crate) fn marks(ranges: &[(usize, usize)], t: Theme) -> Vec<rune::Span> {
+    ranges
+        .iter()
+        .map(|&(a, b)| rune::Span::new(a, b).bg(t.selected, 2.))
+        .collect()
+}
+fn catalog(api: &crate::Api, dir: &str, kind: &str) -> crate::Result<Vec<Mention>> {
+    let mut out = vec![];
+    let path = if kind == "skill" {
+        "/workspace/skills"
+    } else {
+        "/commands"
+    };
+    let items: Vec<Value> = api.get(path, &[("directory", dir)])?;
+    for v in items {
+        let Some(name) = v["name"].as_str() else {
+            continue;
+        };
+        out.push(Mention {
+            kind: kind.into(),
+            id: v["id"].as_str().unwrap_or(name).into(),
+            name: name.into(),
+            note: v["description"]
+                .as_str()
+                .unwrap_or(if kind == "skill" {
+                    "Use skill"
+                } else {
+                    "Run command"
+                })
+                .into(),
+        })
     }
     Ok(out)
 }
@@ -147,46 +215,68 @@ impl Capture {
             return Ok(());
         };
         let name = self.input["command"].as_str().ok_or("Missing command")?;
-        let command = catalog(api, &dir)?
+        if let Some(skill) = catalog(api, &dir, "skill")?
             .into_iter()
             .find(|c| c.name == name)
-            .ok_or_else(|| format!("Unknown command /{name}. Type / to see available commands."))?;
-        if command.kind == "skill" {
+        {
             self.input.as_object_mut().unwrap().remove("command");
-            self.input["skill"] = Value::String(command.id);
+            self.input["skill"] = Value::String(skill.id);
+        } else if !catalog(api, &dir, "command")?
+            .iter()
+            .any(|c| c.name == name)
+        {
+            return Err(format!(
+                "Unknown command /{name}. Type / to see available commands."
+            ));
         }
         Ok(())
     }
 }
-fn references(api: &crate::Api, current: &str) -> crate::Result<Vec<Mention>> {
-    let chats: Value = api.get("/session-search", &[("search", "")])?;
-    let canvases: Vec<Value> = api.get("/canvases", &[])?;
+fn references(api: &crate::Api, current: &str, kind: &str) -> crate::Result<Vec<Mention>> {
+    let results: Value = if kind == "chat" {
+        api.get("/session-search", &[("search", "")])?
+    } else {
+        api.get("/canvases", &[])?
+    };
+    let items = if kind == "chat" {
+        &results["sessions"]
+    } else {
+        &results
+    };
     let mut out = vec![];
-    for (kind, items) in [
-        (
-            "chat",
-            chats["sessions"].as_array().ok_or("Missing chat results")?,
-        ),
-        ("canvas", &canvases),
-    ] {
-        for item in items {
-            let (Some(id), Some(title)) = (item["id"].as_str(), item["title"].as_str()) else {
-                continue;
-            };
-            if id != current {
-                out.push(Mention {
-                    kind: kind.into(),
-                    id: id.into(),
-                    name: title.into(),
-                    note: kind.into(),
-                })
-            }
+    for item in items.as_array().ok_or("Missing mention results")? {
+        let (Some(id), Some(title)) = (item["id"].as_str(), item["title"].as_str()) else {
+            continue;
+        };
+        if id != current {
+            out.push(Mention {
+                kind: kind.into(),
+                id: id.into(),
+                name: title.into(),
+                note: if kind == "canvas" {
+                    if item["sessionID"] == current {
+                        "Canvas · this chat"
+                    } else {
+                        "Canvas"
+                    }
+                } else {
+                    item["directory"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or_default()
+                }
+                .into(),
+            })
         }
     }
     Ok(out)
 }
 impl Suggestions {
     pub fn hide(&mut self) {
+        self.file_due = None;
+        self.searching = false;
         self.visible.clear();
         self.trigger = None;
         self.selected = 0;
@@ -199,22 +289,26 @@ impl Suggestions {
         let Some((_, _, prefix, q)) = &self.trigger else {
             return;
         };
-        if *prefix == '/' {
-            for (name, note) in COMMANDS {
-                if self.pane == Pane::Side && !matches!(name, "undo" | "redo" | "compact") {
-                    continue;
-                }
-                if name.contains(q) || note.to_lowercase().contains(q) {
-                    self.visible.push(Mention {
-                        kind: "local".into(),
-                        name: name.into(),
-                        id: name.into(),
-                        note: note.into(),
-                    })
-                }
+        if *prefix == '@' {
+            for starts in [true, false] {
+                self.visible.extend(
+                    self.catalog
+                        .iter()
+                        .filter(|item| {
+                            if item.kind != "skill" {
+                                return false;
+                            }
+                            let name = item.name.to_lowercase();
+                            name.starts_with(q) == starts
+                                && (starts
+                                    || name.contains(q)
+                                    || item.id.to_lowercase().contains(q))
+                        })
+                        .take(5 - self.visible.len())
+                        .cloned(),
+                );
             }
-        } else {
-            for (kind, limit) in [("skill", 6), ("canvas", 4), ("file", 6), ("chat", 5)] {
+            for (kind, limit) in [("canvas", 4), ("file", 6), ("chat", 5)] {
                 let source = if kind == "file" {
                     &self.files
                 } else {
@@ -233,23 +327,43 @@ impl Suggestions {
             }
             return;
         }
-        for item in &self.catalog {
-            if *prefix == '/' {
-                if !matches!(item.kind.as_str(), "command" | "skill")
-                    || COMMANDS.iter().any(|(name, _)| item.name == *name)
-                {
-                    continue;
-                }
-            } else if item.kind == "command" {
-                continue;
+        let mut ranked: [Vec<Mention>; 4] = Default::default();
+        let mut add = |name: &str, note: &str, item: Option<&Mention>| {
+            let lower = name.to_lowercase();
+            let rank = if lower == *q {
+                0
+            } else if lower.starts_with(q) {
+                1
+            } else if lower.contains(q) {
+                2
+            } else if note.to_lowercase().contains(q) {
+                3
+            } else {
+                return;
+            };
+            if ranked[rank].len() < 50 {
+                ranked[rank].push(item.cloned().unwrap_or_else(|| Mention {
+                    kind: "local".into(),
+                    name: name.into(),
+                    id: name.into(),
+                    note: note.into(),
+                }));
             }
-            if item.name.to_lowercase().contains(q) || item.id.to_lowercase().contains(q) {
-                self.visible.push(item.clone())
+        };
+        for (name, note) in COMMANDS {
+            if self.pane == Pane::Main || matches!(name, "undo" | "redo" | "compact") {
+                add(name, note, None)
             }
         }
-        self.visible
-            .sort_by_key(|item| !item.name.to_lowercase().starts_with(q));
-        self.visible.truncate(50)
+        let mut seen: std::collections::HashSet<_> = COMMANDS.iter().map(|v| v.0).collect();
+        for kind in ["skill", "command"] {
+            for item in &self.catalog {
+                if item.kind == kind && seen.insert(&item.name) {
+                    add(&item.name, &item.note, Some(item))
+                }
+            }
+        }
+        self.visible.extend(ranked.into_iter().flatten().take(50))
     }
 }
 impl State {
@@ -258,17 +372,26 @@ impl State {
         self.drafts.suggestions = Default::default()
     }
     pub(super) fn suggesting(&self) -> bool {
-        !self.drafts.suggestions.visible.is_empty()
+        self.drafts.suggestions.trigger.is_some()
     }
     pub(super) fn input_changed(&mut self, pane: Pane, tx: &mut Tx) {
         let draft = pane.edit(self);
         draft.revision += 1;
         draft.error = None;
-        let input = token(&draft.editor);
+        draft.refresh_mentions();
         tx.follow_edge();
         self.drafts.menu = None;
+        self.suggest_at_caret(pane, tx)
+    }
+    pub(super) fn suggest_at_caret(&mut self, pane: Pane, tx: &mut Tx) {
+        let input = token(&pane.draft(self).editor);
         let suggestions = &mut self.drafts.suggestions;
-        if pane != suggestions.pane {
+        if pane != suggestions.pane
+            || (suggestions.trigger.is_none()
+                && suggestions
+                    .loaded_at
+                    .is_some_and(|at| at.elapsed() >= Duration::from_secs(30)))
+        {
             self.drafts.lookup.cancel();
             *suggestions = Suggestions {
                 pane,
@@ -278,6 +401,9 @@ impl State {
         if input == suggestions.trigger {
             return;
         }
+        suggestions.error = None;
+        suggestions.searching = false;
+        suggestions.file_due = None;
         suggestions.files.clear();
         suggestions.trigger = input;
         suggestions.filter();
@@ -287,47 +413,97 @@ impl State {
         if suggestions.loading {
             return;
         }
-        let initial = !suggestions.loaded;
-        if !initial && prefix == '/' {
-            return;
+        if !suggestions.skills
+            || (if prefix == '@' {
+                !suggestions.chats || !suggestions.canvases
+            } else {
+                !suggestions.commands
+            })
+        {
+            self.load_suggestions(prefix);
+        } else if prefix == '@' {
+            self.schedule_files(q, tx);
         }
-        let refs = prefix == '@' && !suggestions.referenced;
-        if !initial && !refs {
-            self.search_files(q);
-            return;
-        }
+    }
+    fn load_suggestions(&mut self, prefix: char) {
+        let menu = &mut self.drafts.suggestions;
+        let pane = menu.pane;
+        let skills = !menu.skills;
+        let commands = prefix == '/' && !menu.commands;
+        let chats = prefix == '@' && !menu.chats;
+        let canvases = prefix == '@' && !menu.canvases;
+        menu.loaded_at.get_or_insert_with(Instant::now);
+        menu.loading = true;
+        menu.error = None;
         let current = pane.key(self).to_owned();
         let dir = self.directory().unwrap_or_default().to_owned();
-        self.drafts.suggestions.loading = true;
         self.latest(
             |s| &s.drafts.lookup,
             move |api| {
-                let commands = if initial { catalog(api, &dir)? } else { vec![] };
-                let extra = if refs {
-                    references(api, &current)?
-                } else {
-                    vec![]
-                };
-                Ok((commands, extra))
+                Ok([
+                    skills.then(|| catalog(api, &dir, "skill")),
+                    commands.then(|| catalog(api, &dir, "command")),
+                    chats.then(|| references(api, &current, "chat")),
+                    canvases.then(|| references(api, &current, "canvas")),
+                ])
             },
             move |s, r| {
                 let suggestions = &mut s.drafts.suggestions;
                 suggestions.loading = false;
-                match r {
-                    Err(e) => pane.edit(s).error = Some(e),
-                    Ok((commands, extra)) => {
-                        suggestions.loaded = true;
-                        suggestions.referenced |= refs;
-                        suggestions.catalog.extend(commands);
-                        suggestions.catalog.extend(extra);
-                        suggestions.filter();
-                        if let Some((_, _, '@', query)) = suggestions.trigger.clone() {
-                            s.search_files(query)
+                let Ok(parts) = r else { return };
+                for (part, loaded) in parts.into_iter().zip([
+                    &mut suggestions.skills,
+                    &mut suggestions.commands,
+                    &mut suggestions.chats,
+                    &mut suggestions.canvases,
+                ]) {
+                    match part {
+                        Some(Err(e)) => suggestions.error = Some(e),
+                        Some(Ok(items)) => {
+                            *loaded = true;
+                            suggestions.catalog.extend(items)
                         }
+                        None => {}
+                    }
+                }
+                suggestions.filter();
+                if let Some((_, _, active, query)) = suggestions.trigger.clone() {
+                    if prefix != active {
+                        s.load_suggestions(active)
+                    } else if active == '@' {
+                        s.search_files(query)
                     }
                 }
             },
         );
+    }
+    fn schedule_files(&mut self, q: String, tx: &mut Tx) {
+        if q.is_empty() {
+            return;
+        }
+        if self.headless {
+            return self.search_files(q);
+        }
+        let wait = Duration::from_millis(80);
+        self.drafts.suggestions.file_due = Some(Instant::now() + wait);
+        tx.wake_after(wait);
+    }
+    pub fn poll_suggestions(&mut self, tx: &mut Tx) -> bool {
+        let menu = &mut self.drafts.suggestions;
+        let Some(due) = menu.file_due else {
+            return false;
+        };
+        let wait = due.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            tx.wake_after(wait);
+            return false;
+        }
+        menu.file_due = None;
+        if let Some((_, _, '@', q)) = menu.trigger.clone() {
+            self.search_files(q);
+            return true;
+        }
+        false
     }
     fn search_files(&mut self, q: String) {
         if q.is_empty() {
@@ -335,7 +511,7 @@ impl State {
         }
         let dir = self.directory().unwrap_or_default().to_owned();
         let expected = q.clone();
-        let pane = self.drafts.suggestions.pane;
+        self.drafts.suggestions.searching = true;
         self.latest(
             |s| &s.drafts.lookup,
             move |api| {
@@ -349,10 +525,10 @@ impl State {
                             kind: "file".into(),
                             name: path.into(),
                             id: path.into(),
-                            note: v["type"].as_str().unwrap_or("file").into(),
+                            note: path.rsplit_once('/').map_or("", |(dir, _)| dir).into(),
                         })
                     })
-                    .take(50)
+                    .take(6)
                     .collect())
             },
             move |s, r| {
@@ -360,12 +536,13 @@ impl State {
                 if !matches!(&menu.trigger,Some((_,_,'@',q)) if q==&expected) {
                     return;
                 }
+                menu.searching = false;
                 match r {
                     Ok(items) => {
                         menu.files = items;
                         menu.filter()
                     }
-                    Err(e) => pane.edit(s).error = Some(e),
+                    Err(e) => menu.error = Some(e),
                 }
             },
         )
@@ -382,15 +559,10 @@ impl State {
             return;
         };
         if prefix == '@' {
-            d.mentions.retain(|m| {
-                mentions(&d.editor.text, &format!("@{}", m.name))
-                    .next()
-                    .is_some()
-            });
-            if d.mentions.len() >= 32
+            let other = || d.mentions.iter().filter(|m| m.name != entry.name);
+            if other().count() >= 32
                 || matches!(entry.kind.as_str(), "chat" | "canvas")
-                    && d.mentions
-                        .iter()
+                    && other()
                         .filter(|m| matches!(m.kind.as_str(), "chat" | "canvas"))
                         .count()
                         >= 8
@@ -407,17 +579,24 @@ impl State {
             self.open_agents();
             return;
         }
+        let end = end + usize::from(d.editor.text[end..].starts_with(' '));
         d.editor.set_selection(start, end);
         d.editor.insert(&format!("{prefix}{} ", entry.name));
         if prefix == '@' {
+            d.mentions.retain(|m| m.name != entry.name);
             d.mentions.push(entry)
         }
+        d.refresh_mentions();
         d.revision += 1;
         tx.focus(format!("draft-{}", pane.key(self)), false)
     }
     pub(super) fn suggest_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
         let m = &mut self.drafts.suggestions;
         let n = m.visible.len();
+        if m.trigger.is_some() && e.key == rune::Key::Escape {
+            m.hide();
+            return true;
+        }
         if n == 0 || e.mods.cmd || e.mods.shift {
             return false;
         }
@@ -426,19 +605,12 @@ impl State {
             rune::Key::Down => m.selected = (m.selected + 1) % n,
             rune::Key::Tab | rune::Key::Enter => {
                 let i = m.selected;
-                if matches!(e.key, rune::Key::Enter)
-                    && m.trigger.as_ref().is_some_and(|(_, _, p, q)| {
-                        *p == '/' && m.visible[i].name.to_lowercase() == *q
-                    })
-                {
-                    return false;
-                }
                 self.choose(i, tx);
                 return true;
             }
             _ => return false,
         }
-        tx.scroll_into_view(format!("suggest-{}", m.selected));
+        tx.scroll_into_view_in("suggestions", format!("suggest-{}", m.selected));
         true
     }
     pub(super) fn prompt_body(&self, pane: Pane) -> Value {
@@ -503,9 +675,7 @@ impl State {
                     match r {
                         Err(e) => d.error = Some(e),
                         Ok(_) if revision == d.revision => {
-                            d.editor = Default::default();
-                            d.mentions.clear();
-                            d.revision += 1;
+                            d.clear_command();
                             s.store.dirty = true
                         }
                         _ => {}
@@ -538,8 +708,7 @@ impl State {
                 self.drafts.current.error = Some(format!("Unknown primary agent: {args}"));
                 return true;
             }
-            self.drafts.current.editor = Default::default();
-            self.drafts.current.revision += 1;
+            self.drafts.current.clear_command();
             if let Some(i) = selected {
                 self.pick_agent(i, tx)
             } else {
@@ -572,7 +741,7 @@ impl State {
         }
         let action = match name.as_str() {
             "new" => {
-                self.drafts.current.editor = Default::default();
+                self.drafts.current.clear_command();
                 self.new_thread(self.project);
                 return true;
             }
@@ -585,7 +754,7 @@ impl State {
                     },
                     tx,
                 );
-                self.drafts.current.editor = Default::default();
+                self.drafts.current.clear_command();
                 return true;
             }
             "side" => json!({}),
@@ -634,10 +803,7 @@ impl State {
                     }
                 };
                 if revision == d.revision {
-                    d.editor = Default::default();
-                    d.mentions.clear();
-                    d.revision += 1;
-                    d.error = None
+                    d.clear_command()
                 }
                 s.store.dirty = true;
                 if s.drafts.key != key {
@@ -663,16 +829,42 @@ impl State {
 }
 pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     let menu = &s.drafts.suggestions;
-    let h = menu.visible.len().min(7) as f32 * 39. + 12.;
-    col()
+    let prefix = menu.trigger.as_ref().unwrap().2;
+    let commands = prefix == '/';
+    let note = if menu.loading && commands {
+        Some("Loading project commands…")
+    } else if menu.visible.is_empty() && menu.error.is_none() {
+        Some(
+            if menu.loading || menu.searching || menu.file_due.is_some() {
+                "Searching…"
+            } else if commands {
+                "No matching commands"
+            } else {
+                "No matches"
+            },
+        )
+    } else {
+        None
+    };
+    let h = ((menu.visible.len() + usize::from(menu.error.is_some())) as f32 * 37.
+        + 14.
+        + if note.is_some() { 18. } else { 0. })
+    .min(320.);
+    let mut list = col()
         .key("suggestions")
-        .absolute(0., -h - 4.)
+        .role("listbox")
+        .label(if commands {
+            "Slash commands"
+        } else {
+            "Mentions"
+        })
+        .absolute(0., -h - 2.)
         .w(width)
         .h(h)
         .radius(12.)
         .fill(t.elevated)
         .border(1., t.border)
-        .padding(6.)
+        .padding(7.)
         .shadow(3., 9., t.shadow)
         .scroll(ScrollSpec {
             stick_bottom: false,
@@ -683,26 +875,79 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 .growth(Default::default())
                 .virtual_rows(
                     menu.visible.len(),
-                    39.,
+                    37.,
                     |_: &State, n| format!("suggest-{n}").into(),
                     move |s: &State, n| {
                         let m = &s.drafts.suggestions;
                         let v = &m.visible[n];
-                        let prefix = m.trigger.as_ref().unwrap().2;
-                        let b = t
-                            .button(&format!("suggest-{n}"), &v.name)
-                            .h(39.)
-                            .w_full()
-                            .child(label(&format!("{prefix}{}", v.name), 13., 500., t.ink))
-                            .child(label(&v.note, 12., 400., t.muted).grow(1.))
-                            .on_press(move |s: &mut State, tx: &mut Tx| s.choose(n, tx));
-                        if m.selected == n {
-                            b.fill(t.selected)
+                        let title = if commands {
+                            format!("/{}", v.name)
+                        } else if v.kind == "file" {
+                            v.name.rsplit('/').next().unwrap_or_default().to_owned()
                         } else {
-                            b
+                            v.name.clone()
+                        };
+                        let selected = m.selected == n;
+                        let mut b = t
+                            .button(&format!("suggest-{n}"), &title)
+                            .role("option")
+                            .px(10.)
+                            .gap(10.)
+                            .radius(6.)
+                            .h(37.)
+                            .w_full()
+                            .on_hover(move |s: &mut State| s.drafts.suggestions.selected = n)
+                            .on_press(move |s: &mut State, tx: &mut Tx| s.choose(n, tx));
+                        if !commands {
+                            let icon = match v.kind.as_str() {
+                                "file" => &glyph::File01,
+                                "skill" => &glyph::Layers01,
+                                "canvas" => &glyph::DashboardSquare02,
+                                _ => &glyph::BubbleChat,
+                            };
+                            b = b.child(symbol(
+                                icon,
+                                16.,
+                                if selected { t.secondary } else { t.muted },
+                            ));
                         }
+                        b = b
+                            .child(
+                                label(
+                                    &title,
+                                    14.,
+                                    400.,
+                                    if selected { t.ink } else { t.secondary },
+                                )
+                                .max_w(width * 0.55),
+                            )
+                            .child(label(&v.note, 12., 400., t.muted).w(0.).grow(1.));
+                        if selected { b.fill(t.selected) } else { b }
                     },
                 )
-                .virtual_rows_version(menu.version),
+                .virtual_rows_version((menu.version, menu.selected)),
+        );
+    if let Some(error) = &menu.error {
+        let title = if commands {
+            "Could not load commands. Retry"
+        } else {
+            "Some results could not load. Retry"
+        };
+        list = list.child(
+            t.button("retry-suggestions", title)
+                .w_full()
+                .h(37.)
+                .help(error.clone())
+                .child(label(title, 14., 400., t.secondary))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let pane = s.drafts.suggestions.pane;
+                    tx.focus_when_shown(format!("draft-{}", pane.key(s)), false);
+                    s.load_suggestions(prefix)
+                }),
         )
+    }
+    if let Some(note) = note {
+        list = list.child(label(note, 12., 400., t.muted).key("suggest-note").h(18.))
+    }
+    list
 }

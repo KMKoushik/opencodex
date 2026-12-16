@@ -271,6 +271,7 @@ pub fn overlay(s: &State, t: Theme, (w, h): (f32, f32)) -> Option<El> {
 
 #[derive(Default)]
 pub(super) struct Context {
+    pub(super) mentions: Vec<(usize, usize)>,
     end: Option<usize>,
     summary: String,
     files: Vec<File>,
@@ -279,6 +280,12 @@ pub(super) struct Context {
     annotations: Arc<[Annotation]>,
 }
 fn utf8_index(text: &str, end: usize) -> Option<usize> {
+    if end > text.len() {
+        return None;
+    }
+    if text.is_ascii() {
+        return Some(end);
+    }
     let mut units = 0;
     for (idx, c) in text.char_indices() {
         if units == end {
@@ -310,6 +317,37 @@ impl Context {
                 .map(str::to_owned),
             ..Default::default()
         };
+        let text = m["text"].as_str().unwrap_or_default();
+        for source in ["files", "skills"] {
+            for mention in m[source]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(100)
+                .map(|v| &v["mention"])
+            {
+                if let (Some(start), Some(end), Some(token)) = (
+                    mention["start"].as_u64(),
+                    mention["end"].as_u64(),
+                    mention["text"].as_str(),
+                ) && end > start
+                    && end - start == token.encode_utf16().count() as u64
+                    && let Some(i) = utf8_index(text, start as usize)
+                    && text[i..].starts_with(token)
+                {
+                    out.mentions.push((i, i + token.len()))
+                }
+            }
+        }
+        out.mentions.sort_unstable();
+        let mut end = 0;
+        out.mentions.retain(|&(i, j)| {
+            if i < end {
+                return false;
+            }
+            end = j;
+            true
+        });
         let meta = &m["metadata"]["opencodexAnnotations"];
         if let (Some(end), Some(items)) = (meta["end"].as_u64(), meta["items"].as_array())
             && (1..=64).contains(&items.len())
@@ -399,7 +437,15 @@ impl Context {
         text
     }
     pub fn render(&self, body: Option<El>, t: Theme, key: &str, width: f32, scope: Scope) -> El {
-        let mut bubble = col().items_end().gap(8.).max_w(width * 0.82).shrink();
+        let mut bubble = col()
+            .items_end()
+            .gap(8.)
+            .max_w(if scope == Scope::Child {
+                width
+            } else {
+                width * 0.82
+            })
+            .shrink();
         if let Some(id) = &self.side {
             let id = id.clone();
             bubble = bubble.child(

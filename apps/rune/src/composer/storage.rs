@@ -139,19 +139,18 @@ impl State {
         self.drafts.variants = saved.variants;
         self.drafts.project_models = saved.models;
         for item in saved.drafts {
-            self.drafts.others.insert(
-                item.key,
-                Draft {
-                    agent: item.agent,
-                    checkout: item.checkout,
-                    editor: TextEdit::new(item.text),
-                    model: item.model,
-                    files: item.files,
-                    comments: item.comments,
-                    mentions: item.mentions,
-                    ..Default::default()
-                },
-            );
+            let mut draft = Draft {
+                agent: item.agent,
+                checkout: item.checkout,
+                editor: TextEdit::new(item.text),
+                model: item.model,
+                files: item.files,
+                comments: item.comments,
+                mentions: item.mentions,
+                ..Default::default()
+            };
+            draft.refresh_mentions();
+            self.drafts.others.insert(item.key, draft);
         }
         let (tx, rx) = sync_channel(1);
         let (sender, wake) = (self.tx.clone(), self.wake.clone());

@@ -11,7 +11,7 @@ mod side;
 use side::Pane;
 pub use side::side_view;
 mod storage;
-mod suggest;
+pub(crate) mod suggest;
 use attachments::Attachment;
 pub use storage::{Persistence, Preferences};
 use suggest::Suggestions;
@@ -103,6 +103,7 @@ struct Draft {
     reading: bool,
     files: Vec<Attachment>,
     mentions: Vec<suggest::Mention>,
+    mention_ranges: Vec<(usize, usize)>,
     full: bool,
     editor: TextEdit,
     model: Option<Model>,
@@ -201,6 +202,7 @@ impl State {
     pub fn starter(&mut self, text: &str, tx: &mut Tx) {
         let d = &mut self.drafts.current;
         d.editor = TextEdit::new(text);
+        d.refresh_mentions();
         d.revision += 1;
         tx.focus_when_shown(format!("draft-{}", self.drafts.key), false);
     }
@@ -566,6 +568,7 @@ impl State {
                         draft.files.clear();
                         draft.comments.clear();
                         draft.mentions.clear();
+                        draft.mention_ranges.clear();
                         draft.full = false;
                         draft.checkout = None;
                         draft.revision += 1;
@@ -962,6 +965,11 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     };
     let mut outer = col()
         .key(if side { "side-composer" } else { "composer" })
+        .on_focus_within_change(move |s: &mut State, within, _| {
+            if !within && s.drafts.suggestions.pane == pane {
+                s.drafts.suggestions.hide()
+            }
+        })
         .w(width)
         .gap(8.)
         .pt(6.);
@@ -996,6 +1004,7 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     )
     .key(format!("draft-{}", pane.key(s)))
     .label(if side { "Side question" } else { "Prompt" })
+    .decorations(suggest::marks(&d.mention_ranges, t))
     .placeholder(
         if side {
             "Ask a side question"
@@ -1010,8 +1019,17 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     .wrap()
     .on_edit(move |s: &mut State| &mut pane.edit(s).editor)
     .on_input_change(move |s: &mut State, tx| s.input_changed(pane, tx))
+    .on_input_selection(move |s: &mut State, tx| {
+        if tx.text_focused()
+            && (pane == Pane::Main || s.panel.side_active() && s.children.id().is_some())
+        {
+            s.suggest_at_caret(pane, tx)
+        }
+    })
     .on_input_paste(move |s: &mut State, content, tx| s.paste_prompt(pane, content, tx))
-    .on_key(move |s: &mut State, e, tx| s.drafts.suggestions.pane == pane && s.suggest_key(e, tx))
+    .on_input_key(move |s: &mut State, e, tx| {
+        s.drafts.suggestions.pane == pane && s.suggest_key(e, tx)
+    })
     .on_drop_files(move |s: &mut State, files, tx| s.attach(pane, files, tx))
     .on_submit(submit);
     let mut toolbar = row()

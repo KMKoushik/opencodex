@@ -735,7 +735,11 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
             match &b.kind {
                 Kind::User(_, context) => {
                     let mut bubble = col()
-                        .max_w((width * 0.7).min(456.))
+                        .max_w(if scope == Scope::Child && s.panel.side_active() {
+                            width
+                        } else {
+                            (width * 0.7).min(456.)
+                        })
                         .shrink()
                         .px(12.)
                         .py(8.)
@@ -745,6 +749,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     if !own.is_empty() {
                         bubble = bubble.child(
                             text(own.to_owned())
+                                .spans(composer::suggest::marks(&context.mentions, t))
                                 .text_highlights(matches.into_iter().flat_map(|(rs, active)| {
                                     rs.into_iter().filter(|r| r.end <= own.len()).map(move |r| {
                                         rune::TextHighlight::new(

@@ -91,6 +91,7 @@ impl State {
         text.push_str(&quote.replace('\n', "\n> "));
         text.push_str("\n\n");
         d.editor = TextEdit::new(text);
+        d.refresh_mentions();
         d.revision += 1;
         self.store.dirty = true
     }
