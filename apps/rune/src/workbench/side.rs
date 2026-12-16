@@ -337,7 +337,7 @@ pub fn side_dialog(s: &State, t: Theme) -> Option<El> {
             .child(card.child(actions)),
     )
 }
-pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
+pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32, form_height: f32) -> El {
     let sides = &s.panel.sides;
     let mut tabs = row()
         .w(0.)
@@ -438,7 +438,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
         root = root.child(label("Starting a side chat…", 12., 400., t.muted).padding(12.))
     }
     if s.children.id().is_some() {
-        return root.child(crate::chat::side_view(s, t, width));
+        return root.child(crate::chat::side_view(s, t, width, form_height));
     }
     if !sides.ready || sides.creating {
         return root;

@@ -66,8 +66,11 @@ thread at startup, also useful with `--snap`.
   with the draft and applied on send through OpenCode's native agent switch.
   The model menu supports filtering; **Permissions** changes access for this
   thread, with explicit confirmation before enabling full access.
-- The request dock handles permission decisions and conditional forms with
-  choices, free text, numbers, booleans, external links and answer review.
+- The request dock handles permission decisions and conditional forms. Use
+  the number keys to choose an option and ⌘Return to advance. Enter custom
+  multiselect answers one per line. Text, number, integer, boolean and
+  external steps share a review screen; edit an answer there or press
+  Return to send. Collapsing a question keeps your answers.
   Pending prompts appear from the native inbox. Sending while blocked on
   a shell or subagent asks the gateway to background that work.
 - The activity tray above the composer follows running subagents and shell

@@ -471,7 +471,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 .child(board::view(s, t, space)),
         );
         if s.panel.active() {
-            root = root.child(workbench::panel(s, t, panel_width, 0.))
+            root = root.child(workbench::panel(s, t, panel_width, 0., cx.window_size().1))
         }
         if page == "Apps"
             && let Some(dialog) = apps::dialog(s, t, cx.window_size())
@@ -531,6 +531,17 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 }),
             );
     }
+    let height = cx.window_size().1;
+    let terminal_height = if term && !right {
+        let requested = match s.prefs.terminal_height {
+            0 => 280.,
+            n => n as f32,
+        };
+        requested.clamp(140., (height * 0.6).max(140.))
+    } else {
+        0.
+    };
+    let form_height = (height * 0.55).min(height - terminal_height - 200.);
     let mut center = col().w_full().grow(1.).center().gap(12.).px(40.);
     if let Some(error) = &s.error {
         center = center.child(label(error, 14., 450., t.error).wrap()).child(
@@ -543,7 +554,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         center = sidebar::projects::welcome(s, t);
     } else if s.api.is_some() {
         let width = space - panel_width - if s.thread.is_some() { 44. } else { 0. };
-        center = chat::view(s, t, width);
+        center = chat::view(s, t, width, form_height);
     } else {
         center = center
             .child(el().size(64., 64.).pixels(&s.logo))
@@ -581,7 +592,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(if right {
             terminal::view(s, t, inset).w(width).h_full()
         } else {
-            workbench::panel(s, t, width, inset)
+            workbench::panel(s, t, width, inset, form_height)
         });
         if !compact {
             body = body.child(
@@ -607,12 +618,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let mut workspace = col().h_full().w(0.).grow(1.).child(body);
     if term && !right {
         let max = (cx.window_size().1 * 0.6).max(140.);
-        let h = if s.prefs.terminal_height == 0 {
-            280.
-        } else {
-            s.prefs.terminal_height as f32
-        }
-        .clamp(140., max);
+        let h = terminal_height;
         workspace = workspace.child(
             terminal::view(s, t, 0.).w_full().h(h).child(
                 el().absolute(0., -4.)

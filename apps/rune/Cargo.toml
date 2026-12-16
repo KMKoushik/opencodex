@@ -12,6 +12,7 @@ base64 = "0.23"
 quick-xml = "0.41"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 qrcode = { version = "0.14", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 iana-time-zone = "0.1"
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549" }

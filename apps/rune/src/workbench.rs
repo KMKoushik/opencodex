@@ -692,10 +692,10 @@ fn line(s: &State, n: usize, t: Theme) -> El {
         _ => col(),
     }
 }
-pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
+pub fn panel(s: &State, t: Theme, width: f32, inset: f32, form_height: f32) -> El {
     let page = s.panel.page.as_ref().unwrap();
     if *page == Page::Side {
-        return side::view(s, t, width, inset);
+        return side::view(s, t, width, inset, form_height);
     }
     if matches!(page, Page::Children(_)) {
         return crate::chat::children::view(s, t, width, inset);

@@ -1042,7 +1042,7 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
     }
     center
 }
-pub fn side_view(s: &State, t: Theme, viewport: f32) -> El {
+pub fn side_view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
     let width = (viewport - 34.).clamp(160., 720.);
     let c = &s.children.chat;
     let main = &s.chat;
@@ -1104,7 +1104,7 @@ pub fn side_view(s: &State, t: Theme, viewport: f32) -> El {
             .child(label(status, 12., 400., t.muted)),
     );
     body = if let Some(form) = &c.form {
-        body.child(form.view(t, width, Scope::Child))
+        body.child(form.view(t, width, form_height, Scope::Child))
     } else {
         body.child(composer::side_view(s, t, width))
     };
@@ -1113,7 +1113,7 @@ pub fn side_view(s: &State, t: Theme, viewport: f32) -> El {
     }
     body
 }
-pub fn view(s: &State, t: Theme, viewport: f32) -> El {
+pub fn view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
     let width = (viewport - 48.).clamp(160., 720.);
     let c = &s.chat;
     let mut center = col().w_full().h(0.).grow(1.).items_center().pb(12.);
@@ -1268,7 +1268,7 @@ pub fn view(s: &State, t: Theme, viewport: f32) -> El {
     if s.child_reader {
         center = center.child(label("Subagent · Read only", 13., 450., t.muted))
     } else if let Some(form) = &c.form {
-        center = center.child(form.view(t, width, Scope::Main))
+        center = center.child(form.view(t, width, form_height, Scope::Main))
     } else {
         center = center.child(composer::view(s, t, width));
     }
