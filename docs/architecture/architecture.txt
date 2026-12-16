@@ -1,6 +1,6 @@
   OPENCODEX ARCHITECTURE
                                                                                          ┌──── GITHUB RELEASES ─────┐
-  Two surfaces. One shared UI. One OpenCode backend.                                     │  DMG + ZIP + manifest    │
+  Web and native clients. One OpenCode backend.                                          │  DMG + ZIP + manifest    │
                                                                                          │  Same self-signed key    │
                                                                                          │  Public HTTPS update feed│
   ┌──────────────────────── SHARED UI / apps/web ────────────────────────┐               │                          │
@@ -25,45 +25,45 @@
      ┌──────────────────────── LOCAL GATEWAY ──────────┴─────────────┐                   │  <>   Local app storage  │
      │                                                               │                   │       electron-store     │
      │  <>   packages/gateway                                        │                   │  preferences.json        │
-     │                                                               │                   │  Projects, UI + font size│
-     │  Hono + V2 client; private service credentials                │                   │  Models + session layout │
-     │  Bounded previews/logs; version-checked file writes           │                   │  Updater; browser profile│
-   ┌▶│  Native APIs; binary file handoff; ticketed PTY relay         │                   └──────────────────────────┘
-   │ │  Host files: video/PDF ranges, reveal targets, canvases       │
-   │ │  Opt-in plugin files + global AGENTS.md                       ├──────────┐
-   │ │  Canvas app servers: child processes, runs + triggers         │          │
-   │ └─────────────────┬─────────────────────────────────┬───────────┘          │
-   │   HTTP + WS       │                               ▲ │Events + WS;          │
-   │   official client │                               │ │canvas tool HTTP      │        ┌──── SHARED CONTRACTS ────┐
-   │                   │                               │ └──────────────────┐   │        │                          │
-   │                   ▼                               │                    │   │        │  <>   Shared types       │
-   │ ┌──────────────────── OPENCODE 2.x SERVICE ───────┴─────────────┐      │   │        │                          │
-   │ │                                                               │      │   │        │  packages/contracts      │
-   │ │  <>   Shared backend; survives app shutdown                   │      │   │        │                          │
-   │ │                                                               │      │   │        │  API types + schemas     │
-   │ │  Owns sessions, permission rules + execution                  │      │   │        │  Native bridge types     │
-   │ │  Providers, tools, worktrees, VCS + filesystem                │      │   │        │                          │
-   │ │  Project copies: .opencode/opencodex-attachments              │      │   │        └──────────────────────────┘
-   │ │  Durable sessions; native agent shells + PTY replay           │      │   │
-   │ │  Loads plugins + global AGENTS.md; task KV                    │      │   │        Code, not a service
-   │ └───────────────────────────────────────────────────────────────┘      │   │
-   │                                                                        │   │
-   │                                                                        │   │
-   │                                                                        │   │        ┌──── PLAN USAGE APIS ─────┐
-   │                                                                        │   │ HTTPS  │                          │
-   │ ┌──────────────────── REMOTE ACCESS (OPT-IN) ────────────────────┐     │   │        │  ChatGPT, Claude, Go     │
-   │ │ Browser or iPhone app (apps/ios) → your Cloudflare hostname    │     │   └───────▶│  Read-only limit checks  │
-   │ │ cloudflared child → second listener on 127.0.0.1:4317          │     │            │                          │
-   └─┤ One-time code → cookie or iPhone bearer; revoke closes streams │     │            │  Local sign-ins stay in  │
-     │ ~/.opencodex/remote.json: hostname, token, device hashes       │     │            │  the gateway             │
-     └────────────────────────────────────────────────────────────────┘     │            └──────────────────────────┘
-                                                                            │
-                                                                            │
-                                                                            │            ┌──── OPENCODE SQLITE ─────┐
-                                                                            │            │                          │
-                                                                            └───────────▶│  Read-only local search  │
-                                                                                         │  + active usage sign-ins │
-                                                                                         └──────────────────────────┘
+ ┌──▶│                                                               │                   │  Projects, UI + font size│
+ │   │  Hono + V2 client; private service credentials                │                   │  Models + session layout │
+ │   │  Bounded previews/logs; version-checked file writes           │                   │  Updater; browser profile│
+ │ ┌▶│  Native APIs; binary file handoff; ticketed PTY relay         │                   └──────────────────────────┘
+ │ │ │  Host files: video/PDF ranges, reveal targets, canvases       │
+ │ │ │  Opt-in plugin files + global AGENTS.md                       ├──────────┐
+ │ │ │  Canvas app servers: child processes, runs + triggers         │          │
+ │ │ └─────────────────┬─────────────────────────────────┬───────────┘          │
+ │ │   HTTP + WS       │                               ▲ │Events + WS;          │
+ │ │   official client │                               │ │canvas tool HTTP      │        ┌──── SHARED CONTRACTS ────┐
+ │ │                   │                               │ └──────────────────┐   │        │                          │
+ │ │                   ▼                               │                    │   │        │  <>   Shared types       │
+ │ │ ┌──────────────────── OPENCODE 2.x SERVICE ───────┴─────────────┐      │   │        │                          │
+ │ │ │                                                               │      │   │        │  packages/contracts      │
+ │ │ │  <>   Shared backend; survives app shutdown                   │      │   │        │                          │
+ │ │ │                                                               │      │   │        │  API types + schemas     │
+ │ │ │  Owns sessions, permission rules + execution                  │      │   │        │  Native bridge types     │
+ │ │ │  Providers, tools, worktrees, VCS + filesystem                │      │   │        │                          │
+ │ │ │  Project copies: .opencode/opencodex-attachments              │      │   │        └──────────────────────────┘
+ │ │ │  Durable sessions; native agent shells + PTY replay           │      │   │
+ │ │ │  Loads plugins + global AGENTS.md; task KV                    │      │   │        Code, not a service
+ │ │ └───────────────────────────────────────────────────────────────┘      │   │
+ │ │                                                                        │   │
+ │ │                                                                        │   │
+ │ │                                                                        │   │        ┌──── PLAN USAGE APIS ─────┐
+ │ │                                                                        │   │ HTTPS  │                          │
+ │ │ ┌──────────────────── REMOTE ACCESS (OPT-IN) ────────────────────┐     │   │        │  ChatGPT, Claude, Go     │
+ │ │ │ Browser or iPhone app (apps/ios) → your Cloudflare hostname    │     │   └───────▶│  Read-only limit checks  │
+ │ │ │ cloudflared child → second listener on 127.0.0.1:4317          │     │            │                          │
+ │ └─┤ One-time code → cookie or iPhone bearer; revoke closes streams │     │            │  Local sign-ins stay in  │
+ │   │ ~/.opencodex/remote.json: hostname, token, device hashes       │     │            │  the gateway             │
+ │   └────────────────────────────────────────────────────────────────┘     │            └──────────────────────────┘
+ │                                                                          │
+ │   ┌────────────── NATIVE DESKTOP / apps/rune (DEV) ───────────────┐      │
+ │   │ Rust + Rune window; virtual project and thread list           │      │            ┌──── OPENCODE SQLITE ─────┐
+ └───┤ HTTP /api on loopback; start Node gateway on a free port      │      │            │                          │
+     │ Parent pipe closes → child unregisters and exits              │      └───────────▶│  Read-only local search  │
+     │ Optional existing dev gateway stays externally owned          │                   │  + active usage sign-ins │
+     └───────────────────────────────────────────────────────────────┘                   └──────────────────────────┘
 
 
   ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────

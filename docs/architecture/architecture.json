@@ -104,6 +104,22 @@
       "color": "#c4a7ff"
     },
     {
+      "id": "rune",
+      "x": 5,
+      "y": 60,
+      "width": 65,
+      "height": 6,
+      "title": "NATIVE DESKTOP / apps/rune (DEV)",
+      "color": "#7bb8ff",
+      "align": "left",
+      "lines": [
+        "Rust + Rune window; virtual project and thread list",
+        "HTTP /api on loopback; start Node gateway on a free port",
+        "Parent pipe closes → child unregisters and exits",
+        "Optional existing dev gateway stays externally owned"
+      ]
+    },
+    {
       "id": "remote",
       "x": 5,
       "y": 53,
@@ -121,6 +137,15 @@
     }
   ],
   "connectors": [
+    {
+      "points": [
+        [5, 62],
+        [1, 62],
+        [1, 27],
+        [4, 27]
+      ],
+      "color": "#7bb8ff"
+    },
     {
       "points": [
         [57, 34],
@@ -328,7 +353,7 @@
     {
       "x": 2,
       "y": 2,
-      "value": "Two surfaces. One shared UI. One OpenCode backend.",
+      "value": "Web and native clients. One OpenCode backend.",
       "color": "#aeb8c6"
     },
     {
@@ -687,6 +712,7 @@
   ],
   "requiredLabels": [
     "OPENCODEX ARCHITECTURE",
+    "NATIVE DESKTOP / apps/rune (DEV)",
     "SHARED UI / apps/web",
     "BROWSER",
     "ELECTRON RENDERER",
