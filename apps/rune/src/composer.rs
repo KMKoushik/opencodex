@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 mod attachments;
 pub mod checkout;
+pub(crate) mod context;
 pub mod fork;
 mod models;
 pub mod review;
@@ -508,6 +509,7 @@ impl State {
     }
     fn submit(&mut self, tx: &mut Tx) {
         if tx.key_repeat()
+            || (self.thread.is_some() && self.chat.info["id"] != self.drafts.key)
             || self.drafts.fork.is_some()
             || self.drafts.checkout.removed
             || self.drafts.current.sending
@@ -934,7 +936,7 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     }
     let editor = text_input(
         &d.editor,
-        TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.57),
+        TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.5),
     )
     .key(format!("draft-{}", pane.key(s)))
     .label(if side { "Side question" } else { "Prompt" })
@@ -966,44 +968,25 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
     })
     .on_drop_files(move |s: &mut State, files, tx| s.attach(pane, files, tx))
     .on_submit(submit);
-    let mut toolbar = row()
-        .w_full()
-        .center_y()
-        .gap(4.)
-        .child(
-            t.icon(
-                if side { "side-attach" } else { "attach" },
-                "Attach files",
-                &glyph::PlusSign,
-            )
-            .size(34., 34.)
-            .on_press(move |s: &mut State, tx: &mut Tx| s.choose_files(pane, tx)),
+    let narrow = width <= 504.;
+    let mut toolbar = row().w_full().center_y().gap(4.).child(
+        t.icon(
+            if side { "side-attach" } else { "attach" },
+            "Attach files",
+            &glyph::PlusSign,
         )
-        .child(spacer());
-    let narrow = width < 360.;
-    let bottom = if narrow {
+        .size(30., 30.)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.choose_files(pane, tx)),
+    );
+    let mut bottom = if narrow {
         Some(std::mem::replace(
             &mut toolbar,
             row().w_full().gap(4.).center_y(),
         ))
     } else {
+        toolbar = toolbar.child(spacer());
         None
     };
-    if s.thread.is_some() && (width >= 430. || narrow) {
-        let hint = s.context_label(pane.chat(s));
-        let indicator = t
-            .button(if side { "side-context" } else { "context" }, &hint)
-            .help(hint)
-            .size(32., 32.)
-            .px(0.)
-            .center()
-            .child(rune::el().size(17., 17.).radius(9.).border(2., t.border));
-        toolbar = toolbar.child(if side {
-            indicator
-        } else {
-            indicator.on_press(|s: &mut State| s.toggle(crate::workbench::Page::Details))
-        })
-    }
     if !side
         && (s.chat.catalog.agents.len() > 1
             || s.agent() != "build"
@@ -1027,14 +1010,22 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
                 .child(label(&title(name), 12.5, 500., t.secondary).max_w(100.))
                 .child(symbol(&glyph::ArrowDown01, 12., t.muted))
         }
-        toolbar = toolbar.child(b.on_press(|s: &mut State| {
+        let agent = b.on_press(|s: &mut State| {
             s.drafts.suggestions.hide();
             if s.drafts.menu == Some(Menu::Agent) {
                 s.drafts.menu = None
             } else {
                 s.open_agents()
             }
-        }))
+        });
+        if let Some(row) = bottom.take() {
+            bottom = Some(row.child(agent))
+        } else {
+            toolbar = toolbar.child(agent)
+        }
+    }
+    if s.thread.is_some() {
+        toolbar = toolbar.child(context::button(s, t, pane))
     }
     for (key, menu, name) in [
         (
@@ -1059,7 +1050,12 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
             key.to_string()
         };
         let expanded = s.drafts.picker == pane && s.drafts.menu == Some(menu);
-        let mut b = t.button(&key, name).expanded(expanded).shrink().min_w(0.);
+        let b = t.button(&key, name).expanded(expanded).min_w(0.);
+        let mut b = if narrow && menu == Menu::Thinking {
+            b.max_w((width * 0.36).min(240.))
+        } else {
+            b.shrink().max_w(240.)
+        };
         if menu == Menu::Model
             && let Some(m) = pane.model(s)
         {
@@ -1117,6 +1113,7 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
         );
     }
     let top = bottom.map(|b| std::mem::replace(&mut toolbar, b));
+    let mut actions = row().gap(8.).center_y();
     if !side {
         let full = s.full();
         let name = if full { "Full access" } else { "Permissions" };
@@ -1137,55 +1134,66 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
                 if full { t.error } else { t.secondary },
             ))
         }
-        toolbar = toolbar.child(rune::el().w(4.)).child(
-            permission
-                .disabled(s.drafts.access_busy(&s.drafts.key))
-                .px(8.)
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    if s.full() {
-                        s.change_access(false)
-                    } else {
-                        s.confirm_access(tx)
-                    }
-                }),
-        );
+        let access = permission
+            .disabled(s.drafts.access_busy(&s.drafts.key))
+            .px(if width >= 470. { 8. } else { 7. })
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                if s.full() {
+                    s.change_access(false)
+                } else {
+                    s.confirm_access(tx)
+                }
+            });
+        if narrow {
+            toolbar = toolbar.child(access)
+        } else {
+            actions = actions.child(access)
+        }
     }
-    let active = pane.chat(s).active;
-    if active {
-        toolbar = toolbar.child(label("Working…", 12., 450., t.muted)).child(
-            t.button(if side { "side-stop" } else { "stop" }, "Stop")
-                .center()
-                .radius(16.)
-                .fill(t.ink)
-                .child(label("■", 13., 500., t.surface))
-                .on_press(move |s: &mut State| if side { s.stop_side() } else { s.stop() }),
-        );
+    if narrow {
+        toolbar = toolbar.child(spacer())
     }
-    if !active || !d.editor.text.is_empty() || !d.files.is_empty() || !d.comments.is_empty() {
-        let enabled = !s.drafts.checkout.removed
-            && !d.sending
-            && !d.reading
-            && (!d.editor.text.trim().is_empty() || !d.files.is_empty() || !d.comments.is_empty());
-        toolbar = toolbar.child(
-            t.button(if side { "side-send" } else { "send" }, "Send")
+    let chat = pane.chat(s);
+    if chat.active {
+        actions = actions.child(
+            t.ceramic(t.button(if side { "side-stop" } else { "stop" }, "Stop"))
+                .disabled(chat.stopping)
                 .size(34., 34.)
                 .px(0.)
                 .center()
                 .radius(12.)
-                .border(1., t.border)
-                .fill(if enabled { t.ink } else { t.hover })
-                .child(symbol(
-                    if d.sending {
-                        &glyph::MoreHorizontal
-                    } else {
-                        &glyph::ArrowUp02
-                    },
-                    16.,
-                    if enabled { t.surface } else { t.muted },
-                ))
-                .on_press(submit),
+                .child(symbol(&glyph::Stop, 16., t.ink))
+                .on_press(move |s: &mut State| if side { s.stop_side() } else { s.stop() }),
         );
     }
+    let enabled = !s.drafts.checkout.removed
+        && (s.thread.is_none() || chat.info["id"] == pane.key(s))
+        && (side || !s.drafts.access_busy(&s.drafts.key))
+        && !d.sending
+        && !d.reading
+        && (!d.editor.text.trim().is_empty() || !d.files.is_empty() || !d.comments.is_empty());
+    let send = t
+        .button(if side { "side-send" } else { "send" }, "Send message")
+        .disabled(!enabled)
+        .size(34., 34.)
+        .px(0.)
+        .center()
+        .radius(12.)
+        .child(symbol(
+            if d.sending {
+                &glyph::MoreHorizontal
+            } else {
+                &glyph::ArrowUp02
+            },
+            16.,
+            if enabled { t.surface } else { t.muted },
+        ))
+        .on_press(submit);
+    toolbar = toolbar.child(actions.pl(if narrow { 0. } else { 4. }).child(if enabled {
+        t.primary(send)
+    } else {
+        t.ceramic(send)
+    }));
     let mut card = col()
         .key("prompt-card")
         .w_full()
@@ -1203,6 +1211,7 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
         .focus_within_ring(1., 0., t.ink.alpha(if t.dark { 0.09 } else { 0.31 }))
         .radius(18.)
         .padding(10.)
+        .pl(14.)
         .pt(14.)
         .gap(8.);
     if !d.files.is_empty() {
@@ -1230,17 +1239,24 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
                 "input-scroll"
             })
             .w_full()
-            .max_h(160.)
-            .px(5.)
+            .max_h(240.)
+            .px(2.)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
             .child(editor),
     );
-    if let Some(top) = top {
-        card = card.child(top.key("prompt-options"))
-    }
-    card = card.child(toolbar.key("prompt-toolbar"));
+    let toolbar = toolbar.key("prompt-toolbar");
+    card = card.child(if let Some(top) = top {
+        col()
+            .key("prompt-controls")
+            .w_full()
+            .gap(4.)
+            .child(top.key("prompt-options"))
+            .child(toolbar)
+    } else {
+        toolbar
+    });
     if s.drafts.drop_target == Some(pane) {
         let stroke = if s.prefs.themes[t.dark as usize] == 0
             && s.prefs.colors[t.dark as usize][0].is_none()
@@ -1286,6 +1302,8 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
         outer = outer.child(options(s, t, menu, width))
     } else if s.drafts.suggestions.pane == pane && s.suggesting() {
         outer = outer.child(suggest::view(s, t, width))
+    } else if s.thread.is_some() && pane.chat(s).indicator.open() {
+        outer = outer.child(context::popover(s, t, pane))
     }
     outer
 }

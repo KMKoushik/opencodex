@@ -742,6 +742,9 @@ fn main() {
             }
             return false;
         }
+        if e.key == rune::Key::Escape && composer::context::dismiss(s) {
+            return true;
+        }
         if e.key != rune::Key::Escape || tx.key_repeat() {
             s.last_escape = None;
         }

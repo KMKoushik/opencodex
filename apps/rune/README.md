@@ -86,7 +86,9 @@ thread at startup, also useful with `--snap`.
   The model menu groups models by provider and shows up to five most-used
   choices. Search by provider, name or ID, use ↑/↓ to navigate, ←/→ to
   collapse or expand groups and Return to choose. Thinking effort is remembered
-  per model. **Permissions** changes access for this
+  per model. Hover over or focus the ring next to the model to see the latest
+  response’s context usage. The ring turns amber at 75% and red at 90%.
+  **Permissions** changes access for this
   thread, with explicit confirmation before enabling full access.
 - Permission cards appear in the transcript of the requesting thread, side
   chat or subagent. Each request can be answered independently. **Always allow**

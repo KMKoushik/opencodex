@@ -166,33 +166,6 @@ impl State {
             },
         )
     }
-    fn context(&self) -> (Option<f32>, String) {
-        let Some((tokens, m)) = &self.chat.context else {
-            return (None, "Usage appears after the first response.".into());
-        };
-        let max = self.chat.catalog.capacity(m);
-        (
-            max.map(|n| *tokens as f32 / n as f32),
-            format!(
-                "{tokens}{} tokens",
-                max.map_or(String::new(), |n| format!(" / {n}"))
-            ),
-        )
-    }
-    pub fn context_label(&self, chat: &crate::chat::Chat) -> String {
-        chat.context
-            .as_ref()
-            .and_then(|(n, m)| {
-                self.chat
-                    .catalog
-                    .capacity(m)
-                    .map(|max| *n as f32 / max as f32)
-            })
-            .map_or_else(
-                || "Context usage unavailable".into(),
-                |f| format!("{:.1}% context used", 100. * f),
-            )
-    }
     fn sign_in(&mut self, server: String) {
         if self
             .details
@@ -584,7 +557,7 @@ pub fn view(s: &State, t: Theme) -> El {
                         .on_press(State::close_panel),
                 ),
         );
-    let (ratio, hint) = s.context();
+    let (ratio, hint) = crate::composer::context::details(s);
     let line = || el().w_full().h(1.).fill(t.hover);
     let item = |icon, title: &str| {
         row()
@@ -605,7 +578,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 .child(pair(
                     t,
                     "Context",
-                    &ratio.map_or("—".into(), |f| format!("{:.1}%", f * 100.)),
+                    &ratio.map_or("—".into(), crate::composer::context::percent),
                 ))
                 .child(
                     el().w_full().h(4.).radius(2.).fill(t.selected).child(
@@ -791,8 +764,8 @@ pub fn view(s: &State, t: Theme) -> El {
                 ("Cache read", &tok["cache"]["read"]),
                 ("Cache write", &tok["cache"]["write"]),
             ] {
-                if val.is_number() {
-                    body = body.child(pair(t, name, &val.to_string()))
+                if let Some(n) = val.as_u64() {
+                    body = body.child(pair(t, name, &grouped(n)))
                 }
             }
         } else {

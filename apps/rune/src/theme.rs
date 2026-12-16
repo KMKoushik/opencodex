@@ -244,6 +244,13 @@ pub fn label(value: &str, size: f32, weight: f32, color: Color) -> El {
 pub fn spacer() -> El {
     el().grow(1.)
 }
+pub fn grouped(n: u64) -> String {
+    let mut value = n.to_string();
+    for i in (1..value.len()).rev().skip(2).step_by(3) {
+        value.insert(i, ',')
+    }
+    value
+}
 
 /// Common `.markdown` rules. Use the actual column measure for table sizing;
 /// code and wide tables keep their own horizontal scroll area.

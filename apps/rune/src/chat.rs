@@ -57,7 +57,8 @@ pub struct Chat {
     pub activity: activity::Tray,
     blocking: Vec<activity::Blocker>,
     moving: bool,
-    pub context: Option<(u64, Model)>,
+    pub context: Option<(u64, Option<Model>)>,
+    pub(crate) indicator: composer::context::Indicator,
     pub form_read: rune::Latest<crate::Update>,
     form: Option<forms::Form>,
     form_error: Option<String>,
@@ -116,7 +117,7 @@ struct Page {
     blocks: Vec<Block>,
     older: Option<String>,
     blocking: Vec<activity::Blocker>,
-    context: Option<(u64, Model)>,
+    context: Option<(u64, Option<Model>)>,
 }
 impl Page {
     // A staged revert can be older than the newest 50 messages. Don't
@@ -319,11 +320,11 @@ fn page(
         ]
         .into_iter()
         .filter_map(Value::as_u64)
-        .sum::<u64>();
+        .fold(0u64, u64::saturating_add);
         if n == 0 {
             return None;
         }
-        Some((n, serde_json::from_value(m["model"].clone()).ok()?))
+        Some((n, serde_json::from_value(m["model"].clone()).ok()))
     });
     Ok(Page {
         blocks,

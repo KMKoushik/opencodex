@@ -974,10 +974,7 @@ fn tree(s: &State, t: Theme, width: f32) -> El {
         )
     }
     let totals = |sign: &str, value: u64, color| {
-        let mut digits = value.to_string();
-        for i in (1..digits.len()).rev().skip(2).step_by(3) {
-            digits.insert(i, ',')
-        }
+        let digits = grouped(value);
         label(&format!("{sign}{digits}"), 11., 400., color).font(TextStyle::new(11., 400.).mono())
     };
     let caption = if f.changes {
