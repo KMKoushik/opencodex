@@ -226,6 +226,11 @@ impl Theme {
             .border_gradient(1., self.border, self.hover)
             .shadow(2., 5., self.shadow)
     }
+    pub fn primary(self, base: El) -> El {
+        base.gradient(self.ink, self.ink.mix(self.surface, 0.1))
+            .hover_fill(self.ink.mix(self.surface, 0.08))
+            .shadow(2., 5., self.shadow)
+    }
 }
 
 pub fn label(value: &str, size: f32, weight: f32, color: Color) -> El {

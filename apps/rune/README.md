@@ -86,7 +86,11 @@ thread at startup, also useful with `--snap`.
   collapse or expand groups and Return to choose. Thinking effort is remembered
   per model. **Permissions** changes access for this
   thread, with explicit confirmation before enabling full access.
-- The request dock handles permission decisions and conditional forms. Use
+- Permission cards appear in the transcript of the requesting thread, side
+  chat or subagent. Each request can be answered independently. **Always allow**
+  appears only for savable rules. **Enable full access** asks for confirmation
+  for that specific session. Failed decisions can be retried in place.
+  The question dock handles conditional forms. Use
   the number keys to choose an option and ⌘Return to advance. Enter custom
   multiselect answers one per line. Text, number, integer, boolean and
   external steps share a review screen; edit an answer there or press

@@ -107,6 +107,18 @@ impl State {
             self.load_children(false)
         }
     }
+    pub(crate) fn child_requests_changed(&mut self, session: &str) {
+        if self.children.id() == Some(session) {
+            // A read that began before the reply can still contain the old card.
+            self.panel_read.cancel();
+            self.children.chat.loading = false;
+            self.children.chat.again = false;
+            self.children.chat.due = None;
+            self.load_children(false);
+        }
+        self.chat.activity.request_changed(session);
+        self.running_agents();
+    }
     pub fn load_children(&mut self, more: bool) {
         let children = &mut self.children;
         if !children.visible {
@@ -134,15 +146,14 @@ impl State {
                     }
                     let messages = page(api, &id, None, side_start(&info), cached)?;
                     let active: Value = api.get("/sessions/active", &[])?;
-                    let permissions: Vec<Permission> =
-                        api.get(&format!("{path}/permissions"), &[])?;
+                    let permissions = permissions::read(api, &id)?;
                     let form = forms::read(api, &id, Scope::Child)?;
                     Ok((
                         info,
                         messages,
                         active.get(&id).is_some(),
                         inbox(api, &id)?,
-                        permissions.into_iter().next(),
+                        permissions,
                         form,
                     ))
                 },
@@ -152,8 +163,7 @@ impl State {
                         c.model = serde_json::from_value(info["model"].clone()).ok();
                         c.active = active;
                         c.waiting = waiting;
-                        c.pending = pending;
-                        c.permission_error = None;
+                        c.set_permissions(pending);
                         c.update_form(form);
                         c.replace(messages, info);
                         s.children_loaded(None)
@@ -265,6 +275,7 @@ pub fn view(s: &State, t: Theme, width: f32, inset: f32, form_height: f32) -> El
         );
     let rule = || el().w_full().h(1.).fill(t.border);
     let mut root = col()
+        .key("subagent-panel")
         .w(width)
         .h_full()
         .fill(t.surface)
@@ -336,7 +347,7 @@ pub fn view(s: &State, t: Theme, width: f32, inset: f32, form_height: f32) -> El
                 .grow(1.)
                 .items_center(),
         );
-        root = root.child(permission(timeline, c, Scope::Child, t, width));
+        root = root.child(timeline);
         if let Some(dock) = c.questions(t, width + 10., form_height, Scope::Child) {
             root = root.child(col().w_full().items_center().pb(12.).child(dock))
         }

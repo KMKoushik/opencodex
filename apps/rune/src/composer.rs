@@ -149,7 +149,9 @@ pub struct Drafts {
     models: models::Picker,
     usage: models::Usage,
     agent_index: usize,
-    changing: bool,
+    changing: Option<String>,
+    access_request: Option<(String, String)>,
+    access_error: Option<String>,
     pub key: String,
     current: Draft,
     others: HashMap<String, Draft>,
@@ -166,8 +168,8 @@ impl Drafts {
     pub fn sending(&self) -> bool {
         self.current.sending
     }
-    pub fn access_busy(&self) -> bool {
-        self.changing
+    pub fn access_busy(&self, id: &str) -> bool {
+        self.changing.as_deref() == Some(id)
     }
     pub fn switch(&mut self, key: String) {
         self.fork = None;
@@ -176,7 +178,9 @@ impl Drafts {
         self.checkout = Default::default();
         self.lookup.cancel();
         self.suggestions = Default::default();
-        self.changing = false;
+        self.changing = None;
+        self.access_request = None;
+        self.access_error = None;
         self.menu = None;
         self.review = None;
         self.review_group = None;
@@ -347,8 +351,46 @@ impl State {
     }
     pub fn confirming_access(&self) -> bool {
         self.drafts.menu == Some(Menu::Access)
+            && self
+                .drafts
+                .access_request
+                .as_ref()
+                .is_none_or(|(session, id)| {
+                    if *session == self.drafts.key {
+                        self.chat.can_grant(id)
+                    } else {
+                        self.children.id() == Some(session.as_str())
+                            && self.children.chat.can_grant(id)
+                    }
+                })
+    }
+    pub fn request_access(&mut self, session: String, id: String, tx: &mut Tx) {
+        if self.drafts.changing.is_some() {
+            return;
+        }
+        self.confirm_access(tx);
+        self.drafts.access_request = Some((session, id))
+    }
+    pub fn dismiss_access(&mut self) {
+        if self.drafts.changing.is_none() {
+            self.drafts.menu = None;
+            self.drafts.access_request = None;
+            self.drafts.access_error = None;
+        }
+    }
+    pub fn sync_access(&mut self) {
+        if self.drafts.menu == Some(Menu::Access) && !self.confirming_access() {
+            self.drafts.menu = None;
+            self.drafts.access_request = None;
+            self.drafts.access_error = None;
+        }
     }
     pub fn confirm_access(&mut self, tx: &mut Tx) {
+        if self.drafts.changing.is_some() {
+            return;
+        }
+        self.drafts.access_request = None;
+        self.drafts.access_error = None;
         self.drafts.picker = Pane::Main;
         self.drafts.menu = Some(Menu::Access);
         tx.focus_when_shown("cancel-access", false)
@@ -365,31 +407,45 @@ impl State {
             })
     }
     fn change_access(&mut self, full: bool) {
-        if self.drafts.changing {
+        if self.drafts.changing.is_some() || full && !self.confirming_access() {
             return;
         }
         if self.thread.is_none() {
             self.drafts.current.full = full;
-            self.drafts.menu = None;
+            self.dismiss_access();
             return;
         }
-        let path = format!("/sessions/{}/access", self.drafts.key);
+        let session = self
+            .drafts
+            .access_request
+            .as_ref()
+            .filter(|_| full)
+            .map_or_else(|| self.drafts.key.clone(), |v| v.0.clone());
+        let path = format!("/sessions/{session}/access");
         let generation = self.generation;
-        self.drafts.changing = true;
+        self.drafts.changing = Some(session.clone());
+        self.drafts.access_error = None;
         self.request(
             move |api| api.post(&path, json!({"mode":if full{"full"}else{"default"}})),
             move |s, r| {
                 if generation != s.generation {
                     return;
                 }
-                s.drafts.changing = false;
-                s.drafts.menu = None;
-                match r {
-                    Ok(_) => {
-                        s.refresh();
-                        s.load_permissions()
+                s.drafts.changing = None;
+                s.sidebar_due();
+                if full && s.confirming_access() {
+                    match r {
+                        Ok(_) => s.dismiss_access(),
+                        Err(e) => s.drafts.access_error = Some(e),
                     }
-                    Err(e) => s.drafts.current.error = Some(e),
+                } else if !full && let Err(e) = r {
+                    s.drafts.current.error = Some(e)
+                }
+                if s.drafts.key == session {
+                    s.refresh();
+                    s.load_permissions()
+                } else {
+                    s.child_requests_changed(&session)
                 }
             },
         )
@@ -455,7 +511,7 @@ impl State {
             || self.drafts.fork.is_some()
             || self.drafts.checkout.removed
             || self.drafts.current.sending
-            || self.drafts.changing
+            || self.drafts.access_busy(&self.drafts.key)
             || self.drafts.current.reading
             || self.drafts.menu == Some(Menu::Access)
             || (self.drafts.current.editor.text.trim().is_empty()
@@ -714,7 +770,7 @@ pub fn access_dialog(s: &State, t: Theme, height: f32) -> El {
                 .w_full()
                 .h_full()
                 .fill(rune::Color::srgb(0).alpha(0.48))
-                .on_press(|s: &mut State| s.drafts.menu = None),
+                .on_press(State::dismiss_access),
         )
         .child(
             options(s, t, Menu::Access, 440.)
@@ -774,11 +830,57 @@ fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
             .anchored_fit("agents", rune::Side::Top, rune::Align::End, 6.);
     }
     if menu == Menu::Access {
-        return col().key("confirm-access").w_full().gap(8.).padding(15.).fill(t.elevated).radius(14.).border(1.,t.border)
-            .child(label("Enable full access?",16.,600.,t.ink))
-            .child(rune::text("This agent can read and change files outside the project and run commands without approval, including destructive commands and access to secrets. Only enable this for work you trust.\n\nApplies to this thread and new subagents. Existing subagents keep their own permissions. Pending approvals in this thread will be allowed. Your global OpenCode settings stay unchanged; server policies still apply.").font(TextStyle::new(13.,400.).lh(19.)).color(t.secondary).w_full().wrap())
-            .child(row().w_full().child(spacer()).child(t.button("cancel-access","Cancel").child(label("Cancel",13.,500.,t.ink)).on_press(|s:&mut State|s.drafts.menu=None))
-                .child(t.button("allow-full","Enable full access").fill(t.ink).child(label("Enable full access",13.,500.,t.surface)).on_press(|s:&mut State|s.change_access(true))));
+        let busy = s.drafts.changing.is_some();
+        let mut dialog=col().key("confirm-access").role("dialog").label("Enable full access?")
+            .modal(true,State::dismiss_access).w_full().padding(21.).fill(t.elevated).radius(14.).border(1.,t.border)
+            .child(row().w_full().center_y().h(28.).child(label("Enable full access?",16.,600.,t.ink)).child(spacer())
+                .child(t.icon("close-access","Close",&glyph::Cancel01).disabled(busy).on_press(State::dismiss_access)))
+            .child(rune::el().h(20.))
+            .child(rune::text("This agent can read and change files outside the project and run commands without approval, including destructive commands and access to secrets. Only enable this for work you trust.\nApplies to this thread and new subagents. Existing subagents keep their own permissions. Pending approvals in this thread will be allowed. Your global OpenCode settings stay unchanged; server policies still apply.").font(TextStyle::new(12.,400.).lh(18.)).color(t.muted).w_full().wrap());
+        if let Some(err) = &s.drafts.access_error {
+            dialog = dialog.child(
+                rune::text(err.clone())
+                    .font(TextStyle::new(14., 400.).lh(21.))
+                    .color(t.error)
+                    .pb(16.)
+                    .key("access-error")
+                    .role("alert")
+                    .w_full()
+                    .wrap_anywhere(),
+            )
+        }
+        return dialog.child(
+            row()
+                .key("access-actions")
+                .w_full()
+                .gap(8.)
+                .child(spacer())
+                .child(
+                    t.ceramic(t.button("cancel-access", "Cancel"))
+                        .disabled(busy)
+                        .h(32.)
+                        .px(14.)
+                        .child(label("Cancel", 13., 500., t.ink))
+                        .on_press(State::dismiss_access),
+                )
+                .child(
+                    t.primary(t.button("allow-full", "Enable full access"))
+                        .disabled(busy)
+                        .h(32.)
+                        .px(14.)
+                        .child(label(
+                            if busy {
+                                "Enabling…"
+                            } else {
+                                "Enable full access"
+                            },
+                            13.,
+                            600.,
+                            t.surface,
+                        ))
+                        .on_press(|s: &mut State| s.change_access(true)),
+                ),
+        );
     }
     models::view(s, t, menu)
 }
@@ -1035,15 +1137,18 @@ fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
                 if full { t.error } else { t.secondary },
             ))
         }
-        toolbar = toolbar
-            .child(rune::el().w(4.))
-            .child(permission.px(8.).on_press(|s: &mut State, tx: &mut Tx| {
-                if s.full() {
-                    s.change_access(false)
-                } else {
-                    s.confirm_access(tx)
-                }
-            }));
+        toolbar = toolbar.child(rune::el().w(4.)).child(
+            permission
+                .disabled(s.drafts.access_busy(&s.drafts.key))
+                .px(8.)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    if s.full() {
+                        s.change_access(false)
+                    } else {
+                        s.confirm_access(tx)
+                    }
+                }),
+        );
     }
     let active = pane.chat(s).active;
     if active {

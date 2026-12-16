@@ -384,6 +384,7 @@ impl State {
         changed |= self.poll_files(tx);
         changed |= self.refresh_file_find();
         changed |= self.poll_children(tx);
+        self.sync_access();
         changed |= self.poll_sidebar(tx);
         changed |= self.poll_activity(tx);
         changed |= self.poll_board(tx);
@@ -651,7 +652,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     if s.api.is_some() && s.thread.is_some() {
-        body = body.child(workbench::rail(s, t))
+        body = body.child(workbench::rail(s, t).key("workbench-rail"))
     }
     let mut workspace = col().h_full().w(0.).grow(1.).child(body);
     if term && !right {
@@ -734,6 +735,13 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.confirming_access() {
+            if e.key == rune::Key::Escape {
+                s.dismiss_access();
+                return true;
+            }
+            return false;
+        }
         if e.key != rune::Key::Escape || tx.key_repeat() {
             s.last_escape = None;
         }

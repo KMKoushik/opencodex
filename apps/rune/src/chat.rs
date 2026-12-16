@@ -15,6 +15,7 @@ pub(crate) mod cards;
 pub mod children;
 mod forms;
 pub(crate) mod images;
+mod permissions;
 pub mod prompt;
 mod timeline;
 pub mod title;
@@ -61,8 +62,8 @@ pub struct Chat {
     form: Option<forms::Form>,
     form_error: Option<String>,
     pub permissions: rune::Latest<crate::Update>,
-    pending: Option<Permission>,
-    deciding: bool,
+    pending: Vec<permissions::Permission>,
+    permission_version: u64,
     permission_error: Option<String>,
     pub info: Value,
     pub catalog: Catalog,
@@ -94,15 +95,6 @@ pub struct Chat {
     // Live parts exist only between their native start and a completed snapshot.
     live: HashMap<String, String>,
     locations: HashMap<String, usize>,
-}
-#[derive(serde::Deserialize)]
-struct Permission {
-    id: String,
-    action: String,
-    message: Option<String>,
-    resources: Vec<String>,
-    #[serde(default)]
-    save: Vec<Value>,
 }
 enum Kind {
     User(i64, Arc<prompt::Context>),
@@ -513,51 +505,15 @@ impl State {
             return;
         }
         self.load_forms();
-        let path = format!("/sessions/{}/permissions", self.drafts.key);
+        let session = self.drafts.key.clone();
         self.latest(
             |s| &s.chat.permissions,
-            move |api| api.get::<Vec<Permission>>(&path, &[]),
+            move |api| permissions::read(api, &session),
             |s, res| match res {
-                Ok(pending) => {
-                    s.chat.pending = pending.into_iter().next();
-                    s.chat.permission_error = None
-                }
+                Ok(pending) => s.chat.set_permissions(pending),
                 Err(e) => s.chat.permission_error = Some(e),
             },
         );
-    }
-    fn decide(&mut self, scope: Scope, id: &str, decision: &str) {
-        let c = scope.get(self);
-        if c.deciding || self.drafts.access_busy() || c.pending.as_ref().is_none_or(|p| p.id != id)
-        {
-            return;
-        }
-        scope.get_mut(self).deciding = true;
-        let generation = self.generation;
-        let session = scope.id(self).to_owned();
-        let path = format!("/sessions/{session}/permissions/{id}");
-        let input = serde_json::json!({"decision":decision});
-        self.request(
-            move |api| api.post(&path, input),
-            move |s, res| {
-                if generation != s.generation || scope.id(s) != session {
-                    return;
-                }
-                let c = scope.get_mut(s);
-                c.deciding = false;
-                match res {
-                    Ok(_) => {
-                        c.pending = None;
-                        if scope == Scope::Child {
-                            s.load_children(false)
-                        } else {
-                            s.load_permissions()
-                        }
-                    }
-                    Err(e) => c.permission_error = Some(e),
-                }
-            },
-        )
     }
     pub fn refresh(&mut self) {
         let Some(thread) = &self.thread else { return };
@@ -1034,10 +990,14 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
         };
         scroll=scroll.child(label(&format!("{subject} undone. Use /redo to restore it, or send a message to continue from here."),12.,400.,t.muted).w(width).wrap().pb(16.));
     }
-    let status = if c.pending.is_some() {
+    if !c.pending.is_empty() {
+        scroll = scroll.child(permissions::cards(s, scope, t, width))
+    }
+    let agent = scope == Scope::Child && !s.panel.side_active();
+    let status = if !c.pending.is_empty() {
         "Waiting for permission"
     } else if c.form.is_some() {
-        if scope == Scope::Child && !s.panel.side_active() {
+        if agent {
             "Waiting for an answer"
         } else {
             "Waiting for your answer"
@@ -1045,24 +1005,28 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
     } else if c.active {
         ""
     } else if !c.waiting.is_empty() {
-        "Message accepted; waiting to run…"
+        if agent {
+            "Waiting to run…"
+        } else {
+            "Message accepted; waiting to run…"
+        }
     } else if c.info["outcome"] == "interrupted" {
         "Stopped"
-    } else if scope == Scope::Child && !s.panel.side_active() && c.info["id"].is_string() {
+    } else if agent && c.info["id"].is_string() {
         children::outcome(&c.info)
     } else {
         ""
     };
-    if !status.is_empty() {
-        scroll = scroll.child(label(status, 12., 400., t.muted).pb(16.))
-    }
     if !c.active && (c.execution_error.is_some() || c.info["outcome"] == "failed") {
-        let error = c
-            .execution_error
-            .as_deref()
-            .unwrap_or("The run failed. Check OpenCode’s provider configuration and try again.");
+        let error = c.execution_error.as_deref().unwrap_or(if agent {
+            "This subagent run failed."
+        } else {
+            "The run failed. Check OpenCode’s provider configuration and try again."
+        });
         scroll = scroll.child(
             text(error.to_owned())
+                .key("execution-error")
+                .role("alert")
                 .font(TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.5))
                 .color(t.error)
                 .w(width)
@@ -1071,8 +1035,19 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
                 .pb(16.),
         )
     }
-    let footer = if scope == Scope::Main { 58. } else { 20. };
-    center = center.child(scroll.child(el().h(footer)));
+    let footer = if scope == Scope::Main { 38. } else { 0. };
+    center = center.child(
+        scroll
+            .child(
+                row()
+                    .key("chat-status")
+                    .role("status")
+                    .h(20.)
+                    .center_y()
+                    .child(label(status, 12., 400., t.muted)),
+            )
+            .child(el().key("timeline-pad").h(footer)),
+    );
     if let Some(err) = &c.inbox_error {
         center = center.child(
             t.button("inbox-retry", "Refresh pending messages")
@@ -1128,7 +1103,7 @@ pub fn side_view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
         return body;
     }
     if c.empty()
-        && c.pending.is_none()
+        && c.pending.is_empty()
         && c.failure.is_none()
         && c.execution_error.is_none()
         && c.info["outcome"] != "failed"
@@ -1147,9 +1122,8 @@ pub fn side_view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
     } else {
         body = transcript(s, t, width, Scope::Child, body)
     }
-    body = permission(body, c, Scope::Child, t, width);
-    let attention = main.pending.is_some() || main.form.is_some();
-    let (status, color) = if main.pending.is_some() {
+    let attention = !main.pending.is_empty() || main.form.is_some();
+    let (status, color) = if !main.pending.is_empty() {
         ("Main chat needs approval", t.warning)
     } else if main.form.is_some() {
         ("Main chat has a question", t.warning)
@@ -1337,7 +1311,6 @@ pub fn view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
     if let Some(tray) = activity::view(s, t, width) {
         center = center.child(tray)
     }
-    center = permission(center, c, Scope::Main, t, width);
     if let Some(form) = c.questions(t, width, form_height, Scope::Main) {
         center = center.child(form)
     } else if s.child_reader {
@@ -1350,66 +1323,6 @@ pub fn view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
     }
     if let Some(find) = &c.find {
         center = center.child(find.view(t, viewport - 12., Scope::Main))
-    }
-    center
-}
-fn permission(mut center: El, c: &Chat, scope: Scope, t: Theme, width: f32) -> El {
-    if let Some(request) = &c.pending {
-        let mut actions = row().w_full().center_y().gap(6.);
-        for (id, name) in [
-            ("once", "Allow once"),
-            ("always", "Always allow"),
-            ("reject", "Reject"),
-        ] {
-            if id == "always" && request.save.is_empty() {
-                continue;
-            }
-            let key = request.id.clone();
-            actions = actions.child(
-                t.button(id, name)
-                    .child(label(name, 13., 500., t.ink))
-                    .on_press(move |s: &mut State| s.decide(scope, &key, id)),
-            )
-        }
-        if scope == Scope::Main {
-            actions = actions.child(
-                t.button("access-request", "Enable full access for this thread")
-                    .child(label("Enable full access…", 13., 400., t.secondary))
-                    .on_press(State::confirm_access),
-            );
-        }
-        let description = format!(
-            "{}\n{}",
-            request.message.as_deref().unwrap_or_default(),
-            request.resources.join("\n")
-        );
-        center = center.child(
-            col()
-                .key(format!("permission-{}", request.id))
-                .w(width)
-                .padding(12.)
-                .fill(t.elevated)
-                .radius(12.)
-                .child(label(&request.action, 14., 600., t.ink))
-                .child(
-                    col()
-                        .key("resources")
-                        .w_full()
-                        .max_h(128.)
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(
-                            text(description)
-                                .w_full()
-                                .wrap()
-                                .selectable(true)
-                                .font(TextStyle::new(13., 400.).mono())
-                                .color(t.secondary),
-                        ),
-                )
-                .child(actions),
-        )
     }
     center
 }
