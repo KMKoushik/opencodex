@@ -63,6 +63,7 @@ pub struct Chat {
     pub model: Option<Model>,
     pub active: bool,
     pub stopping: bool,
+    pub execution_error: Option<String>,
     pub failure: Option<String>,
     pub due: Option<Instant>,
     loading: bool,
@@ -913,13 +914,20 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
     if !status.is_empty() {
         scroll = scroll.child(label(status, 12., 400., t.muted).pb(16.))
     }
-    if !c.active && c.info["outcome"] == "failed" {
-        scroll = scroll.child(label(
-            "The run failed. Check OpenCode’s provider configuration and try again.",
-            13.,
-            400.,
-            t.error,
-        ))
+    if !c.active && (c.execution_error.is_some() || c.info["outcome"] == "failed") {
+        let error = c
+            .execution_error
+            .as_deref()
+            .unwrap_or("The run failed. Check OpenCode’s provider configuration and try again.");
+        scroll = scroll.child(
+            text(error.to_owned())
+                .font(TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.5))
+                .color(t.error)
+                .w(width)
+                .wrap()
+                .selectable(true)
+                .pb(16.),
+        )
     }
     center = center.child(scroll);
     if let Some(err) = &c.inbox_error {

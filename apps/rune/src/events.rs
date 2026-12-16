@@ -26,6 +26,13 @@ struct Location {
 }
 #[derive(Deserialize)]
 struct Data {
+    #[serde(rename = "projectID")]
+    project: Option<String>,
+    idle: Option<i64>,
+    error: Option<serde_json::Value>,
+    metadata: Option<serde_json::Value>,
+    cost: Option<f64>,
+    tokens: Option<serde_json::Value>,
     file: Option<String>,
     form: Option<Form>,
     #[serde(rename = "sessionID")]
@@ -186,12 +193,66 @@ impl State {
         }
     }
     fn event(&mut self, event: Event) {
+        let d = event.data;
+        let id = d.session.as_deref();
+        let ty = event.kind.as_str();
+        let child = id.is_some() && id == self.children.id();
+        let selected = id == Some(self.drafts.key.as_str());
+        if let Some(id) = id {
+            match ty {
+                "session.viewed" | "session.metadata.updated" => {
+                    let metadata = d.metadata.as_ref().filter(|m| m.is_object());
+                    self.session_markers(id, metadata, d.idle);
+                    if selected && let Some(m) = metadata {
+                        self.sides_changed(m)
+                    }
+                    if selected || child {
+                        let info = if child {
+                            &mut self.children.chat.info
+                        } else {
+                            &mut self.chat.info
+                        };
+                        if info["id"] == id {
+                            if let Some(m) = d.metadata {
+                                info["metadata"] = m
+                            }
+                            if let Some(idle) = d.idle
+                                && idle > info["time"]["viewed"].as_i64().unwrap_or_default()
+                            {
+                                info["time"]["viewed"] = idle.into()
+                            }
+                        }
+                    }
+                    return;
+                }
+                "session.usage.updated" => {
+                    if let Some(cost) = d.cost {
+                        self.details.update_cost(id, cost);
+                        if selected || child {
+                            let info = if child {
+                                &mut self.children.chat.info
+                            } else {
+                                &mut self.chat.info
+                            };
+                            if info["id"] == id {
+                                info["cost"] = cost.into();
+                                if let Some(tokens) = d.tokens {
+                                    info["tokens"] = tokens
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if affects_sidebar(&event.kind) {
             self.sidebar_due()
         }
-        let d = event.data;
-        let child = d.session.is_some() && d.session.as_deref() == self.children.id();
-        if affects_sidebar(&event.kind) || child && !event.kind.ends_with(".delta") {
+        if affects_sidebar(&event.kind)
+            || child && !ty.ends_with(".delta") && ty != "session.tool.progress"
+        {
             self.children.invalidate(d.session.as_deref())
         }
         if let Some(id) = d.session.as_deref()
@@ -199,10 +260,31 @@ impl State {
         {
             self.notify_event(id, n, title);
         }
-        if !child && d.session.as_deref() != Some(self.drafts.key.as_str()) {
+        if !child && !selected {
             return;
         }
-        match event.kind.as_str() {
+        if ty.starts_with("session.execution.") {
+            let c = if child {
+                &mut self.children.chat
+            } else {
+                &mut self.chat
+            };
+            c.active = ty == "session.execution.started";
+            c.execution_error = if ty == "session.execution.failed" {
+                d.error
+                    .as_ref()
+                    .and_then(|e| e["message"].as_str().or_else(|| e.as_str()))
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            if !child {
+                self.invalidate()
+            }
+            return;
+        }
+        match ty {
             ty @ ("session.reasoning.started"
             | "session.reasoning.delta"
             | "session.text.started"
@@ -235,16 +317,8 @@ impl State {
                     self.children.clear_overlay()
                 }
             }
-            "session.metadata.updated" => {
-                self.refresh_sides();
-                self.invalidate();
-            }
             "session.step.started" => {
                 self.chat.clear_overlay();
-                self.invalidate()
-            }
-            "session.execution.started" => {
-                self.chat.active = true;
                 self.invalidate()
             }
             ty if ty.starts_with("permission.") => self.load_permissions(),
@@ -253,12 +327,19 @@ impl State {
                 self.load_inbox();
                 self.invalidate()
             }
-            "session.execution.succeeded"
-            | "session.execution.failed"
-            | "session.step.ended"
+            "session.step.ended"
+            | "session.step.failed"
+            | "session.retry.scheduled"
+            | "session.permissions"
+            | "session.agent.selected"
             | "session.renamed"
             | "session.model.selected" => self.invalidate(),
-            ty if ty.starts_with("session.tool.") && !ty.ends_with(".delta") => self.invalidate(),
+            ty if (ty.starts_with("session.tool.") || ty.starts_with("session.compaction."))
+                && !ty.ends_with(".delta")
+                && ty != "session.tool.progress" =>
+            {
+                self.invalidate()
+            }
             _ => {}
         }
     }
@@ -293,6 +374,15 @@ fn read(
                 if s.stream.offline {
                     s.stream.offline = false;
                     s.chat.clear_overlay();
+                    s.chat.execution_error = None;
+                    s.children.chat.execution_error = None;
+                    s.load_forms();
+                    s.reset_commands();
+                    s.checkout_changed(None);
+                    if s.panel.details() {
+                        s.load_details()
+                    }
+                    s.terminals_changed(None);
                     s.load_models();
                     s.load_permissions();
                     s.load_inbox();
@@ -356,14 +446,52 @@ fn read(
                 {
                     event.data.session = Some(form.session)
                 }
-                if matches!(event.kind.as_str(), "model.updated" | "provider.updated") {
-                    if tx.send(Box::new(State::load_models)).is_err() {
+                let ty = event.kind.as_str();
+                let models = ty == "models-dev.refreshed"
+                    || matches!(
+                        ty.split_once('.').map(|(prefix, _)| prefix),
+                        Some("model" | "provider" | "credential" | "config" | "agent")
+                    );
+                let workspace = matches!(
+                    ty,
+                    "mcp.status.changed" | "skill.updated" | "config.updated"
+                );
+                let tree = matches!(ty, "worktree.updated" | "worktree.resolved");
+                let pty = ty.starts_with("pty.");
+                if models || workspace || tree || pty {
+                    let reset = matches!(ty, "skill.updated" | "config.updated");
+                    let dir = event.location.and_then(|v| v.directory);
+                    if tx
+                        .send(Box::new(move |s| {
+                            if models {
+                                s.load_models()
+                            }
+                            if tree {
+                                s.checkout_changed(event.data.project.as_deref())
+                            }
+                            if pty {
+                                s.terminals_changed(dir.as_deref())
+                            }
+                            if workspace && (dir.is_none() || dir.as_deref() == s.directory()) {
+                                if reset {
+                                    s.reset_commands()
+                                }
+                                s.reload_details()
+                            }
+                        }))
+                        .is_err()
+                    {
                         return false;
                     }
                     wake();
                     continue;
                 }
-                if !affects_sidebar(&event.kind) {
+                if !affects_sidebar(&event.kind)
+                    && !matches!(
+                        ty,
+                        "session.metadata.updated" | "session.viewed" | "session.usage.updated"
+                    )
+                {
                     let selected = selected.read().unwrap();
                     let id = event.data.session.as_ref();
                     if id != Some(&selected.0) && (id.is_none() || id != selected.1.as_ref()) {

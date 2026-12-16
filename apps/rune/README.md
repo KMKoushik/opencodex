@@ -44,6 +44,9 @@ thread at startup, also useful with `--snap`.
   patches when supplied by OpenCode. Subagent calls open a second virtual
   timeline in the panel, with independent history, streaming and permission
   decisions. Use the panel's back arrow to filter the list by running status.
+  Live failures show the provider's message. Starting another run clears the
+  live alert while keeping errors in earlier turns. Usage, read receipts and
+  sidebar markers update from native events without reloading the transcript.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   A detached timeline offers **Jump to latest**. Click a response's copy icon
   for its original Markdown. Select part of a response to quote it, add a
@@ -123,7 +126,8 @@ thread at startup, also useful with `--snap`.
 - ⌘J opens a resizable terminal drawer (bottom or right under Appearance).
   Ghostty VT decodes styles, graphemes, cursor position and scrollback and
   encodes special keys and paste. Hiding the drawer or switching tabs detaches
-  without ending the shell. Closing a terminal tab ends that PTY. The first
+  without ending the shell. The visible drawer follows PTY changes from
+  other clients. Closing a terminal tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
   Ghostty encodes mouse buttons, motion and wheel reports when an application
   requests them. Shift+wheel stays local. The terminal renders inline Kitty

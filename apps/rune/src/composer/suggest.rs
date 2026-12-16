@@ -234,6 +234,10 @@ impl Suggestions {
     }
 }
 impl State {
+    pub fn reset_commands(&mut self) {
+        self.drafts.lookup.cancel();
+        self.drafts.suggestions = Default::default()
+    }
     pub(super) fn suggesting(&self) -> bool {
         !self.drafts.suggestions.visible.is_empty()
     }

@@ -2,7 +2,7 @@ use crate::{Api, Result, State, Update, theme::*, workbench::Page};
 use rune::{El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,7 +15,7 @@ pub struct Details {
     data: Option<Data>,
     expanded: [bool; 3],
     pub cost_read: rune::Latest<Update>,
-    cost: Option<Result<(usize, f64)>>,
+    cost: Option<Result<Costs>>,
     cancel: Arc<AtomicBool>,
     auth: Option<Auth>,
 }
@@ -41,10 +41,15 @@ struct Auth {
     busy: bool,
     error: Option<String>,
 }
-fn costs(api: &Api, id: String, cancel: &AtomicBool) -> Result<(usize, f64)> {
+#[derive(Default)]
+struct Costs {
+    agents: HashMap<String, f64>,
+    total: f64,
+}
+fn costs(api: &Api, id: String, cancel: &AtomicBool) -> Result<Costs> {
     let mut pending = vec![id.clone()];
     let mut seen = HashSet::from([id]);
-    let mut total = 0.;
+    let mut costs = Costs::default();
     while let Some(parent) = pending.pop() {
         let mut cursors = HashSet::new();
         let mut cursor: Option<String> = None;
@@ -65,7 +70,9 @@ fn costs(api: &Api, id: String, cancel: &AtomicBool) -> Result<(usize, f64)> {
                 if seen.len() > 5001 {
                     return Err("Too many subagents to calculate total usage.".into());
                 }
-                total += child["cost"].as_f64().ok_or("Missing subagent cost")?;
+                let cost = child["cost"].as_f64().ok_or("Missing subagent cost")?;
+                costs.total += cost;
+                costs.agents.insert(id.to_owned(), cost);
                 pending.push(id.to_owned());
             }
             let Some(next) = page["cursor"]["next"].as_str() else {
@@ -77,11 +84,20 @@ fn costs(api: &Api, id: String, cancel: &AtomicBool) -> Result<(usize, f64)> {
             cursor = Some(next.to_owned())
         }
     }
-    Ok((seen.len() - 1, total))
+    Ok(costs)
+}
+impl Details {
+    pub fn update_cost(&mut self, id: &str, cost: f64) {
+        if let Some(Ok(c)) = &mut self.cost
+            && let Some(old) = c.agents.get_mut(id)
+        {
+            c.total += cost - *old;
+            *old = cost;
+        }
+    }
 }
 impl State {
     pub fn load_details(&mut self) {
-        let dir = self.directory().unwrap_or_default().to_owned();
         let id = self.drafts.key.clone();
         let cancel = self.details.cancel.clone();
         self.latest(
@@ -89,6 +105,13 @@ impl State {
             move |api| costs(api, id, &cancel),
             |s, r| s.details.cost = Some(r),
         );
+        self.reload_details()
+    }
+    pub fn reload_details(&mut self) {
+        if !self.panel.details() {
+            return;
+        }
+        let dir = self.directory().unwrap_or_default().to_owned();
         let id = self.drafts.key.clone();
         self.latest(
             |s| &s.panel_read,
@@ -483,8 +506,10 @@ pub fn view(s: &State, t: Theme) -> El {
     out = out.child(project);
     let own = s.chat.info["cost"].as_f64().unwrap_or_default();
     let cost = match &d.cost {
-        Some(Ok((count, cost))) => {
-            if *count > 0 {
+        Some(Ok(costs)) => {
+            let count = costs.agents.len();
+            let cost = costs.total;
+            if count > 0 {
                 out = out.child(line()).child(
                     t.button("details-children", "Subagents")
                         .w_full()
@@ -573,7 +598,9 @@ pub fn view(s: &State, t: Theme) -> El {
         if i == 0 {
             if let Some(cost) = &d.cost {
                 match cost {
-                    Ok((n, c)) => {
+                    Ok(costs) => {
+                        let n = costs.agents.len();
+                        let c = costs.total;
                         body = body
                             .child(note(t, "Cost includes this session and all its subagents."))
                             .child(pair(t, "This session", &format!("${own:.4}")))

@@ -23,6 +23,17 @@ pub struct Checkout {
     pending: bool,
 }
 impl State {
+    pub fn checkout_changed(&mut self, project: Option<&str>) {
+        if project.is_none_or(|id| {
+            self.sidebar
+                .projects
+                .get(self.project)
+                .is_some_and(|p| p.id == id)
+        }) {
+            self.drafts.checkout.checked = false;
+            self.check_checkout()
+        }
+    }
     pub fn check_checkout(&mut self) {
         let Some(p) = self.sidebar.projects.get(self.project) else {
             return;

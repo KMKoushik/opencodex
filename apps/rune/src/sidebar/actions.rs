@@ -165,6 +165,39 @@ impl Sidebar {
     }
 }
 impl State {
+    // Apply native events to every loaded copy, including older pages that
+    // a refresh of the first page cannot reach.
+    pub fn session_markers(&mut self, id: &str, metadata: Option<&Value>, idle: Option<i64>) {
+        let sb = &mut self.sidebar;
+        let mut changed = false;
+        let pages = sb
+            .groups
+            .iter_mut()
+            .filter_map(|g| g.page.as_mut())
+            .chain(sb.all.iter_mut());
+        let threads = pages
+            .flat_map(|p| p.sessions.iter_mut())
+            .chain(self.thread.iter_mut())
+            .chain(sb.menu.iter_mut().map(|m| &mut m.target));
+        for t in threads.filter(|t| t.id == id) {
+            if let Some(m) = metadata {
+                t.unread = m["opencodexUnread"].as_str().map(str::to_owned);
+                t.muted = m["opencodexMuted"] == true;
+                t.pinned = m["opencodexPinned"].as_f64();
+                t.done = m["opencodexDone"].as_f64();
+                changed = true;
+            }
+            if let Some(idle) = idle
+                && idle > t.time.viewed.unwrap_or_default()
+            {
+                t.time.viewed = Some(idle);
+                changed = true;
+            }
+        }
+        if changed {
+            sb.rebuild()
+        }
+    }
     fn drop_pin(&mut self, id: &str, dy: f32) {
         let sb = &self.sidebar;
         let Some(from) = sb.rows.iter().position(|v| v.key == id) else {

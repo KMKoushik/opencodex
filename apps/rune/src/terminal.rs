@@ -297,6 +297,7 @@ struct Tab {
 }
 #[derive(Default)]
 pub struct Drawer {
+    due: Option<Instant>,
     grid: (u16, u16),
     pub directory: String,
     pub visible: bool,
@@ -312,6 +313,7 @@ pub struct Drawer {
 impl State {
     pub fn hide_terminal(&mut self) {
         let d = &mut self.terminal;
+        d.due = None;
         d.read.cancel();
         d.visible = false;
         d.session = None;
@@ -393,6 +395,7 @@ impl State {
             return;
         }
         let path = format!("/terminals?{}", query(&d.directory));
+        d.read.cancel();
         let revision = d.revision;
         d.busy = true;
         self.request(
@@ -427,6 +430,7 @@ impl State {
         }
         let Some(tab) = d.tabs.get(index) else { return };
         let path = format!("/terminals/{}?{}", tab.id, query(&d.directory));
+        d.read.cancel();
         let revision = d.revision;
         d.busy = true;
         self.request(
@@ -454,7 +458,62 @@ impl State {
             },
         )
     }
+    pub fn terminals_changed(&mut self, dir: Option<&str>) {
+        let d = &mut self.terminal;
+        if d.visible && dir.is_none_or(|path| path == d.directory) {
+            d.due
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
+        }
+    }
+    // PTY updates include resize acknowledgments. Keep the attached VT
+    // and its scrollback intact when a tab has only moved or changed title.
+    fn sync_terminals(&mut self, tx: &mut Tx) {
+        let d = &mut self.terminal;
+        let Some(due) = d.due else { return };
+        let remaining = due.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            tx.wake_after(remaining);
+            return;
+        }
+        if d.busy {
+            return;
+        }
+        d.due = None;
+        let dir = d.directory.clone();
+        self.latest(
+            |s| &s.terminal.read,
+            move |api| api.get::<Vec<Tab>>("/terminals", &[("directory", &dir)]),
+            |s, r| {
+                let d = &mut s.terminal;
+                if !d.visible || d.busy {
+                    return;
+                }
+                let tabs = match r {
+                    Ok(tabs) => tabs,
+                    Err(e) => {
+                        d.error = Some(e);
+                        return;
+                    }
+                };
+                let current = d
+                    .tabs
+                    .get(d.active)
+                    .and_then(|t| tabs.iter().position(|v| v.id == t.id));
+                d.tabs = tabs;
+                if let Some(i) = current {
+                    d.active = i
+                } else if d.tabs.is_empty() {
+                    d.session = None;
+                    d.active = 0
+                } else {
+                    let index = d.active.min(d.tabs.len() - 1);
+                    s.select_terminal(index)
+                }
+            },
+        )
+    }
     pub fn poll_terminal(&mut self, tx: &mut Tx) -> bool {
+        self.sync_terminals(tx);
         let d = &mut self.terminal;
         let Some(session) = &mut d.session else {
             return false;

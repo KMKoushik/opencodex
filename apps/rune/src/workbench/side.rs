@@ -165,6 +165,18 @@ impl State {
             },
         )
     }
+    pub fn sides_changed(&mut self, metadata: &Value) {
+        if self.panel.side_active()
+            && metadata["opencodexSideChats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .ne(self.panel.sides.tabs.iter().map(|t| t.id.as_str()))
+        {
+            self.refresh_sides()
+        }
+    }
     pub fn side(&mut self, thread: crate::Thread) {
         if !self.panel.side_active() {
             self.show(Page::Side)
