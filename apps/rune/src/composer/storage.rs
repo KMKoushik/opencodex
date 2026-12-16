@@ -14,6 +14,8 @@ use std::{
 pub struct Preferences {
     pub dark: Option<bool>,
     pub themes: [usize; 2],
+    pub colors: [[Option<u32>; 3]; 2],
+    pub contrast: [Option<u8>; 2],
     pub font: u8,
     pub terminal_right: bool,
     pub notifications: [bool; 3],

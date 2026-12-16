@@ -114,7 +114,7 @@
       "align": "left",
       "lines": [
         "Rune + Ghostty VT; local workspace.json: drafts + prefs",
-        "Bundled or attached Node gateway: /api, SSE, PTY via WS",
+        "Node /api; PTY via WS; SSE → UI + macOS notifications",
         "Pipe EOF → child exits; attached gateway stays running",
         "Browser → HTTP(S); read-only canvas → sandboxed frame"
       ]

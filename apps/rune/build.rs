@@ -2,8 +2,11 @@ use std::{env, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=icons.mjs");
     println!("cargo:rerun-if-changed=../web/src/features/chat/provider-logos");
+    println!("cargo:rerun-if-changed=../web/src/features/theme");
+    println!("cargo:rerun-if-changed=../web/src/features/shortcuts/commands.ts");
     println!("cargo:rerun-if-changed=../../bun.lock");
     let status = Command::new("node")
+        .args(["--import", "tsx"])
         .arg("icons.mjs")
         .arg(env::var_os("OUT_DIR").unwrap())
         .status()

@@ -139,6 +139,7 @@ impl State {
                 Ok(files)
             },
             move |s, result| {
+                s.store.dirty = true;
                 let d = s.drafts.get_mut(&key);
                 d.reading = false;
                 match result {

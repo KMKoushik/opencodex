@@ -222,7 +222,7 @@ pub fn view(s: &State, t: Theme) -> El {
             t.muted,
         ));
     };
-    let dark = t.ink == Theme::new(true).ink;
+    let dark = t.dark;
     out.child(
         el().key("web-content")
             .w_full()

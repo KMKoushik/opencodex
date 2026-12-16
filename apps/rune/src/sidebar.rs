@@ -7,13 +7,21 @@ use rune::{El, ScrollSpec, col, el, row};
 use serde::Deserialize;
 use std::path::Path;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Project {
     pub id: String,
     pub canonical: String,
-    name: Option<String>,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub icon: serde_json::Value,
 }
 impl Project {
+    pub fn color(&self, default: rune::Color) -> rune::Color {
+        crate::settings::COLORS
+            .iter()
+            .find(|v| self.icon["color"] == v.0)
+            .map_or(default, |v| rune::Color::srgb(v.1))
+    }
     pub fn title(&self) -> &str {
         self.name
             .as_deref()
@@ -78,6 +86,10 @@ fn page(api: &Api, project: &str, cursor: Option<&str>) -> Result<Page> {
 }
 
 impl Sidebar {
+    pub fn replace_project(&mut self, i: usize, p: Project) {
+        self.projects[i] = p;
+        self.rebuild()
+    }
     pub fn upsert(&mut self, i: usize, thread: Thread) {
         let g = &mut self.groups[i];
         let Some(page) = &mut g.page else { return };
@@ -157,6 +169,43 @@ impl Sidebar {
     }
 }
 impl State {
+    pub fn quick_thread(&mut self, n: usize) {
+        let mut threads = self
+            .sidebar
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| !g.closed)
+            .flat_map(|(i, g)| {
+                g.page
+                    .iter()
+                    .flat_map(move |p| p.sessions.iter().map(move |v| (i, v)))
+            })
+            .filter(|(_, v)| v.pinned.is_some() || v.done.is_none() && !v.muted)
+            .collect::<Vec<_>>();
+        threads.sort_by(|(_, a), (_, b)| {
+            b.pinned
+                .partial_cmp(&a.pinned)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.updated.cmp(&a.updated))
+        });
+        if let Some((i, v)) = threads.get(n) {
+            self.open(*i, (*v).clone())
+        }
+    }
+    pub fn close_project(&mut self, i: usize) {
+        self.sidebar.groups[i].closed = true;
+        self.sidebar.rebuild();
+        if self.project == i {
+            let next = self
+                .sidebar
+                .groups
+                .iter()
+                .position(|g| !g.closed)
+                .unwrap_or(self.sidebar.projects.len());
+            self.new_thread(next)
+        }
+    }
     pub fn register_project(&mut self, project: Project) -> usize {
         if let Some(index) = self
             .sidebar
@@ -263,7 +312,7 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                                 &glyph::ArrowRight01
                             },
                             16.,
-                            t.secondary,
+                            s.sidebar.projects[i].color(t.secondary),
                         ))
                         .child(label(name, 13., 400., t.secondary))
                         .on_press(move |s: &mut State| s.expand(i, true)),
@@ -278,15 +327,7 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                         "Close project",
                         &glyph::Cancel01,
                     )
-                    .on_press(move |s: &mut State| {
-                        s.sidebar.groups[i].closed = true;
-                        s.sidebar.rebuild();
-                        if s.project == i
-                            && let Some(next) = s.sidebar.groups.iter().position(|g| !g.closed)
-                        {
-                            s.new_thread(next)
-                        }
-                    }),
+                    .on_press(move |s: &mut State| s.close_project(i)),
                 )
         }
         Item::Thread(j) => {
@@ -393,7 +434,7 @@ pub fn view(s: &State, t: Theme) -> El {
             b
         }
     };
-    col()
+    let header = col()
         .w(300.)
         .h_full()
         .px(10.)
@@ -421,7 +462,13 @@ pub fn view(s: &State, t: Theme) -> El {
                 .center_y()
                 .child(
                     t.icon("hide-sidebar", "Hide sidebar", &glyph::PanelLeftClose)
-                        .on_press(|s: &mut State| s.hidden = true),
+                        .on_press(|s: &mut State| {
+                            if s.settings.active() {
+                                s.leave_settings()
+                            } else {
+                                s.hidden = true
+                            }
+                        }),
                 ),
         )
         .child(
@@ -445,10 +492,17 @@ pub fn view(s: &State, t: Theme) -> El {
                 .child(
                     t.icon("search", "Search threads", &glyph::Search01)
                         .help("Search threads  ⌘K")
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(false, tx)),
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                            s.leave_settings();
+                            s.lookup(false, tx)
+                        }),
                 ),
         )
-        .child(el().h(4.))
+        .child(el().h(4.));
+    if s.settings.active() {
+        return header.child(crate::settings::nav(s, t));
+    }
+    header
         .child(
             nav("new-thread", "New thread", &glyph::PencilEdit02).on_press(|s: &mut State| {
                 if s.directory().is_some() {
@@ -511,12 +565,12 @@ pub fn view(s: &State, t: Theme) -> El {
                             400.,
                             t.secondary,
                         ))
-                        .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Settings)),
+                        .on_press(|s: &mut State| s.settings("general")),
                 )
                 .child(spacer())
                 .child(
                     t.icon("usage", "Usage", &glyph::DashboardSpeed01)
-                        .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Limits)),
+                        .on_press(|s: &mut State| s.settings("usage")),
                 ),
         )
 }

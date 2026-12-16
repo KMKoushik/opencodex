@@ -20,6 +20,7 @@ struct Event {
 }
 #[derive(Deserialize)]
 struct Data {
+    form: Option<Form>,
     #[serde(rename = "sessionID")]
     session: Option<String>,
     #[serde(rename = "assistantMessageID")]
@@ -27,7 +28,85 @@ struct Data {
     ordinal: Option<usize>,
     delta: Option<serde_json::Value>,
 }
+#[derive(Deserialize)]
+struct Form {
+    #[serde(rename = "sessionID")]
+    session: String,
+}
+fn alert(kind: &str) -> Option<(usize, &'static str)> {
+    match kind {
+        "session.execution.succeeded" => Some((0, "Reply finished")),
+        "session.execution.failed" => Some((0, "Reply failed")),
+        "permission.asked" => Some((2, "Permission needed")),
+        "form.created" => Some((1, "Question waiting")),
+        _ => None,
+    }
+}
 impl State {
+    pub fn notifications(&mut self) {
+        if !rune_notify::available() {
+            return;
+        }
+        let (sender, wake) = (self.tx.clone(), self.wake.clone());
+        rune_notify::on_click(move |click| {
+            if let Some(id) = click.get("session") {
+                let url = format!("opencodex://session/{id}");
+                let _ = sender.try_send(Box::new(move |s| {
+                    s.session_link(&url);
+                    rune_notify::bring_to_front()
+                }));
+                wake()
+            }
+        });
+    }
+    fn notify_event(&mut self, id: &str, n: usize, title: &'static str) {
+        if !self.prefs.notifications[n]
+            || self.headless
+            || !rune_notify::available()
+            || rune_notify::app_focused()
+        {
+            return;
+        }
+        let id = id.to_owned();
+        self.request(
+            move |api| {
+                let mut v: serde_json::Value = api.get(&format!("/sessions/{id}"), &[])?;
+                if n == 0 && v["parentID"].is_string() {
+                    return Ok(None);
+                }
+                for _ in 0..8 {
+                    let Some(parent) = v["parentID"]
+                        .as_str()
+                        .or(v["metadata"]["opencodexSideChat"]["parentID"].as_str())
+                    else {
+                        break;
+                    };
+                    v = api.get(&format!("/sessions/{parent}"), &[])?
+                }
+                if v["metadata"]["opencodexMuted"] == true
+                    || n == 0 && v["metadata"]["opencodexApp"].is_object()
+                {
+                    return Ok(None);
+                }
+                Ok(Some((
+                    v["id"].as_str().ok_or("Missing ID")?.to_owned(),
+                    v["title"].as_str().unwrap_or("OpenCodex").to_owned(),
+                )))
+            },
+            move |s, r| {
+                if let Ok(Some((id, body))) = r
+                    && s.prefs.notifications[n]
+                    && !rune_notify::app_focused()
+                {
+                    rune_notify::post(
+                        &rune_notify::Notification::new(&id, title)
+                            .body(body)
+                            .info("session", &id),
+                    );
+                }
+            },
+        )
+    }
     pub fn listen(&mut self) {
         let url = format!("{}/api/events", self.api.as_ref().unwrap().origin);
         let selected = self.stream.selected.clone();
@@ -87,6 +166,11 @@ impl State {
     }
     fn event(&mut self, event: Event) {
         let d = event.data;
+        if let Some(id) = d.session.as_deref()
+            && let Some((n, title)) = alert(&event.kind)
+        {
+            self.notify_event(id, n, title);
+        }
         if d.session.as_deref() != Some(self.drafts.key.as_str()) {
             return;
         }
@@ -176,9 +260,14 @@ fn read(
             }),
             "unavailable" => return true,
             "opencode" => {
-                let Ok(event) = serde_json::from_str::<Event>(body) else {
+                let Ok(mut event) = serde_json::from_str::<Event>(body) else {
                     continue;
                 };
+                if event.data.session.is_none()
+                    && let Some(form) = event.data.form.take()
+                {
+                    event.data.session = Some(form.session)
+                }
                 if matches!(event.kind.as_str(), "model.updated" | "provider.updated") {
                     if tx.send(Box::new(State::load_models)).is_err() {
                         return false;
@@ -186,7 +275,9 @@ fn read(
                     wake();
                     continue;
                 }
-                if event.data.session.as_deref() != Some(selected.read().unwrap().as_str()) {
+                if event.data.session.as_deref() != Some(selected.read().unwrap().as_str())
+                    && alert(&event.kind).is_none()
+                {
                     continue;
                 }
                 Box::new(move |s| s.event(event))

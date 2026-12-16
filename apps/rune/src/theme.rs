@@ -1,5 +1,5 @@
 use rune::{Color, El, TextStyle, el, row, text};
-#[allow(non_upper_case_globals, dead_code)]
+#[allow(non_upper_case_globals, dead_code, clippy::type_complexity)]
 pub mod glyph {
     include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 }
@@ -10,6 +10,7 @@ pub fn symbol(svg: &'static rune::Icon, size: f32, color: Color) -> El {
 /// Default light/dark output of apps/web/src/features/theme/theme.ts deriveTokens.
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub dark: bool,
     pub user: Color,
     pub elevated: Color,
     pub surface: Color,
@@ -28,10 +29,134 @@ pub struct Theme {
 }
 
 impl Theme {
+    pub fn resolve(dark: bool, prefs: &crate::composer::Preferences) -> Self {
+        let i = dark as usize;
+        let mut theme = Self::preset(dark, prefs.themes[i]);
+        let [accent, surface, ink] = prefs.colors[i];
+        if prefs.colors[i] == [None; 3] && prefs.contrast[i].is_none() {
+            return theme;
+        }
+        let presets = Self::presets(dark);
+        let (_, base) = presets.get(prefs.themes[i]).unwrap_or(&presets[0]);
+        let rgb = |v: u32| {
+            [
+                (v >> 16 & 255) as f32,
+                (v >> 8 & 255) as f32,
+                (v & 255) as f32,
+            ]
+        };
+        let color =
+            |[r, g, b]: [f32; 3]| Color::srgb((r as u32) << 16 | (g as u32) << 8 | b as u32);
+        let mix = |a: [f32; 3], b: [f32; 3], k: f32| {
+            std::array::from_fn(|j| (a[j] + (b[j] - a[j]) * k.clamp(0., 1.)).round())
+        };
+        let bg = rgb(surface.unwrap_or(base[0]));
+        let fg = rgb(ink.unwrap_or(base[1]));
+        let ac = rgb(accent.unwrap_or(base[8]));
+        let standard = if dark { 60 } else { 45 };
+        let contrast = prefs.contrast[i].unwrap_or(standard).min(100);
+        let offset = contrast as f32 - standard as f32;
+        let c = standard as f32 / 100.
+            + offset * (0.01 + 0.7 / 60.) * if offset > 0. { 2. } else { 1. };
+        let under = if surface.is_none() {
+            rgb(base[2])
+        } else if dark {
+            mix(bg, [0.; 3], 0.16 + offset * 0.0015)
+        } else {
+            mix(bg, fg, 0.04 + offset * 0.0012)
+        };
+        let luminance = |v: [f32; 3]| {
+            let [r, g, b] = v.map(|n| {
+                let x = n / 255.;
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let backgrounds = [luminance(bg), luminance(under)];
+        let readable = |seed| {
+            for step in 0..10 {
+                let candidate = mix(seed, fg, step as f32 / 10.);
+                let l = luminance(candidate);
+                if backgrounds.iter().all(|&b| l.max(b) / l.min(b) >= 4.5) {
+                    return color(candidate);
+                }
+            }
+            color(fg)
+        };
+        theme.surface = color(bg);
+        theme.under = color(under);
+        theme.ink = color(fg);
+        theme.accent = color(ac);
+        theme.secondary = readable(mix(bg, fg, if dark { 0.65 } else { 0.74 } + c * 0.1));
+        theme.muted = readable(mix(bg, fg, if dark { 0.42 } else { 0.45 } + c * 0.12));
+        theme.elevated = color(if dark {
+            mix(bg, fg, 0.03 + c * 0.03)
+        } else {
+            mix(bg, [255.; 3], 0.16 + c * 0.12)
+        });
+        theme.glaze = color(if dark {
+            mix(bg, fg, 0.07 + c * 0.05)
+        } else {
+            mix(bg, [255.; 3], 0.09 + c * 0.04)
+        });
+        theme.user = color(if dark {
+            mix(bg, fg, 0.08 + c * 0.04)
+        } else {
+            mix(bg, ac, 0.12)
+        });
+        theme.selected = theme.ink.alpha(0.1);
+        theme.hover = theme.ink.alpha(0.065);
+        theme.border = theme.ink.alpha(0.14);
+        theme
+    }
+    pub fn presets(dark: bool) -> &'static [(&'static str, [u32; 11])] {
+        if dark { glyph::DARK } else { glyph::LIGHT }
+    }
+    pub fn preset(dark: bool, index: usize) -> Self {
+        let Some((_, colors)) = Self::presets(dark).get(index).filter(|_| index > 0) else {
+            return Self::new(dark);
+        };
+        let [
+            surface,
+            ink,
+            under,
+            elevated,
+            secondary,
+            muted,
+            success,
+            error,
+            accent,
+            user,
+            glaze,
+        ] = colors.map(Color::srgb);
+        Self {
+            dark,
+            surface,
+            ink,
+            under,
+            elevated,
+            secondary,
+            muted,
+            success,
+            error,
+            accent,
+            user,
+            glaze,
+            border: ink.alpha(0.14),
+            hover: ink.alpha(0.065),
+            selected: ink.alpha(0.1),
+            shadow: Self::new(dark).shadow,
+        }
+    }
     pub fn new(dark: bool) -> Self {
         let pair = |light, night| Color::srgb(if dark { night } else { light });
         let ink = pair(0x18181a, 0xededf0);
         Self {
+            dark,
             user: pair(0xdededd, 0x303033),
             elevated: pair(0xfafaf9, 0x242427),
             surface: pair(0xf9f9f8, 0x1a1a1d),

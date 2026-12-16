@@ -22,9 +22,6 @@ pub enum Page {
     Changes,
     Document(String, bool),
     Side,
-    Settings,
-    Stats(&'static str),
-    Limits,
     Canvases,
     Source(String, String),
 }
@@ -44,9 +41,6 @@ impl Page {
             Self::Files(path) | Self::Document(path, _) | Self::Source(_, path) => path,
             Self::Changes => "Changes",
             Self::Side => "Side chats",
-            Self::Settings => "Settings",
-            Self::Stats(_) => "Usage",
-            Self::Limits => "Plan limits",
             Self::Canvases => "Canvases",
         }
     }
@@ -64,7 +58,6 @@ impl Page {
                 Some(Self::Files(folder))
             }
             Self::Source(..) | Self::Canvas(..) => Some(Self::Canvases),
-            Self::Stats(_) | Self::Limits => Some(Self::Settings),
             _ => None,
         }
     }
@@ -93,7 +86,6 @@ enum Content {
     File(Vec<String>, Option<Box<crate::editor::Draft>>),
     List(Vec<Link>),
     Code(Vec<String>, bool),
-    Fields(Vec<(String, String)>),
 }
 struct Link {
     name: String,
@@ -117,7 +109,6 @@ fn list(api: &Api, path: &str, query: &[(&str, &str)]) -> Result<Vec<Value>> {
 fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
     let directory = ("directory", dir.as_str());
     let mode = ("mode", "working");
-    let fields = |rows| Ok(Content::Fields(rows));
     match page {
         Page::Search(..) | Page::Project | Page::Actions => unreachable!(),
         Page::Children(cursor) => {
@@ -240,53 +231,6 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
             }
             Ok(Content::List(entries))
         }
-        Page::Settings => fields(vec![]),
-        Page::Stats(period) => {
-            let v: Value = api.get("/usage/stats", &[("period", period), ("timeZone", "UTC")])?;
-            let mut rows = vec![
-                ("Sessions".into(), v["sessions"].to_string()),
-                ("Prompts".into(), v["prompts"].to_string()),
-                ("Tool calls".into(), v["tools"]["calls"].to_string()),
-                ("Cost".into(), usd(&v)),
-            ];
-            for k in ["input", "output", "reasoning"] {
-                rows.push((format!("Tokens · {k}"), v["tokens"][k].to_string()))
-            }
-            for model in v["models"].as_array().ok_or("Missing usage breakdown")? {
-                rows.push((
-                    string(model, "name")?,
-                    if model["priced"] == true {
-                        usd(model)
-                    } else {
-                        "On plan".into()
-                    },
-                ))
-            }
-            fields(rows)
-        }
-        Page::Limits => {
-            let v: Value = api.get("/usage/limits", &[])?;
-            let mut rows = vec![];
-            for provider in v["providers"].as_array().ok_or("Missing usage limits")? {
-                let name = string(provider, "name")?;
-                if let Some(error) = provider["error"].as_str() {
-                    rows.push((name, error.into()));
-                    continue;
-                }
-                for limit in provider["windows"]
-                    .as_array()
-                    .ok_or("Missing plan windows")?
-                {
-                    let remaining =
-                        100. - limit["usedPercent"].as_f64().ok_or("Missing plan usage")?;
-                    rows.push((
-                        format!("{name} · {}", string(limit, "label")?),
-                        format!("{remaining:.0}% left"),
-                    ));
-                }
-            }
-            fields(rows)
-        }
         Page::Canvases => {
             let mut entries = vec![];
             for v in list(api, "/canvases", &[])? {
@@ -315,11 +259,6 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
             code(&src, false)
         }
     }
-}
-fn usd(v: &Value) -> String {
-    v["cost"]
-        .as_f64()
-        .map_or_else(|| "Unavailable".into(), |cost| format!("${cost:.4}"))
 }
 fn code(src: &str, diff: bool) -> Result<Content> {
     Ok(Content::Code(lines(src)?, diff))
@@ -487,10 +426,6 @@ impl State {
             );
             return;
         }
-        if page == Page::Settings {
-            self.panel.data = Some(Ok(Content::Fields(vec![])));
-            return;
-        }
         let dir = self.directory().unwrap_or_default().to_owned();
         if let Page::Terminal(id, _) = page {
             match crate::terminal::Session::connect(
@@ -612,7 +547,7 @@ pub fn rail(s: &State, t: Theme) -> El {
         if matches!(page, Page::Details | Page::Side | Page::Canvases) && s.thread.is_none() {
             continue;
         }
-        if page != Page::Settings && s.directory().is_none() {
+        if s.directory().is_none() {
             continue;
         }
         if page == Page::Side && s.parent.is_some() {
@@ -825,16 +760,6 @@ pub fn actions(s: &State, t: Theme) -> El {
     }
     out
 }
-fn field(t: Theme, name: &str, value: &str) -> El {
-    row()
-        .w_full()
-        .min_h(31.)
-        .center_y()
-        .gap(8.)
-        .px(10.)
-        .child(label(name, 13., 450., t.secondary).grow(1.))
-        .child(label(value, 13., 500., t.ink).help_when_truncated(value.to_owned()))
-}
 fn line(s: &State, n: usize, t: Theme) -> El {
     match &s.panel.data {
         Some(Ok(Content::List(items))) => {
@@ -899,7 +824,6 @@ fn line(s: &State, n: usize, t: Theme) -> El {
                 )
                 .min_h(19.)
         }
-        Some(Ok(Content::Fields(items))) => field(t, &items[n].0, &items[n].1),
         _ => col(),
     }
 }
@@ -932,10 +856,7 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
                     .on_press(State::edit_file),
             );
         }
-        if !matches!(
-            page,
-            Page::Browser | Page::Settings | Page::Search(..) | Page::Project
-        ) {
+        if !matches!(page, Page::Browser | Page::Search(..) | Page::Project) {
             bar = bar.child(action(t, "reload", "Refresh", page.clone()))
         }
     }
@@ -1030,47 +951,7 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
         Page::Terminal(..) if s.terminal.is_some() => {
             return out.child(crate::terminal::view(s, t));
         }
-        Page::Settings => {
-            out = out.child(label("Appearance", 12., 550., t.muted).padding(10.));
-            let mut modes = row().w_full().gap(6.);
-            for (name, value) in [
-                ("System", None),
-                ("Light", Some(false)),
-                ("Dark", Some(true)),
-            ] {
-                let mut button = t
-                    .button(name, name)
-                    .child(label(name, 13., 500., t.ink))
-                    .on_press(move |s: &mut State| s.prefs.dark = value);
-                if s.prefs.dark == value {
-                    button = button.fill(t.selected)
-                }
-                modes = modes.child(button)
-            }
-            return out
-                .child(modes)
-                .child(label("Usage", 12., 550., t.muted).padding(10.))
-                .child(action(t, "usage", "Overview  ›", Page::Stats("7d")))
-                .child(action(t, "limits", "Plan limits  ›", Page::Limits))
-                .child(label("Shortcuts", 12., 550., t.muted).padding(10.))
-                .child(field(t, "New thread", "⌘ N"))
-                .child(field(t, "Toggle sidebar", "⌘ B"))
-                .child(field(t, "Settings", "⌘ ,"))
-                .child(field(t, "Close panel", "Esc"));
-        }
         Page::Details => return crate::details::view(s, t).w(width),
-        Page::Stats(period) => {
-            let mut periods = row().w_full().gap(4.).py(8.);
-            for value in ["24h", "7d", "30d", "90d"] {
-                let b = action(t, value, value, Page::Stats(value));
-                periods = periods.child(if value == *period {
-                    b.fill(t.selected)
-                } else {
-                    b
-                })
-            }
-            out = out.child(periods.child(label("UTC", 12., 500., t.muted)));
-        }
         Page::Side => {
             out = out.child(
                 t.button("new-side", "New side chat")
@@ -1102,7 +983,6 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
             );
         }
         Some(Ok(Content::List(items))) => (items.len(), 32.),
-        Some(Ok(Content::Fields(items))) => (items.len(), 31.),
         Some(Ok(Content::Code(items, _))) => (items.len(), 19.),
         Some(Ok(Content::File(items, _))) => (items.len(), 19.),
     };

@@ -8,6 +8,7 @@ mod composer;
 mod details;
 mod editor;
 mod events;
+mod settings;
 mod sidebar;
 mod terminal;
 mod theme;
@@ -21,6 +22,8 @@ use theme::*;
 
 type Update = Box<dyn FnOnce(&mut State) + Send>;
 struct State {
+    settings: settings::Settings,
+    last_escape: Option<std::time::Instant>,
     prefs: composer::Preferences,
     store: composer::Persistence,
     pending_link: Option<String>,
@@ -67,6 +70,8 @@ impl State {
             rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/dev-384.png"))
                 .unwrap();
         let mut s = Self {
+            settings: Default::default(),
+            last_escape: None,
             prefs: Default::default(),
             store: Default::default(),
             pending_link: std::env::args().find(|v| v.starts_with("opencodex://session/")),
@@ -227,6 +232,10 @@ impl State {
         }
     }
     fn back(&mut self, forward: bool) {
+        if self.settings.active() {
+            self.leave_settings();
+            return;
+        }
         if self.board.title.is_some() {
             self.board = Default::default();
             self.close_panel();
@@ -247,6 +256,7 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        self.leave_settings();
         self.link_read.cancel();
         self.board = Default::default();
         self.close_panel();
@@ -286,6 +296,7 @@ impl State {
             self.chat.form_read.take(),
             self.chat.inbox.take(),
             self.board.update(),
+            self.settings.read.take(),
             self.drafts.lookup.take(),
         ]
         .into_iter()
@@ -307,16 +318,17 @@ impl State {
         self.poll_stream(tx);
         self.persist(tx);
         self.poll_sign_in(tx);
+        self.poll_remote(tx);
         changed |= self.chat.tick(tx);
         changed
     }
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.prefs.dark.unwrap_or_else(|| cx.system_dark());
-    let t = Theme::new(dark);
+    let t = Theme::resolve(dark, &s.prefs);
     let available = cx.window_size().0;
     let dock = s.panel.active() && !s.panel.popup();
-    let hide = s.hidden || (available < 800. && dock);
+    let hide = !s.settings.active() && (s.hidden || (available < 800. && dock));
     let space = available - if hide { 0. } else { 301. };
     let panel_width = if dock {
         (space * 0.44).clamp(340., 720.)
@@ -354,6 +366,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .as_ref()
         .map(|v| v.title.as_str())
         .unwrap_or("New thread");
+    if s.settings.active() {
+        return settings::view(s, t, space, cx.window_size().1, root);
+    }
     if let Some(page) = s.board.title {
         bar = bar.child(label(page, 13., 500., t.ink));
         root = root.child(
@@ -504,11 +519,15 @@ fn main() {
     spec.setup = Some(|s, waker| {
         s.wake = waker;
         if !s.headless {
+            s.notifications();
             s.connect()
         }
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.settings.active() {
+            return s.settings_key(e, tx);
+        }
         if s.form_key(e, tx) {
             return true;
         }
@@ -518,21 +537,15 @@ fn main() {
         if tx.key_repeat() {
             return false;
         }
+        if s.shortcut(e, tx) {
+            return true;
+        }
         match e.key {
-            rune::Key::Command('n') if s.directory().is_some() => s.new_thread(s.project),
-            rune::Key::Command('b') => s.hidden = !s.hidden,
             rune::Key::Command('[') => s.back(false),
             rune::Key::Command(']') => s.back(true),
             rune::Key::Command('k') => s.lookup(false, tx),
-            rune::Key::Command('f')
-                if s.thread.is_some() && !s.panel.active() && s.board.title.is_none() =>
-            {
-                s.open_find(tx)
-            }
             rune::Key::Escape if s.finding() => s.close_find(),
-            rune::Key::Command('o') => s.lookup(true, tx),
             rune::Key::Command('s') if s.edits.active() => s.save_file(),
-            rune::Key::Command(',') if s.api.is_some() => s.toggle(workbench::Page::Settings),
             rune::Key::Escape if s.panel.active() => s.close_panel(),
             rune::Key::Escape if s.board.title.is_some() => s.back(false),
             _ => return false,

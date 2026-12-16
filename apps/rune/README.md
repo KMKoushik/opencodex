@@ -74,8 +74,14 @@ thread at startup, also useful with `--snap`.
 - The browser accepts HTTP(S) addresses. Canvas previews use saved data without
   writes, server calls or task actions. These two WebKit surfaces require a live
   macOS window; `--snap` can show the controls and canvas source instead.
-- Usage periods use UTC. The gateway may decline plan limits for an externally
-  configured OpenCode service. Appearance follows macOS until changed in settings.
-
-Updates, remote pairing, notifications,
-and full web feature parity are still pending.
+- Settings opens a full-page navigation view. ⌘/ shows the shortcuts generated
+  from the web command catalog. Appearance follows macOS by default. Change
+  light and dark presets, palette seeds, contrast and chat text size individually.
+  Projects supports name, color, icon, instructions and worktree management.
+- Usage opens on Limits. Overview uses the local time zone, with period, project
+  and spend/token controls. External OpenCode connections cannot read plan
+  limits, edit global instructions or manage local plugins.
+- Remote access uses the gateway's listener, tunnel settings, device pairing QR
+  and revocation routes. Turn on notifications per event in General in the
+  bundled macOS app. The offscreen renderer never requests notification access.
+  Live OS delivery and pairing with an external device need separate verification.

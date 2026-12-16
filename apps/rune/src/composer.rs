@@ -421,7 +421,32 @@ impl State {
             },
         );
     }
-    fn stop(&mut self) {
+    pub fn choose_prompt(&mut self, action: &str, tx: &mut Tx) {
+        match action {
+            "composer.focus" => tx.focus_when_shown(format!("draft-{}", self.drafts.key), false),
+            "model.choose" => {
+                self.drafts.menu = Some(Menu::Model);
+                self.drafts.search = Default::default();
+                self.filter_models();
+                tx.focus_when_shown("model-search", false)
+            }
+            "thinking.choose" if self.model().is_some() => self.drafts.menu = Some(Menu::Thinking),
+            "thinking.cycle"
+                if let Some(mut model) = self.model().cloned()
+                    && let Some(c) = self.choice() =>
+            {
+                let index = c
+                    .variants
+                    .iter()
+                    .position(|v| Some(&v.id) == model.variant.as_ref())
+                    .map_or(0, |i| i + 1);
+                model.variant = c.variants.get(index).map(|v| v.id.clone());
+                self.pick(model)
+            }
+            _ => {}
+        }
+    }
+    pub fn stop(&mut self) {
         if !self.chat.active || self.chat.stopping {
             return;
         }

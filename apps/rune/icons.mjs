@@ -1,6 +1,9 @@
 // Use the same pinned Hugeicons geometry as the React client, compiled into Rune.
 import { createRequire } from 'node:module';
 import { writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { presets } from '../web/src/features/theme/presets.ts';
+import { deriveTokens } from '../web/src/features/theme/theme.ts';
+import { commands, shortcutLabel } from '../web/src/features/shortcuts/commands.ts';
 const icons = createRequire(new URL('../web/package.json', import.meta.url))(
   '@hugeicons/core-free-icons',
 );
@@ -10,7 +13,9 @@ ArrowLeft02 ArrowRight02 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeftClose Panel
 Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet
 FileEdit Bot BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal
 Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch
-Link01 Layers01 Coins01 FolderGit2`.split(/\s+/);
+Link01 Layers01 Coins01 FolderGit2 Keyboard PaintBoard Settings02 Sun03 Moon02 Computer`.split(
+    /\s+/,
+  );
 const output = names.map((name) => {
   const nodes = icons[name + 'Icon'];
   if (!nodes) throw Error(`Missing icon ${name}`);
@@ -32,4 +37,38 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith('.svg'))) {
   );
 }
 output.push('_=>&Cpu}}');
+for (const variant of ['light', 'dark']) {
+  output.push(`pub const ${variant.toUpperCase()}: &[(&str,[u32;11])] = &[`);
+  for (const p of presets[variant]) {
+    const tokens = deriveTokens(variant, { preset: p.id });
+    const colors = [
+      'surface',
+      'text',
+      'surface-under',
+      'elevated',
+      'text-secondary',
+      'text-tertiary',
+      'success',
+      'error',
+      'accent',
+      'user-message',
+      'control',
+    ].map((k) => tokens[k].replace('#', '0x'));
+    output.push(`(${JSON.stringify(p.name)},[${colors.join(',')}]),`);
+  }
+  output.push('];');
+}
+output.push('pub const SHORTCUTS:&[(&str,&str,&str,&str,&[(char,u8)])]=&[');
+for (const c of commands) {
+  const bindings = c.bindings
+    .filter((b) => b.mac !== false)
+    .map(
+      (b) =>
+        `('${b.key === 'Escape' ? '\\x1b' : b.key}',${(b.mod ? 1 : 0) | (b.ctrl ? 2 : 0) | (b.shift ? 4 : 0) | (b.alt ? 8 : 0)})`,
+    );
+  output.push(
+    `("${c.id}",${JSON.stringify(c.label)},"${c.group}","${shortcutLabel(c.id, true)}",&[${bindings.join(',')}]),`,
+  );
+}
+output.push('];');
 writeFileSync(process.argv[2] + '/icons.rs', output.join('\n'));
