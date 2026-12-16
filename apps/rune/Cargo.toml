@@ -15,7 +15,7 @@ qrcode = { version = "0.14", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 iana-time-zone = "0.1"
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549" }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549", default-features = false, features = ["markdown", "syntax"] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549", default-features = false, features = ["markdown", "syntax", "code-editor"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549", default-features = false, features = ["accessibility", "cpu-boot", "embedded-fonts", "macos-media", "pdf-preview", "macos-standard-menus", "metal-backend", "wgpu-metal-fallback", "png", "jpeg", "webp", "gif", "ico", "svg", "tooling"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

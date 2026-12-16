@@ -634,6 +634,7 @@ impl Find {
     pub fn view(&self, t: Theme, width: f32) -> El {
         row()
             .absolute((width - 340.).max(0.), 9.)
+            .on_escape(|s: &mut State, _| s.close_find())
             .w(width.min(340.))
             .h(38.)
             .center_y()

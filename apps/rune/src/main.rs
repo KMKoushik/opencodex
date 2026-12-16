@@ -658,7 +658,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
-    if let Some(dialog) = workbench::delete_dialog(s, t) {
+    if let Some(dialog) = workbench::delete_dialog(s, t).or_else(|| editor::discard_dialog(s, t)) {
         return root.child(dialog);
     }
     let root = composer::checkout::overlay(s, t, root);
@@ -714,6 +714,9 @@ fn main() {
         if s.form_key(e, tx) {
             return true;
         }
+        if s.editor_key(e, tx) {
+            return true;
+        }
         if s.composer_key(e, tx) {
             return true;
         }
@@ -728,7 +731,6 @@ fn main() {
             rune::Key::Command(']') => s.back(true),
             rune::Key::Command('k') => s.lookup(false, tx),
             rune::Key::Escape if s.finding() => s.close_find(),
-            rune::Key::Command('s') if s.edits.active() => s.save_file(),
             rune::Key::Escape if s.panel.expanded() => s.panel.files.expanded_panel = false,
             rune::Key::Escape if s.panel.active() => s.close_panel(),
             rune::Key::Escape if s.board.title.is_some() => s.back(false),

@@ -7,11 +7,7 @@ use rune_kit::{
 };
 
 pub enum Document {
-    Text {
-        rows: Vec<String>,
-        markdown: Option<String>,
-        draft: Option<Box<crate::editor::Draft>>,
-    },
+    Text(Box<crate::editor::Draft>),
     Diff(diff::Patch),
     Directory(Vec<(String, bool)>),
     Image(Pixels),
@@ -100,30 +96,11 @@ pub fn load(
     match v["kind"].as_str() {
         Some("text") => {
             let src = string(&v, "text")?;
-            let rows = lines(&src)?;
-            let draft = if src.len() <= 128 * 1024 {
-                Some(Box::new(crate::editor::Draft::new(
-                    &src,
-                    string(&v, "version")?,
-                )))
-            } else {
-                None
-            };
-            let markdown = (src.len() <= 200_000
-                && matches!(
-                    path.rsplit('.')
-                        .next()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .as_str(),
-                    "md" | "markdown" | "mdx"
-                ))
-            .then_some(src);
-            Ok(Document::Text {
-                rows,
-                draft,
-                markdown,
-            })
+            Ok(Document::Text(Box::new(crate::editor::Draft::new(
+                &src,
+                string(&v, "version")?,
+                path,
+            ))))
         }
         Some("image") => {
             let uri = string(&v, "uri")?;
@@ -169,15 +146,7 @@ impl State {
             return;
         };
         if diff {
-            return self.show(Page::Document(path, false));
-        }
-        if let Some(Ok(Content::Document(doc))) = &mut self.panel.data
-            && let Document::Text { draft, .. } = doc.as_mut()
-            && let Some(draft) = draft.take()
-        {
-            self.panel.files.preview = None;
-            self.edits
-                .start(self.panel.files.directory.clone(), path, *draft)
+            self.show(Page::Document(path, false));
         }
     }
     fn next_pdf(&mut self, next: bool) {
@@ -207,6 +176,9 @@ impl State {
     }
 }
 pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
+    if s.edits.active() {
+        return crate::editor::toolbar(s, t, bar);
+    }
     if let Some(Page::Document(path, diff)) = &s.panel.page {
         let f = &s.panel.files;
         let target =
@@ -216,13 +188,6 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                 .size(24., 26.)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.comment(target.clone(), tx)),
         )
-    }
-    if s.edits.active() {
-        return bar.child(
-            t.button("save-file", "Save file")
-                .child(label("Save", 12., 500., t.ink))
-                .on_press(State::save_file),
-        );
     }
     match s.document() {
         Some(Document::Diff(_)) => {
@@ -250,29 +215,6 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                 t.icon("edit", "Edit file", &glyph::PencilEdit02)
                     .on_press(State::edit_document),
             )
-        }
-        Some(Document::Text {
-            draft, markdown, ..
-        }) => {
-            if markdown.is_some() {
-                let name = if s.panel.files.source {
-                    "Preview"
-                } else {
-                    "Source"
-                };
-                bar = bar.child(
-                    t.button("source", name)
-                        .h(26.)
-                        .child(label(name, 12., 450., t.secondary))
-                        .on_press(|s: &mut State| s.panel.files.source = !s.panel.files.source),
-                )
-            }
-            if draft.is_some() {
-                bar = bar.child(
-                    t.icon("edit", "Edit file", &glyph::PencilEdit02)
-                        .on_press(State::edit_document),
-                )
-            }
         }
         Some(doc @ (Document::Image(_) | Document::Pdf { .. })) => {
             if let Document::Pdf { index, count, .. } = doc {
@@ -389,63 +331,41 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
     s.show(Page::Document(segments.join("/"), false))
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
+    if let Some(src) = s.edits.markdown() {
+        let pad = if width > 380. { 32. } else { 16. };
+        return col()
+            .key("file-markdown")
+            .w_full()
+            .h(0.)
+            .grow(1.)
+            .padding(pad)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                Markdown::new(src.to_owned())
+                    .key(format!("preview-{}", s.panel.revision))
+                    .on_link_tx(markdown_link)
+                    .selectable(true)
+                    .tasks_read_only()
+                    .windowed(true)
+                    .render(
+                        &MarkdownStyle::neutral(t.dark)
+                            .text(t.ink)
+                            .muted(t.muted)
+                            .body_font(TextStyle::new(14., 400.).lh(24.))
+                            .heading_font(1, TextStyle::new(25., 600.).lh(34.))
+                            .heading_margin(1, 0., 20.)
+                            .prose_width(width - pad * 2.),
+                    ),
+            );
+    }
     let Some(doc) = s.document() else {
         return label("Loading…", 13., 400., t.muted).padding(12.);
     };
     let path = s.panel.page.as_ref().unwrap().title();
     match doc {
-        Document::Text {
-            markdown: Some(src),
-            ..
-        } if !s.panel.files.source => {
-            let pad = if width > 380. { 32. } else { 16. };
-            col()
-                .key("file-markdown")
-                .w_full()
-                .h(0.)
-                .grow(1.)
-                .padding(pad)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    Markdown::new(src.clone())
-                        .key(format!("preview-{}", s.panel.revision))
-                        .on_link_tx(markdown_link)
-                        .selectable(true)
-                        .tasks_read_only()
-                        .windowed(true)
-                        .render(
-                            &MarkdownStyle::neutral(t.dark)
-                                .text(t.ink)
-                                .muted(t.muted)
-                                .body_font(TextStyle::new(14., 400.).lh(24.))
-                                .heading_font(1, TextStyle::new(25., 600.).lh(34.))
-                                .heading_margin(1, 0., 20.)
-                                .prose_width(width - pad * 2.),
-                        ),
-                )
-        }
-        Document::Text { rows, .. } => list_view(s, rows.len(), move |s, i| {
-            let Some(Document::Text { rows, .. }) = s.document() else {
-                return col();
-            };
-            row()
-                .w_full()
-                .min_h(20.)
-                .px(10.)
-                .gap(8.)
-                .child(
-                    label(&(i + 1).to_string(), 11., 400., t.muted)
-                        .w(32.)
-                        .pt(3.),
-                )
-                .child(code_line(
-                    s.panel.page.as_ref().unwrap().title(),
-                    &rows[i],
-                    t,
-                ))
-        }),
+        Document::Text(_) => unreachable!(),
         Document::Diff(patch) => patch.view(s, t, path),
         Document::Directory(entries) => list_view(s, entries.len(), move |s, i| {
             let Some(Document::Directory(entries)) = s.document() else {

@@ -50,6 +50,16 @@ impl Comment {
         self.quote = quote;
         self
     }
+    pub fn lines(mut self, start: usize, end: usize) -> Self {
+        let range = if start == end {
+            format!(":{start}")
+        } else {
+            format!(":{start}-{end}")
+        };
+        self.label.push_str(&range);
+        self.source.push_str(&range);
+        self
+    }
 }
 pub(super) struct Review {
     target: Comment,
@@ -298,6 +308,7 @@ pub fn file_editor(s: &State, t: Theme) -> Option<El> {
             r,
             col()
                 .key("file-review")
+                .on_escape(State::dismiss_review)
                 .w_full()
                 .fill(t.surface)
                 .border(1., t.border)
@@ -338,6 +349,7 @@ pub fn overlay(s: &State, t: Theme, cx: &Cx<State>, root: El) -> El {
         .border(1., t.border)
         .shadow(5., 16., t.shadow)
         .key("review")
+        .on_escape(State::dismiss_review)
         .on_layout_tx(move |s: &mut State, _, _| {
             if let Some(r) = &mut s.drafts.review {
                 r.position = Some([x, y])

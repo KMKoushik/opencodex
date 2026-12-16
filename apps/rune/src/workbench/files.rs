@@ -32,7 +32,6 @@ pub struct Workspace {
     revision: u64,
     pub(super) tabs: Vec<Page>,
     pub(super) preview: Option<Page>,
-    source: bool,
     full: bool,
     zoom: f32,
 }
@@ -223,6 +222,9 @@ impl Scan {
     }
 }
 impl Workspace {
+    pub fn pin_edit(&mut self) {
+        self.preview = None
+    }
     fn mode(&self) -> &'static str {
         if self.branch { "branch" } else { "working" }
     }
@@ -334,7 +336,6 @@ impl State {
         f.video_full = false;
         f.annotate = false;
         f.full = false;
-        f.source = false;
         f.zoom = 1.;
         if refresh {
             self.load_tree(true)
@@ -369,6 +370,14 @@ impl State {
             move |api| preview::load(api, &dir, &path, diff, mode, full),
             |s, res| {
                 s.panel.revision += 1;
+                if let Ok(Document::Text(draft)) = res {
+                    if let Some(Page::Document(path, false)) = &s.panel.page {
+                        s.edits
+                            .start(s.panel.files.directory.clone(), path.clone(), *draft);
+                        s.panel.data = None;
+                    }
+                    return;
+                }
                 s.panel.data = Some(res.map(|doc| Content::Document(Box::new(doc))));
                 if let Some(Document::Video(player)) = s.document() {
                     player.set_waker(s.wake.clone());
@@ -738,7 +747,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
         .grow(1.)
         .child(bar)
         .child(el().h(1.).w_full().fill(t.hover));
-    main = main.child(if s.edits.active() {
+    main = main.child(if s.edits.active() && s.edits.markdown().is_none() {
         crate::editor::view(s, t)
     } else if matches!(s.panel.page, Some(Page::Document(..))) {
         match &s.panel.data {
