@@ -108,9 +108,9 @@ impl Theme {
         } else {
             mix(bg, ac, 0.12)
         });
-        theme.selected = theme.ink.alpha(0.1);
-        theme.hover = theme.ink.alpha(0.065);
-        theme.border = theme.ink.alpha(0.14);
+        theme.selected = theme.ink.alpha(if dark { 0.022 } else { 0.19 });
+        theme.hover = theme.ink.alpha(if dark { 0.012 } else { 0.13 });
+        theme.border = theme.ink.alpha(if dark { 0.035 } else { 0.25 });
         theme
     }
     pub fn presets(dark: bool) -> &'static [(&'static str, [u32; 11])] {
@@ -146,9 +146,9 @@ impl Theme {
             accent,
             user,
             glaze,
-            border: ink.alpha(0.14),
-            hover: ink.alpha(0.065),
-            selected: ink.alpha(0.1),
+            border: ink.alpha(if dark { 0.035 } else { 0.25 }),
+            hover: ink.alpha(if dark { 0.012 } else { 0.13 }),
+            selected: ink.alpha(if dark { 0.022 } else { 0.19 }),
             shadow: Self::new(dark).shadow,
         }
     }
@@ -164,9 +164,9 @@ impl Theme {
             ink,
             secondary: pair(0x48484a, 0xb0b0b3),
             muted: pair(0x666667, 0x828285),
-            border: ink.alpha(if dark { 0.156 } else { 0.117 }),
-            selected: ink.alpha(if dark { 0.1 } else { 0.083 }),
-            hover: ink.alpha(if dark { 0.068 } else { 0.053 }),
+            border: ink.alpha(if dark { 0.032 } else { 0.215 }),
+            selected: ink.alpha(if dark { 0.022 } else { 0.157 }),
+            hover: ink.alpha(if dark { 0.012 } else { 0.103 }),
             success: pair(0x1e7a3a, 0x5fd47f),
             error: pair(0xc0392b, 0xff7b72),
             accent: pair(0x2464c0, 0x356fcd),

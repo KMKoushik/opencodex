@@ -88,9 +88,13 @@ thread at startup, also useful with `--snap`.
   without ending the shell. Closing a terminal tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
   Mouse reporting and graphical terminal protocols are not implemented.
-- The browser accepts HTTP(S) addresses. Canvas previews use saved data without
-  writes, server calls or task actions. These two WebKit surfaces require a live
-  macOS window; `--snap` can show the controls and canvas source instead.
+- Browser tabs accept HTTP(S) addresses, development servers and searches.
+  Each thread keeps up to 12 tabs. Recent views retain navigation history;
+  the workspace file stores URLs and the selected tab, not cookies. Comment
+  on a page to mark elements or regions and attach them to the next prompt.
+  Canvas previews use saved data. For scripted `--snap` runs, opt in with
+  `OPENCODEX_RUNE_WEBKIT_SNAP=1` to include WebKit page content. This runs the
+  page in a never-shown host and reads only its view through WebKit.
 - Settings opens a full-page navigation view. ⌘/ shows the shortcuts generated
   from the web command catalog. Appearance follows macOS by default. Change
   light and dark presets, palette seeds, contrast and chat text size individually.

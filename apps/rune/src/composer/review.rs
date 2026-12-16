@@ -10,6 +10,13 @@ pub struct Comment {
     text: String,
 }
 impl Comment {
+    pub fn page(url: &str) -> Self {
+        Self {
+            label: url.to_owned(),
+            source: format!("page {url}"),
+            ..Default::default()
+        }
+    }
     fn group(&self) -> usize {
         if self.file {
             0
@@ -144,6 +151,53 @@ pub fn selectable(view: El, target: Comment) -> El {
         )
 }
 impl State {
+    pub fn page_comment(
+        &mut self,
+        url: &str,
+        title: &str,
+        quote: String,
+        comment: &str,
+        image: Option<Vec<u8>>,
+        tx: &mut Tx,
+    ) {
+        if comment.trim().is_empty()
+            || comment.encode_utf16().count() > 8000
+            || self.drafts.review.is_some()
+        {
+            return;
+        }
+        let kind = if url.starts_with("canvas:") {
+            "canvas"
+        } else {
+            "page"
+        };
+        let suffix = if title.is_empty() {
+            String::new()
+        } else {
+            format!(" (\"{title}\")")
+        };
+        let attached = image.is_some_and(|png| self.drafts.current.attach_page(png));
+        let image_note = if attached {
+            ", shown in the attached screenshot"
+        } else {
+            ""
+        };
+        let target = Comment {
+            label: if title.is_empty() { url } else { title }.into(),
+            source: format!("{kind} {url}{suffix}{image_note}"),
+            file: false,
+            quote,
+            text: comment.into(),
+        };
+        self.drafts.review = Some(Review::new(target, true));
+        self.save_review(tx);
+        if attached && let Some(r) = &mut self.drafts.review {
+            self.drafts.current.files.pop();
+            r.target
+                .source
+                .truncate(r.target.source.len() - image_note.len());
+        }
+    }
     pub fn side_quote(&mut self, quote: String) {
         let d = &mut self.drafts.current;
         d.editor

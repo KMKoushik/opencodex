@@ -59,10 +59,10 @@
 ││   └────────────────────────────────────────────────────────────────┘     │            └──────────────────────────┘
 ││                                                                          │
 ││   ┌────────────── NATIVE DESKTOP / apps/rune (DEV) ───────────────┐      │
-││   │ Rune + Ghostty VT; local workspace.json: drafts + prefs       │      │            ┌──── OPENCODE SQLITE ─────┐
+││   │ Rune + Ghostty VT; workspace.json: drafts, prefs, tabs        │      │            ┌──── OPENCODE SQLITE ─────┐
 │└───┤ Node /api; PTY via WS; SSE → UI + macOS notifications         │      │            │                          │
 │    │ Pipe EOF → child exits; attached gateway stays running        │      └───────────▶│  Read-only local search  │
-└───▶│ Browser → HTTP(S); read-only canvas → sandboxed frame         │                   │  + active usage sign-ins │
+└───▶│ HTTP(S) tabs → draft marks; sandboxed canvas preview          │                   │  + active usage sign-ins │
      └───────────────────────────────────────────────────────────────┘                   └──────────────────────────┘
 
 

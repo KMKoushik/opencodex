@@ -113,10 +113,10 @@
       "color": "#7bb8ff",
       "align": "left",
       "lines": [
-        "Rune + Ghostty VT; local workspace.json: drafts + prefs",
+        "Rune + Ghostty VT; workspace.json: drafts, prefs, tabs",
         "Node /api; PTY via WS; SSE → UI + macOS notifications",
         "Pipe EOF → child exits; attached gateway stays running",
-        "Browser → HTTP(S); read-only canvas → sandboxed frame"
+        "HTTP(S) tabs → draft marks; sandboxed canvas preview"
       ]
     },
     {

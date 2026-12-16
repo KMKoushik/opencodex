@@ -35,6 +35,7 @@ struct State {
     future: Vec<(usize, Option<Thread>)>,
     edits: editor::Edits,
     browser: Option<browser::Browser>,
+    pages: browser::Pages,
     terminal: terminal::Drawer,
     panel: workbench::Panel,
     panel_read: rune::Latest<Update>,
@@ -83,6 +84,7 @@ impl State {
             hero: Pixels::from_rgba(hw, hh, hbytes),
             edits: Default::default(),
             browser: None,
+            pages: Default::default(),
             terminal: Default::default(),
             panel: Default::default(),
             panel_read: Default::default(),
@@ -295,9 +297,7 @@ impl State {
     }
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
         let mut changed = self.poll_terminal(tx);
-        if let Some(browser) = &mut self.browser {
-            changed |= browser.poll(tx, self.wake.clone())
-        }
+        changed |= self.poll_browser(tx);
         for update in [
             self.snapshot.take(),
             self.sidebar.live_read.take(),
@@ -665,6 +665,8 @@ fn main() {
             s.session_link(url);
         })
         .font_smoothing(rune::FontSmoothing::Off)
+        // Linear compositing preserves sRGB image samples on the pinned Metal renderer.
+        .srgb_blend(false)
         .titlebar(rune::Titlebar::new(40.))
         .chrome(rune::Chrome {
             full_size_content: true,

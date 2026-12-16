@@ -607,6 +607,9 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
     if s.session_link(url) {
         return;
     }
+    if crate::browser::local(url) {
+        return s.browse(url);
+    }
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         if !s.headless
             && let Err(e) = tx.open_url(url)

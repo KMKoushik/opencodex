@@ -42,6 +42,8 @@ struct SavedDraft {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    browser: Vec<crate::browser::Layout>,
     prefs: Preferences,
     drafts: Vec<SavedDraft>,
     models: Vec<(String, Model)>,
@@ -122,6 +124,7 @@ impl State {
             }
         };
         self.prefs = saved.prefs;
+        self.pages.restore(saved.browser);
         self.hidden = self.prefs.sidebar_hidden;
         self.drafts.variants = saved.variants;
         self.drafts.project_models = saved.models;
@@ -166,6 +169,7 @@ impl State {
         let mut prefs = self.prefs.clone();
         prefs.sidebar_hidden = self.hidden;
         Snapshot {
+            browser: self.pages.saved(self.browser.as_ref()),
             prefs,
             models: drafts.project_models.clone(),
             variants: drafts.variants.clone(),
@@ -190,6 +194,7 @@ impl State {
         }
     }
     pub fn persist(&mut self, tx: &mut Tx) {
+        self.store.dirty |= std::mem::take(&mut self.pages.dirty);
         if self.store.writer.is_none() {
             return;
         }

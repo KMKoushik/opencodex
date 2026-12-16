@@ -1,5 +1,5 @@
 //! Only browser content and explicit canvas previews use a native child view.
-//! No IPC, cookies or privileged bridge shared with the application.
+//! Browser tabs have no IPC. User-initiated annotations run in an isolated world.
 use crate::{
     State,
     api::{Api, Result},
@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 use wry::{Rect, WebView, WebViewBuilder, dpi::LogicalSize};
+mod tabs;
+pub use tabs::{Layout, Pages, local, panel};
 
 pub struct Canvas {
     frame: String,
@@ -70,13 +72,23 @@ impl Canvas {
 }
 #[derive(Default)]
 pub struct Browser {
+    tabs: tabs::Tabs,
+    url: String,
+    title: String,
+    updates: Arc<Mutex<tabs::Pending>>,
+    annotating: bool,
+    loading: bool,
     web: Option<WebView>,
     host: Option<NativeView>,
+    offscreen: Option<opencodex_webkit::Offscreen>,
+    snap: bool,
+    frame: Option<rune::Pixels>,
+    step: usize,
+    review_id: u64,
     canvas: Option<Canvas>,
     bounds: Option<Rect>,
     address: TextEdit,
     error: Option<String>,
-    location: Arc<Mutex<Option<String>>>,
     dark: bool,
 }
 fn allowed(input: &str) -> bool {
@@ -92,11 +104,13 @@ impl Browser {
         Self {
             canvas,
             host: (!headless).then(NativeView::new),
+            snap: headless && std::env::var("OPENCODEX_RUNE_WEBKIT_SNAP").as_deref() == Ok("1"),
             ..Self::default()
         }
     }
     fn build(&self, wake: rune::Waker) -> wry::Result<WebView> {
         let mut builder = WebViewBuilder::new()
+            .with_focused(false)
             .with_bounds(self.bounds.unwrap())
             .with_incognito(true)
             .with_download_started_handler(|_, _| false)
@@ -108,23 +122,63 @@ impl Browser {
                 .with_initialization_script(canvas.script(self.dark))
                 .with_url(&canvas.frame)
         } else {
-            let location = self.location.clone();
+            let updates = self.updates.clone();
+            let titles = self.updates.clone();
+            let new_tab = self.updates.clone();
+            let changed = wake.clone();
+            let opened = wake.clone();
+            if !self.url.is_empty() {
+                builder = builder.with_url(&self.url)
+            }
             builder
-                .with_navigation_handler(|u| allowed(&u))
+                .with_navigation_handler(|u| allowed(&u) && u.len() <= 8192)
                 .with_back_forward_navigation_gestures(true)
-                .with_on_page_load_handler(move |_, u| {
-                    if allowed(&u) {
-                        *location.lock().unwrap() = Some(u);
+                .with_new_window_req_handler(move |url, _| {
+                    if allowed(&url) && url.len() <= 8192 {
+                        new_tab.lock().unwrap().open = Some(url);
+                        opened()
+                    }
+                    wry::NewWindowResponse::Deny
+                })
+                .with_document_title_changed_handler(move |title| {
+                    titles.lock().unwrap().title = Some(title.chars().take(256).collect());
+                    changed()
+                })
+                .with_on_page_load_handler(move |event, u| {
+                    if allowed(&u) && u.len() <= 8192 {
+                        updates.lock().unwrap().location =
+                            Some((u, matches!(event, wry::PageLoadEvent::Started)));
                         wake()
                     }
                 })
         };
+        if let Some(host) = &self.offscreen {
+            return builder.build_as_child(host);
+        }
         builder.build_as_child(self.host.as_ref().unwrap())
     }
     pub fn poll(&mut self, tx: &mut Tx, wake: rune::Waker) -> bool {
-        let Some(host) = &self.host else { return false };
+        if self.snap
+            && let Some(bounds) = self.bounds
+        {
+            let size = bounds.size.to_logical::<f64>(1.);
+            let host = self
+                .offscreen
+                .get_or_insert_with(|| opencodex_webkit::Offscreen::new(size.width, size.height));
+            host.step();
+            tx.wake_after(Duration::from_millis(12));
+            self.step += 1;
+            if self.step % 12 == 4
+                && let Some(web) = &self.web
+            {
+                let updates = self.updates.clone();
+                opencodex_webkit::snapshot(web, None, move |png| {
+                    updates.lock().unwrap().frame = png
+                })
+            }
+        }
         if self.web.is_none() && self.bounds.is_some() && self.error.is_none() {
-            if !host.in_window() {
+            if !self.snap && self.host.as_ref().is_none_or(|host| !host.in_window()) {
                 tx.wake_after(Duration::from_millis(30));
                 return false;
             }
@@ -134,117 +188,59 @@ impl Browser {
             }
             return true;
         }
-        if let Some(url) = self.location.lock().unwrap().take() {
-            self.address = TextEdit::new(url);
-            return true;
-        }
         false
-    }
-    fn navigate(&mut self) {
-        let input = self.address.text.trim();
-        let url = if input.contains("://") {
-            input.to_owned()
-        } else {
-            format!("https://{input}")
-        };
-        if !allowed(&url) {
-            self.error = Some("Enter an HTTP or HTTPS address.".into());
-            return;
-        }
-        if let Some(web) = &self.web {
-            self.error = web.load_url(&url).err().map(|e| e.to_string())
-        }
     }
 }
 pub fn view(s: &State, t: Theme) -> El {
     let b = s.browser.as_ref().unwrap();
-    let mut out = col().w_full().h(0.).grow(1.).gap(8.);
+    let mut out = col().w_full().h(0.).grow(1.);
     if b.canvas.is_none() {
-        let mut bar = row().w_full().center_y().gap(4.);
-        for (key, name, action) in [
-            (
-                "previous",
-                "‹",
-                WebView::go_back as fn(&WebView) -> wry::Result<()>,
-            ),
-            ("next", "›", WebView::go_forward),
-            ("refresh-page", "↻", WebView::reload),
-        ] {
-            bar = bar.child(
-                t.button(key, key)
-                    .child(label(name, 16., 500., t.ink))
-                    .on_press(move |s: &mut State| {
-                        if let Some(b) = &mut s.browser
-                            && let Some(web) = &b.web
-                        {
-                            b.error = action(web).err().map(|e| e.to_string())
-                        }
-                    }),
-            );
+        out = out.child(tabs::toolbar(b, t));
+        out = out.child(el().h(1.).w_full().fill(t.border));
+        if b.url.is_empty() {
+            return out.child(tabs::empty(b, t));
         }
-        let go = |s: &mut State, _: &mut Tx| {
-            if let Some(b) = &mut s.browser {
-                b.navigate()
-            }
-        };
-        out = out.child(
-            bar.child(
-                text_input(&b.address, TextStyle::new(13., 400.))
-                    .key("address")
-                    .w(0.)
-                    .grow(1.)
-                    .h(30.)
-                    .px(8.)
-                    .fill(t.under)
-                    .radius(8.)
-                    .color(t.ink)
-                    .placeholder("Enter URL", t.muted)
-                    .on_edit(|s: &mut State| &mut s.browser.as_mut().unwrap().address)
-                    .on_submit(go),
-            )
-            .child(
-                t.button("go", "Go")
-                    .child(label("Go", 13., 500., t.ink))
-                    .on_press(go),
-            ),
-        );
     } else {
         out = out.child(label("Read-only preview", 12., 450., t.muted))
     }
     if let Some(e) = &b.error {
         out = out.child(label(e, 13., 450., t.error).wrap())
     }
-    let Some(host) = &b.host else {
+    if b.host.is_none() && !b.snap {
         return out.child(label(
             "WebKit requires an interactive window.",
             13.,
             450.,
             t.muted,
         ));
-    };
+    }
     let dark = t.dark;
-    out.child(
-        el().key("web-content")
-            .w_full()
-            .h(0.)
-            .grow(1.)
-            .native_view(host)
-            .on_layout_tx(move |s: &mut State, [_, _, w, h], tx| {
-                if let Some(b) = &mut s.browser {
-                    let rect = Rect {
-                        size: LogicalSize::new(w as f64, h as f64).into(),
-                        ..Default::default()
-                    };
-                    b.bounds = Some(rect);
-                    b.dark = dark;
-                    if let Some(web) = &b.web {
-                        if let Err(e) = web.set_bounds(rect) {
-                            b.error = Some(e.to_string())
-                        }
-                    } else {
-                        tx.wake_after(Duration::from_millis(16))
-                    }
+    let mut slot = el()
+        .key(format!("web-content-{}", b.tabs.selected))
+        .w_full()
+        .h(0.)
+        .grow(1.);
+    if let Some(host) = &b.host {
+        slot = slot.native_view(host)
+    }
+    if let Some(frame) = &b.frame {
+        slot = slot.pixels_fit(frame, rune::SurfaceFit::Fit)
+    }
+    out.child(slot.on_layout_tx(move |s: &mut State, [_, _, w, h], tx| {
+        if let Some(b) = &mut s.browser {
+            let rect = Rect {
+                size: LogicalSize::new(w as f64, h as f64).into(),
+                ..Default::default()
+            };
+            b.bounds = Some(rect);
+            b.dark = dark;
+            if let Some(web) = &b.web {
+                if let Err(e) = web.set_bounds(rect) {
+                    b.error = Some(e.to_string())
                 }
-            }),
-    )
+            } else {
+                tx.wake_after(Duration::from_millis(16))
+            }
+        }
+    }))
 }

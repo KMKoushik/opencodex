@@ -1,5 +1,6 @@
 // Use the same pinned Hugeicons geometry as the React client, compiled into Rune.
 import { createRequire } from 'node:module';
+import { buildSync } from 'esbuild';
 import { writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { presets } from '../web/src/features/theme/presets.ts';
 import { deriveTokens } from '../web/src/features/theme/theme.ts';
@@ -7,9 +8,18 @@ import { commands, shortcutLabel } from '../web/src/features/shortcuts/commands.
 const icons = createRequire(new URL('../web/package.json', import.meta.url))(
   '@hugeicons/core-free-icons',
 );
+buildSync({
+  entryPoints: ['../../packages/canvas/src/annotation-overlay.ts'],
+  outfile: process.argv[2] + '/annotation.js',
+  format: 'iife',
+  globalName: 'overlay',
+  minify: true,
+  bundle: true,
+});
 const names =
   `Folder01 FolderOpen Search01 Settings01 DashboardSpeed01 CheckList GridView PencilEdit02
-ArrowLeft02 ArrowRight02 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeftClose PanelRightOpen
+ArrowLeft02 ArrowRight02 ArrowLeft01 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeftClose PanelRightOpen
+MaximizeScreen MinimizeScreen CommentAdd01 LinkSquare02
 Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet
 FileEdit Bot BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal
 Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch

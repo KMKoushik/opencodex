@@ -1,6 +1,7 @@
 use std::{env, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=icons.mjs");
+    println!("cargo:rerun-if-changed=../../packages/canvas/src/annotation-overlay.ts");
     println!("cargo:rerun-if-changed=../web/src/features/chat/provider-logos");
     println!("cargo:rerun-if-changed=../web/src/features/theme");
     println!("cargo:rerun-if-changed=../web/src/features/shortcuts/commands.ts");

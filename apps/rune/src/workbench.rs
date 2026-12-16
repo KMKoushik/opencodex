@@ -75,7 +75,10 @@ impl Panel {
         matches!(self.page, Some(Page::Document(..)))
     }
     pub fn expanded(&self) -> bool {
-        self.files.expanded_panel && self.page.as_ref().is_some_and(Page::workspace)
+        self.files.expanded_panel
+            && self.page.as_ref().is_some_and(|page| {
+                page.workspace() || matches!(page, Page::Browser | Page::Canvas(..))
+            })
     }
     pub fn popup(&self) -> bool {
         self.page == Some(Page::Actions) || self.details()
@@ -299,7 +302,7 @@ impl State {
         }
         self.panel.notice = None;
         self.edits.hide();
-        self.browser = None;
+        self.park_browser();
         self.panel_read.cancel();
         self.panel.page = None;
         self.panel.data = None;
@@ -353,7 +356,7 @@ impl State {
             return;
         }
         if page == Page::Browser {
-            self.browser = Some(crate::browser::Browser::new(self.headless, None));
+            self.restore_browser();
             return;
         }
         if let Page::Canvas(id, _) = page {
@@ -720,6 +723,9 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
     let page = s.panel.page.as_ref().unwrap();
     if page.workspace() {
         return files::view(s, t, width);
+    }
+    if *page == Page::Browser {
+        return crate::browser::panel(s, t, width);
     }
     let mut bar = row().w_full().h(40.).gap(6.).center_y();
     if let Some(back) = page.back() {

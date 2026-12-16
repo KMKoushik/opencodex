@@ -1915,6 +1915,7 @@ dependencies = [
  "form_urlencoded",
  "ghostty-vt",
  "iana-time-zone",
+ "opencodex-webkit",
  "qrcode",
  "quick-xml",
  "rune",
@@ -1928,6 +1929,19 @@ dependencies = [
  "url",
  "wry",
  "zip",
+]
+
+[[package]]
+name = "opencodex-webkit"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "raw-window-handle",
+ "wry",
 ]
 
 [[package]]

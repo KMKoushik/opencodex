@@ -88,6 +88,18 @@ impl Attachment {
     }
 }
 impl Draft {
+    pub(super) fn attach_page(&mut self, bytes: Vec<u8>) -> bool {
+        if bytes.len() > 10 * MIB {
+            return false;
+        }
+        let count = self.files.len();
+        self.add(vec![Attachment {
+            name: format!("page-{}.png", count + 1),
+            mime: "image/png".into(),
+            bytes: bytes.into(),
+        }]);
+        self.files.len() > count
+    }
     fn add(&mut self, files: Vec<Attachment>) {
         if self.files.len() + files.len() > 100 {
             self.error = Some("Attach up to 100 files per message.".into());

@@ -25,6 +25,7 @@ tungstenite = "0.28"
 form_urlencoded = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+opencodex-webkit = { path = "webkit" }
 rustix = { version = "1", features = ["event"] }
 wry = { version = "0.58", default-features = false }
 url = "2"
