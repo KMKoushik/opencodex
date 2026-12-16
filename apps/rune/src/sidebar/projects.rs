@@ -26,7 +26,7 @@ impl Icons {
         self.pixels.remove(&i);
     }
 }
-fn bitmap(src: &str) -> Option<rune::Pixels> {
+pub(crate) fn bitmap(src: &str) -> Option<rune::Pixels> {
     use base64::prelude::*;
     let bytes = if let Some(data) = src.strip_prefix("data:image/") {
         let (_, raw) = data.split_once(";base64,")?;

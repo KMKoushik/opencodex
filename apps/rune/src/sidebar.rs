@@ -256,7 +256,7 @@ impl Sidebar {
             return el()
                 .size(size, size)
                 .radius(size * 0.25)
-                .pixels_fit(pixels, rune::SurfaceFit::Fit);
+                .pixels_fit(pixels, rune::SurfaceFit::Fill);
         }
         let fallback = Self::initial(
             p.title(),
@@ -274,7 +274,7 @@ impl Sidebar {
                 }
             })
     }
-    fn initial(name: &str, size: f32, color: rune::Color) -> El {
+    pub(crate) fn initial(name: &str, size: f32, color: rune::Color) -> El {
         let initial = name
             .trim()
             .chars()

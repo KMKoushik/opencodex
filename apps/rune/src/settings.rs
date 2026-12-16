@@ -1002,8 +1002,10 @@ pub fn view(s: &State, t: Theme, space: f32, height: f32, root: El) -> El {
         header = header.child(usage::tabs(s, t))
     }
     out = out.child(header);
-    if let Some(e) = &s.settings.error {
-        out = out.child(note(t, e).color(t.error))
+    if let Some(e) = &s.settings.error
+        && !s.settings.projects.dialog_open()
+    {
+        out = out.child(note(t, e).key("settings-error").color(t.error))
     }
     out = match section {
         "appearance" => appearance(s, t, out),

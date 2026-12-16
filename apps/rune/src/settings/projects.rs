@@ -18,10 +18,14 @@ pub(super) struct Projects {
     remove: Option<usize>,
     name: TextEdit,
     url: TextEdit,
-    uploaded: Option<String>,
-    color: usize,
+    icon: String,
+    preview: Option<rune::Pixels>,
+    color: String,
 }
 impl Projects {
+    pub(super) fn dialog_open(&self) -> bool {
+        self.edit.is_some() || self.trees.is_some()
+    }
     pub fn dismiss(&mut self) -> bool {
         self.edit.take().is_some() || self.trees.take().is_some() || self.menu.take().is_some()
     }
@@ -88,12 +92,11 @@ impl State {
         q.edit = Some(i);
         q.name = TextEdit::new(p.title());
         let value = p.icon["override"].as_str().unwrap_or_default();
-        q.uploaded = value.starts_with("data:").then(|| value.to_owned());
-        q.url = TextEdit::new(if q.uploaded.is_some() { "" } else { value });
-        q.color = COLORS
-            .iter()
-            .position(|v| p.icon["color"] == v.0)
-            .unwrap_or_default();
+        q.icon = value.into();
+        q.preview = None;
+        q.url = TextEdit::new(if value.starts_with("http") { value } else { "" });
+        q.color = p.icon["color"].as_str().unwrap_or_default().into();
+        self.settings.error = None;
     }
     fn trees(&mut self, i: usize, remove: Option<String>) {
         if self.settings.busy {
@@ -140,7 +143,12 @@ impl State {
         }
         let p = &self.sidebar.projects[i];
         let path = format!("/projects/{}", p.id);
-        let input = json!({"name":q.name.text.trim(),"icon":{"color":COLORS[q.color].0,"override":q.uploaded.as_deref().unwrap_or(q.url.text.trim())}});
+        let mut input = json!({"name":q.name.text.trim()});
+        if p.icon["color"].as_str().unwrap_or_default() != q.color
+            || p.icon["override"].as_str().unwrap_or_default() != q.icon
+        {
+            input["icon"] = json!({"color":q.color,"override":q.icon});
+        }
         self.settings.busy = true;
         let version = self.settings.version;
         self.request(
@@ -159,6 +167,67 @@ impl State {
                     }
                     Err(e) if version == s.settings.version => s.settings.error = Some(e),
                     _ => {}
+                }
+            },
+        )
+    }
+    fn clear_project_icon(&mut self) {
+        let q = &mut self.settings.projects;
+        q.icon.clear();
+        q.preview = None;
+        q.url = Default::default();
+        self.settings.error = None;
+    }
+    fn remote_icon(&mut self, favicon: bool) {
+        let raw = self.settings.projects.url.text.trim();
+        if raw.is_empty() || self.settings.busy {
+            return;
+        }
+        let Ok(mut url) = url::Url::parse(raw) else {
+            self.settings.error = Some("Enter a full URL, including https://.".into());
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            self.settings.error =
+                Some("Use an HTTP or HTTPS URL without embedded credentials.".into());
+            return;
+        }
+        if favicon {
+            url.set_path("/favicon.ico");
+            url.set_query(None);
+            url.set_fragment(None)
+        }
+        if url.as_str().len() > 4096 {
+            self.settings.error = Some("Use a URL shorter than 4,096 characters.".into());
+            return;
+        }
+        let version = self.settings.version;
+        self.settings.busy = true;
+        self.settings.error = None;
+        let error = if favicon {
+            "No favicon could be loaded at /favicon.ico. Try a direct image URL or upload an icon."
+        } else {
+            "The image could not be loaded. Check the URL or upload an icon."
+        };
+        self.work(
+            move || {
+                let pixels = crate::sidebar::projects::bitmap(url.as_str()).ok_or(error)?;
+                Ok((url.to_string(), pixels))
+            },
+            move |s, r| {
+                if s.settings.version != version {
+                    return;
+                }
+                s.settings.busy = false;
+                match r {
+                    Ok((icon, pixels)) => {
+                        s.settings.projects.icon = icon;
+                        s.settings.projects.preview = Some(pixels);
+                    }
+                    Err(e) => s.settings.error = Some(e),
                 }
             },
         )
@@ -183,12 +252,20 @@ impl State {
                 if bytes.len() > 10_485_760 {
                     return Err("Choose an image up to 10 MiB.".into());
                 }
+                if !(bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    || bytes.starts_with(b"\xff\xd8\xff")
+                    || bytes.starts_with(b"GIF87a")
+                    || bytes.starts_with(b"GIF89a")
+                    || bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+                {
+                    return Err("Choose a PNG, JPEG, WebP, or GIF image.".into());
+                }
                 let rgba = rune::raster_rgba_cover(&bytes, 128, Default::default())
                     .map_err(|e| e.to_string())?;
                 let png = rune::encode_png_rgba8(128, 128, &rgba).map_err(|e| e.to_string())?;
-                Ok(format!(
-                    "data:image/png;base64,{}",
-                    BASE64_STANDARD.encode(png)
+                Ok((
+                    format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png)),
+                    rune::Pixels::from_rgba(128, 128, rgba),
                 ))
             },
             move |s, r| {
@@ -200,8 +277,9 @@ impl State {
                     return;
                 }
                 match r {
-                    Ok(uri) => {
-                        s.settings.projects.uploaded = Some(uri);
+                    Ok((uri, pixels)) => {
+                        s.settings.projects.icon = uri;
+                        s.settings.projects.preview = Some(pixels);
                         s.settings.projects.url = Default::default();
                         s.settings.error = None
                     }
@@ -214,36 +292,76 @@ impl State {
 pub(super) fn overlay(s: &State, t: Theme, h: f32) -> Option<El> {
     let q = &s.settings.projects;
     let mut out = if let Some(i) = q.edit {
-        let mut colors = row().w_full().gap(8.);
-        for (n, (name, c)) in COLORS.into_iter().enumerate() {
+        let p = &s.sidebar.projects[i];
+        let title = if q.name.text.trim().is_empty() {
+            p.title()
+        } else {
+            q.name.text.trim()
+        };
+        let (color, fill) = COLORS
+            .into_iter()
+            .find(|(id, _)| *id == q.color)
+            .unwrap_or(COLORS[0]);
+        let preview = if let Some(pixels) = &q.preview {
+            rune::el()
+                .size(48., 48.)
+                .radius(10.)
+                .pixels_fit(pixels, rune::SurfaceFit::Fill)
+        } else if !q.icon.is_empty()
+            || q.color.is_empty() && p.icon["url"].is_string() && p.icon["override"].is_null()
+        {
+            s.sidebar.icon(i, t, 48.)
+        } else {
+            crate::sidebar::Sidebar::initial(title, 48., rune::Color::srgb(fill))
+        };
+        let mut colors = row().w_full().gap(4.);
+        for (name, c) in COLORS {
             let mut b = t
                 .button(&format!("color-{name}"), name)
-                .size(30., 30.)
-                .radius(15.)
-                .fill(rune::Color::srgb(c));
-            if n == q.color {
-                b = b.border(2., t.ink)
+                .size(36., 36.)
+                .px(0.)
+                .center()
+                .disabled(s.settings.busy)
+                .child(crate::sidebar::Sidebar::initial(
+                    title,
+                    22.,
+                    rune::Color::srgb(c),
+                ));
+            if name == color {
+                b = b.fill(t.selected)
             }
-            colors = colors.child(b.on_press(move |s: &mut State| s.settings.projects.color = n))
+            colors = colors.child(b.on_press(move |s: &mut State| {
+                s.clear_project_icon();
+                s.settings.projects.color = name.into()
+            }))
         }
         let input = |edit: &TextEdit, key: &str| {
             text_input(edit, TextStyle::new(13., 400.))
                 .key(key.to_owned())
                 .label(key.to_owned())
                 .w_full()
-                .h(34.)
+                .h(36.)
+                .disabled(s.settings.busy)
                 .px(10.)
                 .color(t.ink)
                 .fill(t.hover)
                 .border(1., t.border)
                 .radius(8.)
         };
+        let enabled = !s.settings.busy && !q.url.text.trim().is_empty();
         dialog(t, "Edit project", h)
+            .gap(15.)
             .max_w(440.)
+            .key("project-editor")
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
             .on_drop_files(State::upload_icon)
             .child(label("Project name", 13., 500., t.ink))
             .child(
                 input(&q.name, "project-name")
+                    .input_budget(rune::InputBudget::utf16(256))
+                    .on_submit(|s: &mut State, _| s.save_project())
                     .on_edit(|s: &mut State| &mut s.settings.projects.name),
             )
             .child(
@@ -251,42 +369,17 @@ pub(super) fn overlay(s: &State, t: Theme, h: f32) -> Option<El> {
                     .w_full()
                     .gap(12.)
                     .center_y()
-                    .child(
-                        row()
-                            .size(48., 48.)
-                            .radius(8.)
-                            .center()
-                            .fill(rune::Color::srgb(COLORS[q.color].1))
-                            .child(label(
-                                &q.name
-                                    .text
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('?')
-                                    .to_uppercase()
-                                    .to_string(),
-                                22.,
-                                600.,
-                                rune::Color::srgb(0xffffff),
-                            )),
-                    )
+                    .child(preview.key("project-icon-preview"))
                     .child(
                         col()
+                            .items_start()
                             .w(0.)
                             .grow(1.)
                             .gap(4.)
                             .child(
-                                button(
-                                    t,
-                                    "upload-icon",
-                                    if q.uploaded.is_some() {
-                                        "Replace icon"
-                                    } else {
-                                        "Upload icon"
-                                    },
-                                )
-                                .on_press(
-                                    |s: &mut State, tx: &mut Tx| {
+                                button(t, "upload-icon", "Upload icon")
+                                    .disabled(s.settings.busy)
+                                    .on_press(|s: &mut State, tx: &mut Tx| {
                                         if s.headless {
                                             return;
                                         }
@@ -297,31 +390,44 @@ pub(super) fn overlay(s: &State, t: Theme, h: f32) -> Option<El> {
                                                 _ => {}
                                             }
                                         })
-                                    },
-                                ),
+                                    }),
                             )
                             .child(note(t, "Images are cropped to a square.")),
-                    ),
+                    )
+                    .child(if q.icon.is_empty() {
+                        rune::el().key("no-icon")
+                    } else {
+                        t.button("remove-icon", "Remove icon")
+                            .disabled(s.settings.busy)
+                            .child(label("Remove icon", 13., 500., t.ink))
+                            .on_press(State::clear_project_icon)
+                    }),
             )
             .child(label("Website or icon URL", 13., 500., t.ink))
             .child(
                 input(&q.url, "project-url")
                     .placeholder("https://example.com", t.muted)
+                    .input_budget(rune::InputBudget::utf16(4096))
                     .on_edit(|s: &mut State| &mut s.settings.projects.url)
-                    .on_input_change(|s: &mut State, _| s.settings.projects.uploaded = None),
+                    .on_input_change(|s: &mut State, _| s.settings.error = None)
+                    .on_submit(|s: &mut State, _| s.remote_icon(true)),
             )
             .child(
-                button(t, "favicon", "Use favicon").on_press(|s: &mut State| {
-                    let edit = &mut s.settings.projects.url;
-                    if let Ok(mut url) = url::Url::parse(edit.text.trim())
-                        && matches!(url.scheme(), "https" | "http")
-                    {
-                        url.set_path("/favicon.ico");
-                        url.set_query(None);
-                        url.set_fragment(None);
-                        *edit = TextEdit::new(url.to_string())
-                    }
-                }),
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .child(
+                        button(t, "favicon", "Use favicon")
+                            .disabled(!enabled)
+                            .opacity(if enabled { 1. } else { 0.45 })
+                            .on_press(|s: &mut State| s.remote_icon(true)),
+                    )
+                    .child(
+                        button(t, "icon-url", "Use image URL")
+                            .disabled(!enabled)
+                            .opacity(if enabled { 1. } else { 0.45 })
+                            .on_press(|s: &mut State| s.remote_icon(false)),
+                    ),
             )
             .child(note(
                 t,
@@ -368,7 +474,7 @@ pub(super) fn overlay(s: &State, t: Theme, h: f32) -> Option<El> {
         d
     };
     if let Some(e) = &s.settings.error {
-        out = out.child(note(t, e).color(t.error))
+        out = out.child(note(t, e).key("project-error").color(t.error))
     }
     let mut actions =
         row()
@@ -384,7 +490,14 @@ pub(super) fn overlay(s: &State, t: Theme, h: f32) -> Option<El> {
                 }),
             );
     if q.edit.is_some() {
-        actions = actions.child(button(t, "save-project", "Save").on_press(State::save_project))
+        actions = actions.child(
+            t.button("save-project", "Save")
+                .disabled(s.settings.busy)
+                .fill(t.ink)
+                .hover_fill(t.ink)
+                .child(label("Save", 13., 500., t.surface))
+                .on_press(State::save_project),
+        )
     }
     Some(out.child(actions))
 }

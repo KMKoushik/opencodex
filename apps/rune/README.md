@@ -96,7 +96,9 @@ thread at startup, also useful with `--snap`.
   closed ones. Opening a folder validates it on the gateway host. Folders
   can be reopened before OpenCode assigns an ID. Settings registers a
   project on Add or when editing its metadata or instructions. Historical
-  identities for one directory share a sidebar row. Project images load as they enter view; failed URL icons
+  identities for one directory share a sidebar row. Preview a website favicon,
+  load an image URL or drop an image to crop a 128px icon before saving.
+  Project images load as they enter view; failed URL icons
   fall back to the project's initial.
 - New threads have starter prompts. For Git projects, choose **Local** or
   **New worktree** below the composer and search for a starting branch.
