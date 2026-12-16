@@ -415,6 +415,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     };
     let compact = space - panel_width < 320. || s.panel.expanded();
     let mut root = row().w_full().h_full().fill(t.surface);
+    if term {
+        root = root.on_paste(State::paste_terminal)
+    }
     let mut bar = row()
         .h(40.)
         .w_full()

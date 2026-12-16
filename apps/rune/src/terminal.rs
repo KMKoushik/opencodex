@@ -7,6 +7,7 @@ use rune::{El, Key, ScrollSpec, TextStyle, Tx, Waker, col, el, row, text};
 mod graphics;
 mod pointer;
 mod screen;
+mod transport;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use screen::{CH, CW, Screen};
 use std::{
@@ -36,19 +37,33 @@ struct Frame {
     copy: Option<ghostty_vt::error::Result<Option<String>>>,
 }
 type Mailbox = Arc<Mutex<Frame>>;
+type ByteCount = Arc<std::sync::atomic::AtomicUsize>;
+struct Paste {
+    bytes: Vec<u8>,
+    queued: ByteCount,
+}
+impl Drop for Paste {
+    fn drop(&mut self) {
+        self.queued
+            .fetch_sub(self.bytes.len(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
 enum Input {
+    Reconnect,
     Select(pointer::Select),
     Copy,
     Pointer(pointer::Report),
     Text(String),
     Key(key::Key, key::Mods),
-    Paste(String),
+    Paste(Paste),
     Resize(u16, u16),
     Scroll(usize),
 }
 pub struct Session {
     pointer: pointer::Pointer,
     input: SyncSender<Input>,
+    queued_paste: ByteCount,
+    warning: Option<&'static str>,
     notify: UnixStream,
     mailbox: Mailbox,
     screen: Screen,
@@ -68,7 +83,7 @@ impl Session {
         let out = mailbox.clone();
         let origin = api.origin.clone();
         let url = format!(
-            "ws://{}/api/terminals/{id}/connect?{}&cursor=0",
+            "ws://{}/api/terminals/{id}/connect?{}",
             &origin[7..],
             query(dir)
         );
@@ -84,6 +99,8 @@ impl Session {
         Ok(Self {
             pointer: Default::default(),
             input,
+            queued_paste: Default::default(),
+            warning: None,
             notify,
             mailbox,
             screen: Default::default(),
@@ -99,8 +116,11 @@ impl Session {
         let frame = std::mem::take(&mut *self.mailbox.lock().unwrap());
         let changed = frame.screen.is_some() || frame.status.is_some() || frame.copy.is_some();
         match frame.copy {
-            Some(Ok(Some(text))) => tx.copy(text),
-            Some(Err(_)) => self.status = "Cannot copy selection · try a smaller range".into(),
+            Some(Ok(Some(text))) => {
+                self.warning = None;
+                tx.copy(text)
+            }
+            Some(Err(_)) => self.warning = Some("Cannot copy selection · try a smaller range"),
             _ => {}
         }
         if let Some(screen) = frame.screen {
@@ -117,8 +137,9 @@ impl Session {
     }
     fn send(&mut self, input: Input) {
         if self.input.try_send(input).is_err() {
-            self.status = "Terminal input unavailable".into()
+            self.warning = Some("Terminal input unavailable")
         } else {
+            self.warning = None;
             let _ = self.notify.write(&[1]);
         }
     }
@@ -131,21 +152,7 @@ fn run(
     out: &Mailbox,
     wake: &Waker,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut request = url.into_client_request()?;
-    request.headers_mut().insert("Origin", origin.parse()?);
-    let socket = TcpStream::connect(&origin[7..])?;
-    socket.set_nodelay(true)?;
-    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let (mut ws, _) = tungstenite::client::client_with_config(
-        request,
-        socket,
-        Some(
-            tungstenite::protocol::WebSocketConfig::default()
-                .max_message_size(Some(4 * 1024 * 1024)),
-        ),
-    )?;
-    ws.get_ref().set_nonblocking(true)?;
+    let mut link = transport::Transport::new(origin, url, out, wake);
     let mut vt = Terminal::new(Options {
         cols: 80,
         rows: 24,
@@ -160,7 +167,6 @@ fn run(
     let mut event = key::Event::new()?;
     let mut mouse = pointer::Encoder::new()?;
     let mut distance = 0;
-    let mut replay = true;
     let mut dirty = false;
     let mut last = Instant::now();
     let mut first = true;
@@ -169,6 +175,10 @@ fn run(
             match input.try_recv() {
                 Ok(input) => {
                     let data = match input {
+                        Input::Reconnect => {
+                            link.reconnect();
+                            continue;
+                        }
                         Input::Select(op) => {
                             // A stale cell can leave the grid during resize.
                             if op.apply(&vt).is_ok() {
@@ -196,19 +206,17 @@ fn run(
                             first = true;
                             continue;
                         }
+                        _ if !link.live() => continue,
                         Input::Text(s) => s,
                         Input::Pointer(report) => {
                             let data = mouse.encode(&vt, report)?;
-                            if !data.is_empty() && !replay {
-                                ws.send(Message::Text(data.into()))?
-                            }
+                            link.send(&data);
                             continue;
                         }
-                        Input::Paste(s) => {
-                            let mut bytes = s.into_bytes();
-                            let mut buf = vec![0; bytes.len() + 16];
+                        Input::Paste(mut paste) => {
+                            let mut buf = vec![0; paste.bytes.len() + 16];
                             let len = ghostty_vt::paste::encode(
-                                &mut bytes,
+                                &mut paste.bytes,
                                 vt.mode(Mode::BRACKETED_PASTE)?,
                                 &mut buf,
                             )?;
@@ -232,58 +240,18 @@ fn run(
                             vt.set_selection(None)?;
                             dirty = true;
                         }
-                        let mut rest = data.as_str();
-                        while !rest.is_empty() {
-                            let n = rest.floor_char_boundary(64 * 1024);
-                            ws.send(Message::Text(rest[..n].into()))?;
-                            rest = &rest[n..]
-                        }
+                        link.send(&data)
                     }
                 }
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    let _ = ws.close(None);
-                    return Ok(());
-                }
+                Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
-        let mut idle = false;
-        match ws.read() {
-            Ok(Message::Text(data)) => {
-                vt.vt_write(data.as_bytes());
-                for ev in vt.events() {
-                    if !replay && let Event::PtyWrite(bytes) = ev {
-                        ws.send(Message::Text(
-                            String::from_utf8_lossy(&bytes).into_owned().into(),
-                        ))?;
-                    }
-                }
-                dirty = true;
-            }
-            Ok(Message::Binary(meta)) if meta.first() == Some(&0) => {
-                if !serde_json::from_slice::<serde_json::Value>(&meta[1..])?["cursor"].is_u64() {
-                    return Err("Invalid terminal cursor".into());
-                }
-                replay = false;
-                dirty = true;
-                out.lock().unwrap().status = Some(String::new());
-                wake()
-            }
-            Ok(Message::Close(_)) => return Ok(()),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                idle = true
-            }
-            Err(e) => return Err(e.into()),
-        }
+        let read = link.read(&mut vt);
+        dirty |= matches!(read, transport::ReadState::Paint);
         dirty |= animate.is_some_and(|at| Instant::now() >= at);
-        if dirty && (first && !replay || last.elapsed() >= Duration::from_millis(16)) {
-            first = replay;
+        if dirty && (first && link.live() || last.elapsed() >= Duration::from_millis(16)) {
+            first = !link.live();
             let history = vt.scrollback_rows()?;
             vt.scroll_viewport(if distance == 0 {
                 ScrollViewport::Bottom
@@ -303,26 +271,15 @@ fn run(
             dirty = false;
             last = Instant::now();
         }
-        if idle {
+        if matches!(read, transport::ReadState::Idle) {
             // Sleep until the PTY, keyboard or pending paint needs work.
             // Closing the panel also closes notify and wakes this reader.
-            let mut fds = [
-                PollFd::new(ws.get_ref(), PollFlags::IN),
-                PollFd::new(&listener, PollFlags::IN),
-            ];
             let timeout = if dirty {
                 Some(Duration::from_millis(16).saturating_sub(last.elapsed()))
             } else {
                 animate.map(|at| at.saturating_duration_since(Instant::now()))
-            }
-            .and_then(|wait| Timespec::try_from(wait).ok());
-            match poll(&mut fds, timeout.as_ref()) {
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
-                Ok(_) => {}
-            }
-            if !fds[1].revents().is_empty() && listener.read(&mut [0; 256])? == 0 {
-                let _ = ws.close(None);
+            };
+            if !link.wait(&mut listener, timeout)? {
                 return Ok(());
             }
         }
@@ -333,6 +290,8 @@ struct Tab {
     id: String,
     cwd: String,
     status: String,
+    #[serde(rename = "exitCode")]
+    exit_code: Option<i32>,
 }
 #[derive(Default)]
 pub struct Drawer {
@@ -350,6 +309,33 @@ pub struct Drawer {
     error: Option<String>,
 }
 impl State {
+    // Rune routes non-field pastes to the window root, not to a focused
+    // descendant. Recheck focus when the asynchronous clipboard read lands.
+    pub fn paste_terminal(&mut self, v: &str, tx: &mut Tx) {
+        if v.is_empty() || tx.focused() != Some("terminal") {
+            return;
+        }
+        let Some(session) = &mut self.terminal.session else {
+            return;
+        };
+        if !session.status.is_empty() {
+            return;
+        }
+        let queued = session.queued_paste.clone();
+        if v.len()
+            .saturating_add(queued.load(std::sync::atomic::Ordering::Relaxed))
+            > 1024 * 1024
+        {
+            session.warning = Some("Paste up to 1 MiB at a time.");
+            return;
+        }
+        queued.fetch_add(v.len(), std::sync::atomic::Ordering::Relaxed);
+        session.send(Input::Paste(Paste {
+            bytes: v.as_bytes().to_vec(),
+            queued,
+        }));
+        tx.scroll_to_bottom_instant("terminal")
+    }
     pub fn hide_terminal(&mut self) {
         let d = &mut self.terminal;
         d.due = None;
@@ -755,19 +741,71 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
                 ),
         );
     };
-    let mut toolbar = row()
+    let tab = &d.tabs[d.active];
+    let status = if tab.status == "exited" {
+        tab.exit_code
+            .map_or_else(|| "Exited".into(), |n| format!("Exited ({n})"))
+    } else {
+        session.status.clone()
+    };
+    let disconnected = status.starts_with("Disconnected");
+    let toolbar = row()
         .h(34.)
         .w_full()
         .center_y()
         .px(12.)
         .gap(8.)
         .child(label(&d.tabs[d.active].cwd, 11., 400., t.muted).grow(1.))
-        .child(label(&session.status, 11., 400., t.muted));
-    if session.status.starts_with("Disconnected") {
-        toolbar = toolbar.child(
-            t.button("reconnect", "Reconnect")
-                .child(label("Reconnect", 12., 500., t.ink))
-                .on_press(|s: &mut State| s.select_terminal(s.terminal.active)),
+        .child(label(
+            if disconnected {
+                "Disconnected"
+            } else {
+                &status
+            },
+            11.,
+            400.,
+            t.muted,
+        ));
+    out = out.child(toolbar);
+    if let Some(message) = session.warning {
+        out = out.child(
+            label(message, 12., 400., t.error)
+                .key("terminal-warning")
+                .px(12.)
+                .py(8.),
+        )
+    }
+    if disconnected {
+        out = out.child(
+            row()
+                .w_full()
+                .h(44.)
+                .px(12.)
+                .gap(8.)
+                .center_y()
+                .child(
+                    label(
+                        "Terminal connection lost. Reconnect to continue.",
+                        13.,
+                        400.,
+                        t.error,
+                    )
+                    .help(status),
+                )
+                .child(
+                    t.button("reconnect", "Reconnect")
+                        .child(label("Reconnect", 12., 500., t.ink))
+                        .on_press(|s: &mut State| {
+                            if let Some(session) = &mut s.terminal.session
+                                && session.input.try_send(Input::Reconnect).is_ok()
+                            {
+                                let _ = session.notify.write(&[1]);
+                                s.terminal.focus = true
+                            } else {
+                                s.select_terminal(s.terminal.active)
+                            }
+                        }),
+                ),
         )
     }
     let scroll = session.scroll.clone();
@@ -802,20 +840,10 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
             }
         })
         .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal", false))
-        .on_paste(|s: &mut State, v, tx| {
-            if v.len() > 1024 * 1024 {
-                s.terminal.error = Some("Paste up to 1 MiB at a time.".into());
-                return;
-            }
-            if let Some(session) = &mut s.terminal.session {
-                session.send(Input::Paste(v.to_owned()));
-                tx.scroll_to_bottom_instant("terminal")
-            }
-        })
         .on_key(State::terminal_key)
         .child(session.screen.view(t));
     let viewport = pointer::handlers(viewport, session.screen.pointer);
-    out.child(toolbar).child(
+    out.child(
         col()
             .key(format!("viewport-{}", d.tabs[d.active].id))
             .w_full()
