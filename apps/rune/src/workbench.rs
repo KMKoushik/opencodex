@@ -11,7 +11,7 @@ mod files;
 mod layout;
 pub use canvases::delete_dialog;
 pub use files::FileEvents;
-pub use files::diff::Patch;
+pub use files::inline::Patch;
 pub use files::preview::code_line;
 pub use layout::Layout;
 
@@ -295,6 +295,7 @@ impl State {
     pub fn close_panel(&mut self) {
         if self.panel.page.as_ref().is_some_and(Page::workspace) {
             self.stream.files.clear();
+            self.panel.files.review = Default::default();
         }
         if matches!(self.panel.page, Some(Page::Children(_))) {
             self.children.hide();

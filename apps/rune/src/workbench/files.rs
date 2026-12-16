@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(super) mod diff;
+pub(super) mod inline;
 pub(super) mod preview;
 pub(super) use preview::Document;
 
@@ -74,7 +75,7 @@ pub struct Workspace {
     revision: u64,
     pub(super) tabs: Vec<Page>,
     pub(super) preview: Option<Page>,
-    full: bool,
+    pub(super) review: diff::Review,
     zoom: f32,
 }
 #[derive(Clone)]
@@ -156,10 +157,9 @@ impl Scan {
         let mut paths = Vec::new();
         if self.changes {
             let mut seen = BTreeSet::new();
+            let filter = self.filter.to_lowercase();
             for (path, status) in &stats.files {
-                if !self.filter.is_empty()
-                    && !path.to_lowercase().contains(&self.filter.to_lowercase())
-                {
+                if !filter.is_empty() && !path.to_lowercase().contains(&filter) {
                     continue;
                 }
                 let mut hidden = false;
@@ -169,6 +169,7 @@ impl Scan {
                     if seen.insert(prefix) {
                         let mut folder = Entry::new(prefix.into(), true);
                         folder.open = open;
+                        folder.status = "•";
                         paths.push(folder);
                     }
                     if !open {
@@ -182,6 +183,15 @@ impl Scan {
                     paths.push(entry);
                 }
             }
+            // Compare one component at a time, with each directory immediately
+            // followed by its descendants and ahead of its sibling files.
+            fn parts(e: &Entry) -> impl Iterator<Item = (bool, &str)> {
+                e.path
+                    .split('/')
+                    .enumerate()
+                    .map(move |(i, name)| (i == e.depth && !e.folder, name))
+            }
+            paths.sort_unstable_by(|a, b| parts(a).cmp(parts(b)));
         } else if !self.filter.is_empty() {
             for item in list(api, "/workspace/files", &[dir, ("query", &self.filter)])? {
                 let mut entry = Entry::new(string(&item, "path")?, item["type"] == "directory");
@@ -419,7 +429,7 @@ impl State {
         f.compact_tree = !matches!(page, Page::Document(..));
         f.video_full = false;
         f.annotate = false;
-        f.full = false;
+        f.review = Default::default();
         f.zoom = 1.;
         if refresh {
             self.load_tree(true)
@@ -448,17 +458,23 @@ impl State {
             return;
         };
         let f = &self.panel.files;
-        let (dir, mode, full) = (f.directory.clone(), f.mode(), f.full);
+        let (dir, mode, split) = (f.directory.clone(), f.mode(), self.prefs.diff_split);
         let version = self.edits.visible_version().map(str::to_owned);
         self.latest(
             |s| &s.panel_read,
-            move |api| preview::load(api, &dir, &path, diff, mode, full),
+            move |api| preview::load(api, &dir, &path, diff, mode, split),
             move |s, res| {
                 if s.edits.saving() || s.edits.visible_version() != version.as_deref() {
                     s.stream.files.changed(None, None);
                     return;
                 }
                 s.panel.revision += 1;
+                if let Ok(Document::Diff(prepared)) = res {
+                    s.panel.files.review.adopt(*prepared, s.prefs.diff_split);
+                    s.sync_diff_annotations();
+                    s.panel.data = None;
+                    return;
+                }
                 if let Ok(Document::Text(draft)) = res {
                     if let Some(Page::Document(path, false)) = &s.panel.page {
                         s.edits
@@ -547,10 +563,15 @@ fn tree_row(s: &State, t: Theme, n: usize) -> El {
     let color = match entry.status {
         "A" => t.success,
         "D" => t.error,
+        "M" | "•" => t.warning,
         _ => t.muted,
     };
     b.child(symbol(icon, 14., t.secondary))
-        .child(label(name, 12., 400., t.ink).w(0.).grow(1.))
+        .child(
+            label(name, 12.5, 400., if active { t.ink } else { t.secondary })
+                .w(0.)
+                .grow(1.),
+        )
         .child(label(entry.status, 11., 500., color))
         .on_press(move |s: &mut State| s.tree_press(n, false))
         .on_double_press(move |s: &mut State| s.tree_press(n, true))
@@ -696,12 +717,17 @@ fn header(s: &State, t: Theme) -> El {
     }
     for (i, page) in f.tabs.iter().enumerate() {
         let name = page.title().rsplit('/').next().unwrap_or_default();
+        let name = if matches!(page, Page::Document(_, true)) {
+            format!("{name} diff")
+        } else {
+            name.into()
+        };
         let active = Some(page) == s.panel.page.as_ref();
         let mut tab = row().h(28.).radius(7.).center_y();
         if active {
             tab = tab.fill(t.hover)
         }
-        let mut title = label(name, 12., 400., t.ink).max_w(142.);
+        let mut title = label(&name, 12., 400., t.ink).max_w(142.);
         if f.preview.as_ref() == Some(page) {
             title = title.font(TextStyle::new(12., 400.).italic())
         }
@@ -912,7 +938,9 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
                 t.muted,
             ))
     });
-    if let Some(editor) = crate::composer::review::file_editor(s, t) {
+    if !f.review.inline_editor()
+        && let Some(editor) = crate::composer::review::file_editor(s, t)
+    {
         main = main.child(editor)
     }
     let mut body = row().w_full().h(0.).grow(1.);

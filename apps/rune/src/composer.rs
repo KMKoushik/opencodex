@@ -530,6 +530,7 @@ impl State {
                 }
                 if s.drafts.key == id {
                     if accepted {
+                        s.sync_diff_annotations();
                         s.background_work();
                         s.load_inbox();
                     }

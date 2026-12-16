@@ -3,13 +3,39 @@ use rune::{Cx, Key, KeyEvent, PopupItem, el, text};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Comment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<DiffAnchor>,
     label: String,
     source: String,
     file: bool,
     quote: String,
     text: String,
 }
+#[derive(Clone, Serialize, Deserialize)]
+struct DiffAnchor {
+    directory: String,
+    mode: String,
+    signature: u64,
+    old: bool,
+    line: u32,
+}
 impl Comment {
+    pub fn anchored(
+        mut self,
+        dir: &str,
+        mode: &str,
+        signature: u64,
+        at: rune_kit::diff::LineRef,
+    ) -> Self {
+        self.anchor = Some(DiffAnchor {
+            directory: dir.into(),
+            mode: mode.into(),
+            signature,
+            old: at.side == rune_kit::diff::Side::Old,
+            line: at.line,
+        });
+        self
+    }
     pub fn page(url: &str) -> Self {
         Self {
             label: url.to_owned(),
@@ -193,6 +219,7 @@ impl State {
             ""
         };
         let target = Comment {
+            anchor: None,
             label: if title.is_empty() { url } else { title }.into(),
             source: format!("{kind} {url}{suffix}{image_note}"),
             file: false,
@@ -218,6 +245,7 @@ impl State {
     }
     pub fn comment(&mut self, target: Comment, tx: &mut Tx) {
         self.drafts.review = Some(Review::new(target, true));
+        self.sync_diff_annotations();
         tx.focus_when_shown("review-editor", false)
     }
     fn edit_review(&mut self, tx: &mut Tx) {
@@ -228,6 +256,8 @@ impl State {
     }
     fn dismiss_review(&mut self, tx: &mut Tx) {
         self.drafts.review = None;
+        self.clear_diff_selection();
+        self.sync_diff_annotations();
         tx.clear_text_selection()
     }
     fn save_review(&mut self, tx: &mut Tx) {
@@ -297,7 +327,10 @@ impl State {
     }
 }
 fn docked(s: &State, r: &Review) -> bool {
-    r.editor.is_some() && r.target.file && r.index.is_none() && s.panel.file_active()
+    r.editor.is_some()
+        && r.target.file
+        && (r.index.is_none() || s.has_inline_diff_editor())
+        && s.panel.file_active()
 }
 pub fn file_editor(s: &State, t: Theme) -> Option<El> {
     let r = s.drafts.review.as_ref()?;
@@ -534,15 +567,7 @@ pub(super) fn chips(s: &State, t: Theme) -> El {
                                 .w(0.)
                                 .grow(1.),
                         )
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            let Some(c) = s.drafts.current.comments.get(i) else {
-                                return;
-                            };
-                            let mut review = Review::new(c.clone(), true);
-                            review.index = Some(i);
-                            s.drafts.review = Some(review);
-                            tx.focus_when_shown("review-editor", false)
-                        }),
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.edit_comment(i, tx)),
                 )
                 .child(
                     t.icon(
@@ -550,15 +575,122 @@ pub(super) fn chips(s: &State, t: Theme) -> El {
                         "Remove comment",
                         &glyph::Cancel01,
                     )
-                    .on_press(move |s: &mut State| {
-                        let draft = &mut s.drafts.current;
-                        if i < draft.comments.len() {
-                            draft.comments.remove(i);
-                            draft.revision += 1
-                        }
-                    }),
+                    .on_press(move |s: &mut State| s.remove_comment(i)),
                 ),
         )
     }
     col().w_full().gap(5.).child(out).child(groups)
+}
+
+impl State {
+    fn remove_comment(&mut self, i: usize) {
+        let draft = &mut self.drafts.current;
+        if i >= draft.comments.len() {
+            return;
+        }
+        draft.comments.remove(i);
+        draft.revision += 1;
+        if let Some(r) = &mut self.drafts.review
+            && let Some(index) = r.index
+        {
+            match index.cmp(&i) {
+                std::cmp::Ordering::Equal => self.drafts.review = None,
+                std::cmp::Ordering::Greater => r.index = Some(index - 1),
+                _ => {}
+            }
+        }
+        self.sync_diff_annotations()
+    }
+    fn edit_comment(&mut self, i: usize, tx: &mut Tx) {
+        let Some(c) = self.drafts.current.comments.get(i) else {
+            return;
+        };
+        let mut review = Review::new(c.clone(), true);
+        review.index = Some(i);
+        self.drafts.review = Some(review);
+        self.sync_diff_annotations();
+        tx.focus_when_shown("review-editor", false)
+    }
+}
+pub fn diff_annotations(
+    s: &State,
+    dir: &str,
+    mode: &str,
+    signature: u64,
+) -> Vec<rune_kit::diff::Annotation> {
+    use rune_kit::diff::{Annotation, LineRef, Side};
+    let annotation = |c: &Comment, id: String| {
+        let a = c.anchor.as_ref()?;
+        (a.directory == dir && a.mode == mode && a.signature == signature).then(|| {
+            Annotation::new(
+                0,
+                LineRef::new(if a.old { Side::Old } else { Side::New }, a.line),
+                id,
+            )
+        })
+    };
+    let mut annotations = s
+        .drafts
+        .current
+        .comments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| annotation(c, i.to_string()))
+        .collect::<Vec<_>>();
+    if let Some(r) = &s.drafts.review
+        && r.editor.is_some()
+        && let Some(pending) = annotation(&r.target, "pending".into())
+    {
+        if let Some(i) = r.index {
+            let id = i.to_string();
+            annotations.retain(|n| n.id != id);
+        }
+        annotations.push(pending)
+    }
+    annotations
+}
+pub fn diff_annotation(s: &State, t: Theme, id: &str) -> El {
+    if id == "pending" {
+        return file_editor(s, t).unwrap_or_else(el);
+    }
+    let Some((i, c)) = id
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| Some((i, s.drafts.current.comments.get(i)?)))
+    else {
+        return el();
+    };
+    col().w_full().padding(8.).child(
+        row()
+            .w_full()
+            .center_y()
+            .radius(8.)
+            .fill(t.elevated)
+            .child(
+                col()
+                    .w(0.)
+                    .grow(1.)
+                    .padding(10.)
+                    .gap(5.)
+                    .child(label(&c.label, 11., 450., t.muted))
+                    .child(
+                        text(c.text.clone())
+                            .font(TextStyle::new(13., 400.).lh(19.))
+                            .color(t.ink)
+                            .w_full()
+                            .wrap_anywhere(),
+                    )
+                    .key(format!("diff-note-{i}"))
+                    .label("Edit review comment")
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.edit_comment(i, tx)),
+            )
+            .child(
+                t.icon(
+                    &format!("diff-remove-{i}"),
+                    "Remove comment",
+                    &glyph::Cancel01,
+                )
+                .on_press(move |s: &mut State| s.remove_comment(i)),
+            ),
+    )
 }

@@ -8,7 +8,7 @@ use rune_kit::{
 
 pub enum Document {
     Text(Box<crate::editor::Draft>),
-    Diff(diff::Patch),
+    Diff(Box<diff::Prepared>),
     Directory(Vec<(String, bool)>),
     Image(Pixels),
     Pdf {
@@ -82,15 +82,12 @@ pub fn load(
     path: &str,
     diff: bool,
     mode: &str,
-    full: bool,
+    split: bool,
 ) -> Result<Document> {
     let mut params = vec![("directory", dir), ("path", path)];
     if diff {
         params.push(("mode", mode));
-        if full {
-            params.push(("full", "1"))
-        }
-        return diff::Patch::parse(&api.get("/workspace/diff", &params)?, full).map(Document::Diff);
+        return diff::prepare(api.get("/workspace/diff", &params)?, split).map(Document::Diff);
     }
     let v: Value = api.get("/workspace/file", &params)?;
     match v["kind"].as_str() {
@@ -141,7 +138,7 @@ pub fn load(
     }
 }
 impl State {
-    fn edit_document(&mut self) {
+    pub(super) fn edit_document(&mut self) {
         let Some(Page::Document(path, diff)) = self.panel.page.clone() else {
             return;
         };
@@ -179,6 +176,9 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
     if s.edits.active() {
         return crate::editor::toolbar(s, t, bar);
     }
+    if s.panel.files.review.loaded() {
+        return diff::toolbar(s, t, bar);
+    }
     if let Some(Page::Document(path, diff)) = &s.panel.page {
         let f = &s.panel.files;
         let target =
@@ -189,60 +189,31 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| s.comment(target.clone(), tx)),
         )
     }
-    match s.document() {
-        Some(Document::Diff(_)) => {
-            for (n, title) in ["Unified", "Split"].iter().enumerate() {
-                let mut b = t
-                    .icon(
-                        &format!("diff-{n}"),
-                        title,
-                        if n == 0 {
-                            &glyph::LeftToRightListBullet
-                        } else {
-                            &glyph::PanelRightOpen
-                        },
-                    )
-                    .size(26., 26.);
-                if s.prefs.diff_split == (n == 1) {
-                    b = b.fill(t.hover)
-                }
-                bar = bar.child(b.on_press(move |s: &mut State| {
-                    s.prefs.diff_split = n == 1;
-                    s.panel.revision += 1
-                }))
-            }
+    if let Some(doc @ (Document::Image(_) | Document::Pdf { .. })) = s.document() {
+        if let Document::Pdf { index, count, .. } = doc {
+            bar = bar
+                .child(
+                    t.icon("prev-page", "Previous page", &glyph::ArrowLeft02)
+                        .on_press(|s: &mut State| s.next_pdf(false)),
+                )
+                .child(label(&format!("{} / {count}", index + 1), 12., 400., t.ink))
+                .child(
+                    t.icon("next-page", "Next page", &glyph::ArrowRight02)
+                        .on_press(|s: &mut State| s.next_pdf(true)),
+                )
+        }
+        for (key, value, step) in [("smaller", "−", -0.25), ("larger", "+", 0.25)] {
             bar = bar.child(
-                t.icon("edit", "Edit file", &glyph::PencilEdit02)
-                    .on_press(State::edit_document),
+                t.button(key, value)
+                    .size(24., 26.)
+                    .center()
+                    .px(0.)
+                    .child(label(value, 15., 500., t.ink))
+                    .on_press(move |s: &mut State| {
+                        s.panel.files.zoom = (s.panel.files.zoom + step).clamp(0.25, 4.)
+                    }),
             )
         }
-        Some(doc @ (Document::Image(_) | Document::Pdf { .. })) => {
-            if let Document::Pdf { index, count, .. } = doc {
-                bar = bar
-                    .child(
-                        t.icon("prev-page", "Previous page", &glyph::ArrowLeft02)
-                            .on_press(|s: &mut State| s.next_pdf(false)),
-                    )
-                    .child(label(&format!("{} / {count}", index + 1), 12., 400., t.ink))
-                    .child(
-                        t.icon("next-page", "Next page", &glyph::ArrowRight02)
-                            .on_press(|s: &mut State| s.next_pdf(true)),
-                    )
-            }
-            for (key, value, step) in [("smaller", "−", -0.25), ("larger", "+", 0.25)] {
-                bar = bar.child(
-                    t.button(key, value)
-                        .size(24., 26.)
-                        .center()
-                        .px(0.)
-                        .child(label(value, 15., 500., t.ink))
-                        .on_press(move |s: &mut State| {
-                            s.panel.files.zoom = (s.panel.files.zoom + step).clamp(0.25, 4.)
-                        }),
-                )
-            }
-        }
-        _ => {}
     }
     bar
 }
@@ -331,6 +302,9 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
     s.show(Page::Document(segments.join("/"), false))
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
+    if s.panel.files.review.loaded() {
+        return diff::view(s, t);
+    }
     if let Some(src) = s.edits.markdown() {
         let pad = if width > 380. { 32. } else { 16. };
         return col()
@@ -365,8 +339,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     };
     let path = s.panel.page.as_ref().unwrap().title();
     match doc {
-        Document::Text(_) => unreachable!(),
-        Document::Diff(patch) => patch.view(s, t, path),
+        Document::Text(_) | Document::Diff(_) => unreachable!(),
         Document::Directory(entries) => list_view(s, entries.len(), move |s, i| {
             let Some(Document::Directory(entries)) = s.document() else {
                 return col();

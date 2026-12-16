@@ -95,7 +95,10 @@ thread at startup, also useful with `--snap`.
   contents from the gateway.
 - Files and Changes have a resizable, filterable folder tree. Single-click to
   preview, double-click to keep a tab. Review working or base-branch changes
-  in unified or split view, expand unchanged lines, switch Markdown to source,
+  in unified or split view. Expand gaps separately, up to 20 lines at a time.
+  Select lines in either gutter and use the comment button to attach a review
+  to the draft. Click a note in the diff to edit it, or × to remove it.
+  Switch Markdown to source,
   zoom images, page PDFs, play video in-window or read DOCX paragraph text.
   Video, PDF and large image streaming require the gateway's local-file support.
   Text files open directly in Rune Kit’s code editor up to the gateway’s 2 MiB

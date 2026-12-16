@@ -77,7 +77,7 @@ impl Tool {
             }
             budget -= raw.len();
             let path = file["file"].as_str().unwrap_or(target);
-            match crate::workbench::Patch::parse(file, false) {
+            match crate::workbench::Patch::parse(file) {
                 Ok(patch) => tool.changes.push((path.into(), Arc::new(patch))),
                 Err(e) => tool.notice = Some(e),
             }
