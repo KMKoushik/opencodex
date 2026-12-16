@@ -649,7 +649,7 @@ fn main() {
         if s.app_key(e) {
             return true;
         }
-        if s.canvas_key(e, tx) {
+        if s.browser_key(e, tx) || s.canvas_key(e, tx) {
             return true;
         }
         if s.sidebar_key(e, tx) {

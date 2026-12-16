@@ -102,6 +102,31 @@ impl Api {
                 .send_json(body),
         )
     }
+    pub fn page(&self, directory: &str, path: &str) -> Result<(String, Vec<u8>)> {
+        let mut res = self
+            .agent
+            .get(format!("{}/api/workspace/page", self.origin))
+            .query("directory", directory)
+            .query("path", path)
+            .call()
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("Preview failed: {}", res.status()));
+        }
+        let mime = res
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let data = res
+            .body_mut()
+            .with_config()
+            .limit(32 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
+        Ok((mime, data))
+    }
     pub fn media(&self, directory: &str, path: &str) -> Result<Vec<u8>> {
         let mut res = self
             .agent

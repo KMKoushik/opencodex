@@ -94,7 +94,10 @@ thread at startup, also useful with `--snap`.
   without ending the shell. Closing a terminal tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
   Mouse reporting and graphical terminal protocols are not implemented.
-- Browser tabs accept HTTP(S) addresses, development servers and searches.
+- Browser tabs accept HTTP(S) addresses, development servers, searches and
+  local HTML links. Local pages require gateway local-file support. Resources
+  are scoped to the page’s folder and limited to 32 MiB each. ⌘L focuses the
+  address, ⌘T opens a tab and ⌘W closes it.
   Each thread keeps up to 12 tabs. Recent views retain navigation history;
   the workspace file stores URLs and the selected tab, not cookies. Comment
   on a page to mark elements or regions and attach them to the next prompt.

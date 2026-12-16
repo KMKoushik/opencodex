@@ -347,6 +347,18 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
     if s.session_link(url) {
         return;
     }
+    if crate::browser::local(url) {
+        return s.browse(url);
+    }
+    if let Some(Page::Document(path, _)) = &s.panel.page
+        && let Some(dir) = s.directory()
+        && let Some(folder) = std::path::Path::new(dir).join(path).parent()
+        && let Some(link) = folder
+            .to_str()
+            .and_then(|p| crate::browser::html_link(p, url))
+    {
+        return s.browse(&link);
+    }
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         if !s.headless
             && let Err(e) = tx.open_url(url)

@@ -619,6 +619,12 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
     if crate::browser::local(url) {
         return s.browse(url);
     }
+    if let Some(file) = s
+        .directory()
+        .and_then(|dir| crate::browser::html_link(dir, url))
+    {
+        return s.browse(&file);
+    }
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         if !s.headless
             && let Err(e) = tx.open_url(url)

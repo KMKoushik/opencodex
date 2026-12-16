@@ -29,6 +29,7 @@ opencodex-webkit = { path = "webkit" }
 rustix = { version = "1", features = ["event"] }
 wry = { version = "0.58", default-features = false }
 url = "2"
+getrandom = "0.4"
 
 [patch.crates-io]
 wgpu = { git = "https://github.com/anomalyco/rune", rev = "5ceff9cc8bf3e7cce1610986cfce0f14e1dee549" }

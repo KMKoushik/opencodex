@@ -13,12 +13,15 @@ use std::{
 };
 use wry::{Rect, WebView, WebViewBuilder, dpi::LogicalSize};
 mod canvas;
+mod files;
 mod tabs;
 pub use canvas::{Canvas, canvas};
+pub use files::html_link;
 pub use tabs::{Layout, Pages, local, panel};
 
 #[derive(Default)]
 pub struct Browser {
+    files: files::Local,
     tabs: tabs::Tabs,
     url: String,
     title: String,
@@ -74,7 +77,7 @@ impl Browser {
             ..Self::default()
         }
     }
-    fn build(&mut self, wake: rune::Waker) -> wry::Result<WebView> {
+    fn build(&mut self, wake: rune::Waker, api: &Api) -> wry::Result<WebView> {
         let mut builder = WebViewBuilder::new()
             .with_focused(false)
             .with_bounds(self.bounds.unwrap())
@@ -89,11 +92,14 @@ impl Browser {
             let new_tab = self.updates.clone();
             let changed = wake.clone();
             let opened = wake.clone();
-            if !self.url.is_empty() {
-                builder = builder.with_url(&self.url)
+            let navigation = self.files.clone_grants();
+            let locations = navigation.clone();
+            builder = self.files.protocol(builder, api.clone());
+            if let Some(url) = self.files.destination(&self.url) {
+                builder = builder.with_url(url)
             }
             builder
-                .with_navigation_handler(|u| allowed(&u) && u.len() <= 8192)
+                .with_navigation_handler(move |u| files::display(&navigation, &u).is_some())
                 .with_back_forward_navigation_gestures(true)
                 .with_new_window_req_handler(move |url, _| {
                     if allowed(&url) && url.len() <= 8192 {
@@ -107,9 +113,10 @@ impl Browser {
                     changed()
                 })
                 .with_on_page_load_handler(move |event, u| {
-                    if allowed(&u) && u.len() <= 8192 {
+                    if let Some(url) = files::display(&locations, &u) {
+                        let local = url.starts_with("file:").then_some(u);
                         updates.lock().unwrap().location =
-                            Some((u, matches!(event, wry::PageLoadEvent::Started)));
+                            Some((url, matches!(event, wry::PageLoadEvent::Started), local));
                         wake()
                     }
                 })
@@ -119,7 +126,10 @@ impl Browser {
         }
         builder.build_as_child(self.host.as_ref().unwrap())
     }
-    pub fn poll(&mut self, tx: &mut Tx, wake: rune::Waker) -> bool {
+    pub fn poll(&mut self, tx: &mut Tx, wake: rune::Waker, api: &Api) -> bool {
+        if self.poll_local(api, &wake) {
+            return true;
+        }
         if self.snap
             && let Some(bounds) = self.bounds
         {
@@ -144,7 +154,7 @@ impl Browser {
                 tx.wake_after(Duration::from_millis(30));
                 return false;
             }
-            match self.build(wake) {
+            match self.build(wake, api) {
                 Ok(web) => self.web = Some(web),
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -162,9 +172,41 @@ pub fn view(s: &State, t: Theme) -> El {
         if b.url.is_empty() {
             return out.child(tabs::empty(b, t));
         }
+        if let Some(e) = &b.error {
+            return out.child(
+                col()
+                    .w_full()
+                    .h(0.)
+                    .grow(1.)
+                    .center()
+                    .gap(10.)
+                    .padding(24.)
+                    .child(label("This page could not be loaded", 14., 500., t.ink))
+                    .child(label(e, 13., 400., t.secondary).wrap().w_full())
+                    .child(
+                        label(&b.url, 12., 400., t.muted)
+                            .wrap_anywhere()
+                            .w_full()
+                            .selectable(true),
+                    )
+                    .child(
+                        t.button("browser-retry", "Try again")
+                            .fill(t.hover)
+                            .child(label("Try again", 13., 500., t.ink))
+                            .on_press(|s: &mut State| {
+                                if let Some(b) = &mut s.browser {
+                                    b.go(b.url.clone())
+                                }
+                            }),
+                    ),
+            );
+        }
     }
     if let Some(e) = &b.error {
         out = out.child(label(e, 13., 450., t.error).wrap())
+    }
+    if b.files.waiting(&b.url) {
+        return out.child(el().grow(1.));
     }
     if b.host.is_none() && !b.snap {
         return out.child(label(

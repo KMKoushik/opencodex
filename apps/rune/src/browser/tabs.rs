@@ -7,7 +7,7 @@ use url::Url;
 const MAX_TABS: usize = 12;
 #[derive(Default)]
 pub(super) struct Pending {
-    pub location: Option<(String, bool)>,
+    pub location: Option<(String, bool, Option<String>)>,
     pub title: Option<String>,
     pub comment: Option<(u64, Value)>,
     pub marked: Option<(u64, Value, Option<Vec<u8>>)>,
@@ -40,10 +40,9 @@ impl Pages {
             .take(32)
             .filter(|layout| {
                 layout.urls.len() <= MAX_TABS
-                    && layout
-                        .urls
-                        .iter()
-                        .all(|url| url.is_empty() || url.len() <= 8192 && allowed(url))
+                    && layout.urls.iter().all(|url| {
+                        url.is_empty() || url.len() <= 8192 && (allowed(url) || files::is_file(url))
+                    })
             })
             .collect()
     }
@@ -78,7 +77,7 @@ fn address(raw: &str) -> Option<String> {
         return None;
     }
     if raw.contains("://") {
-        return allowed(raw).then(|| raw.to_owned());
+        return (allowed(raw) || files::is_file(raw)).then(|| raw.to_owned());
     }
     let url = format!("https://{raw}");
     if !raw.contains(char::is_whitespace)
@@ -146,8 +145,8 @@ impl Browser {
             let index = usize::from(self.tabs.selected == 0);
             self.close(index)
         }
-        let i = self.tabs.slots.len();
-        self.tabs.slots.push(Some(Self::new(headless, None)));
+        let i = (self.tabs.selected + 1).min(self.tabs.slots.len());
+        self.tabs.slots.insert(i, Some(Self::new(headless, None)));
         self.select(i);
         self.tabs.slots[i] = None;
     }
@@ -170,13 +169,17 @@ impl Browser {
             self.tabs.selected -= 1
         }
     }
-    fn go(&mut self, url: String) {
+    pub(super) fn go(&mut self, url: String) {
         self.cancel();
+        self.files.reset();
+        *self.updates.lock().unwrap() = Pending::default();
+        self.loading = false;
         self.title.clear();
         self.address = TextEdit::new(&url);
         self.error = self
             .web
             .as_ref()
+            .filter(|_| allowed(&url))
             .and_then(|web| web.load_url(&url).err())
             .map(|e| e.to_string());
         self.url = url;
@@ -267,7 +270,7 @@ impl State {
         self.browser = Some(b);
     }
     pub fn browse(&mut self, url: &str) {
-        if !allowed(url) || url.len() > 8192 {
+        if !(allowed(url) || files::is_file(url)) || url.len() > 8192 {
             return;
         }
         if self.browser.as_ref().is_none_or(|b| b.canvas.is_some()) {
@@ -281,11 +284,61 @@ impl State {
             self.pages.dirty = true
         }
     }
+    pub fn browser_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        use rune::Key;
+        if self.board.title.is_some() || self.settings.active() {
+            return false;
+        }
+        let Some(b) = &mut self.browser else {
+            return false;
+        };
+        if b.canvas.is_some() {
+            return false;
+        }
+        let len = b.tabs.slots.len();
+        match e.key {
+            Key::Escape if b.annotating => b.cancel(),
+            Key::Escape if tx.focused() == Some("address") && b.address.text.as_str() != b.url => {
+                b.address = TextEdit::new(&b.url)
+            }
+            Key::Command('w') if len > 0 => {
+                b.close(b.tabs.selected);
+                self.pages.dirty = true;
+            }
+            Key::Command('l') => tx.focus("address", true),
+            Key::Command('t') => {
+                b.add(self.headless);
+                self.pages.dirty = true;
+                tx.focus_when_shown("address", false);
+            }
+            _ if len > 0
+                && tx
+                    .focused()
+                    .is_some_and(|key| key.starts_with("browser-tab-")) =>
+            {
+                let i = match e.key {
+                    Key::Left => (b.tabs.selected + len - 1) % len,
+                    Key::Right => (b.tabs.selected + 1) % len,
+                    Key::Home => 0,
+                    Key::End => len - 1,
+                    _ => return false,
+                };
+                b.select(i);
+                self.pages.dirty = true;
+                let key = format!("browser-tab-{i}");
+                tx.scroll_into_view(key.clone());
+                tx.focus_when_shown(key, false)
+            }
+            _ => return false,
+        }
+        true
+    }
     pub fn poll_browser(&mut self, tx: &mut Tx) -> bool {
         let Some(b) = &mut self.browser else {
             return false;
         };
-        let mut changed = b.poll(tx, self.wake.clone());
+        let Some(api) = &self.api else { return false };
+        let mut changed = b.poll(tx, self.wake.clone(), api);
         if b.canvas.is_some() {
             changed |= self.poll_canvas(tx)
         }
@@ -299,15 +352,18 @@ impl State {
             b.frame = Some(rune::Pixels::from_rgba(w, h, rgba));
             changed = true;
         }
-        if let Some((url, loading)) = pending.location {
+        if let Some((url, loading, local)) = pending.location
+            && !b.files.waiting(&b.url)
+        {
             if url != b.url || loading {
                 b.cancel();
                 pending.comment = None
             }
-            if tx.focused() != Some("address") {
+            if tx.focused() != Some("address") || b.address.text.as_str() == b.url {
                 b.address = TextEdit::new(&url)
             }
             b.url = url;
+            b.files.target = local;
             b.loading = loading;
             changed = true;
             self.pages.dirty = true;
@@ -405,9 +461,17 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
     let mut tabs = row().gap(4.).center_y();
     for i in 0..b.tabs.slots.len() {
         let tab = b.tab(i);
-        let host = Url::parse(&tab.url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned));
+        let host = Url::parse(&tab.url).ok().and_then(|url| {
+            if url.scheme() == "file" {
+                url.to_file_path()
+                    .ok()?
+                    .file_name()?
+                    .to_str()
+                    .map(str::to_owned)
+            } else {
+                url.host_str().map(str::to_owned)
+            }
+        });
         let name = if tab.title.is_empty() {
             host.as_deref().unwrap_or("New tab")
         } else {
@@ -534,6 +598,13 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
                 .opacity(if enabled { 1. } else { 0.42 })
                 .disabled(!enabled)
                 .on_press(move |s: &mut State| {
+                    if key == "refresh-page"
+                        && let Some(b) = &mut s.browser
+                        && b.error.is_some()
+                    {
+                        b.go(b.url.clone());
+                        return;
+                    }
                     if let Some(b) = &mut s.browser
                         && let Some(web) = &b.web
                     {
@@ -554,6 +625,7 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
     }
     bar.child(
         text_input(&b.address, TextStyle::new(13., 400.))
+            .single_line()
             .key("address")
             .label("Address")
             .w(0.)
@@ -589,7 +661,7 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
             },
             &glyph::CommentAdd01,
         )
-        .disabled(b.url.is_empty() || b.loading)
+        .disabled(b.url.is_empty() || b.loading || b.error.is_some())
         .on_press(|s: &mut State, tx: &mut Tx| {
             if let Some(b) = &mut s.browser {
                 if b.web.is_some() {
@@ -603,7 +675,7 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
     )
     .child(
         t.icon("open-web", "Open in system browser", &glyph::LinkSquare02)
-            .disabled(b.url.is_empty())
+            .disabled(!allowed(&b.url))
             .on_press(|s: &mut State, tx: &mut Tx| {
                 if !s.headless
                     && let Some(b) = &mut s.browser

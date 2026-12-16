@@ -1913,6 +1913,7 @@ dependencies = [
  "base64",
  "chrono",
  "form_urlencoded",
+ "getrandom 0.4.4",
  "ghostty-vt",
  "iana-time-zone",
  "opencodex-webkit",
