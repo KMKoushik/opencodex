@@ -250,10 +250,9 @@ impl State {
         image: Option<Vec<u8>>,
         tx: &mut Tx,
     ) {
-        if comment.trim().is_empty()
-            || comment.encode_utf16().count() > 8000
-            || self.drafts.review.is_some()
-        {
+        if self.drafts.review.is_some() {
+            self.drafts.current.error =
+                Some("Finish editing your comment before adding another.".into());
             return;
         }
         let kind = if url.starts_with("canvas:") {
@@ -266,6 +265,7 @@ impl State {
         } else {
             format!(" (\"{title}\")")
         };
+        let missing = image.is_none();
         let attached = image.is_some_and(|png| self.drafts.current.attach_page(png));
         let image_note = if attached {
             ", shown in the attached screenshot"
@@ -281,15 +281,18 @@ impl State {
             quote,
             text: comment.into(),
         };
-        self.drafts.review = Some(Review::new(target, true));
+        self.drafts.review = Some(Review::new(target, false));
         self.save_review(tx);
-        if attached && let Some(r) = &mut self.drafts.review {
-            self.drafts.current.files.pop();
-            r.target
-                .source
-                .truncate(r.target.source.len() - image_note.len());
+        if let Some(r) = self.drafts.review.take() {
+            if attached {
+                self.drafts.current.files.pop();
+            }
+            self.drafts.current.error = r.error;
         } else if attached {
             self.thumbnails()
+        } else if missing {
+            self.drafts.current.attachment_error =
+                Some("The comment was added, but its screenshot could not be captured.".into());
         }
     }
     pub fn comment(&mut self, target: Comment, tx: &mut Tx) {

@@ -10,7 +10,7 @@ pub(super) struct Pending {
     pub location: Option<(String, bool, Option<String>)>,
     pub title: Option<String>,
     pub comment: Option<(u64, Value)>,
-    pub marked: Option<(u64, Value, Option<Vec<u8>>)>,
+    pub marked: Option<(u64, Option<Vec<u8>>)>,
     pub frame: Option<Vec<u8>>,
     pub open: Option<String>,
 }
@@ -111,24 +111,6 @@ impl Browser {
                 .collect(),
         }
     }
-    pub(super) fn cancel(&mut self) {
-        if self.annotating {
-            self.annotating = false;
-            let mut update = self.updates.lock().unwrap();
-            self.review_id += 1;
-            update.comment = None;
-            drop(update);
-            if let Some(canvas) = &self.canvas {
-                canvas.end("cancel");
-            } else if let Some(web) = &self.web {
-                opencodex_webkit::isolated(
-                    web,
-                    "globalThis.__opencodexAnnotation?.cancel()",
-                    |_| {},
-                );
-            }
-        }
-    }
     fn select(&mut self, i: usize) {
         if i >= self.tabs.slots.len() || i == self.tabs.selected {
             return;
@@ -190,10 +172,6 @@ impl Browser {
         }
         let Some(web) = &self.web else { return };
         let theme = annotation_theme(self.dark);
-        let script = format!(
-            r#"{} ;return JSON.stringify(await overlay.annotationOverlay({theme}))"#,
-            include_str!(concat!(env!("OUT_DIR"), "/annotation.js"))
-        );
         self.annotating = true;
         self.review_id += 1;
         if let Some(canvas) = &self.canvas {
@@ -201,13 +179,25 @@ impl Browser {
             return;
         }
         let id = self.review_id;
+        let script = format!(
+            r#"{} ;return JSON.stringify(await overlay.annotationOverlay({theme}))"#,
+            include_str!(concat!(env!("OUT_DIR"), "/annotation.js"))
+        );
         let updates = self.updates.clone();
         opencodex_webkit::isolated(web, &script, move |value| {
             let data = value
                 .filter(|s| s.len() <= 131072)
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or(Value::Null);
-            updates.lock().unwrap().comment = Some((id, data));
+            let mut pending = updates.lock().unwrap();
+            if pending
+                .comment
+                .as_ref()
+                .is_none_or(|(other, _)| *other < id)
+            {
+                pending.comment = Some((id, data));
+            }
+            drop(pending);
             wake()
         })
     }
@@ -346,13 +336,13 @@ impl State {
             return true;
         };
         let mut pending = std::mem::take(&mut *b.updates.lock().unwrap());
-        if let Some(bytes) = pending.frame
+        if let Some(bytes) = pending.frame.take()
             && let Some((w, h, rgba)) = rune::image::png_rgba_bytes(&bytes)
         {
             b.frame = Some(rune::Pixels::from_rgba(w, h, rgba));
             changed = true;
         }
-        if let Some((url, loading, local)) = pending.location
+        if let Some((url, loading, local)) = pending.location.take()
             && !b.files.waiting(&b.url)
         {
             if url != b.url || loading {
@@ -368,52 +358,15 @@ impl State {
             changed = true;
             self.pages.dirty = true;
         }
-        if let Some(title) = pending.title {
+        if let Some(title) = pending.title.take() {
             b.title = title;
             changed = true
         }
-        if let Some((id, result)) = pending.comment
-            && b.annotating
-            && id == b.review_id
-            && let Some(web) = &b.web
-        {
-            if result.is_null() {
-                b.annotating = false;
-                return true;
-            }
-            let crop = &result["crop"];
-            let bounds = (|| {
-                Some([
-                    crop["x"].as_f64()?,
-                    crop["y"].as_f64()?,
-                    crop["width"].as_f64()?,
-                    crop["height"].as_f64()?,
-                ])
-            })();
-            let updates = b.updates.clone();
-            let wake = self.wake.clone();
-            opencodex_webkit::snapshot(web, bounds, move |image| {
-                updates.lock().unwrap().marked = Some((id, result.clone(), image));
-                wake()
-            });
-        }
-        if let Some((id, result, image)) = pending.marked
-            && b.annotating
-            && id == b.review_id
-        {
-            b.annotating = false;
-            if let Some(canvas) = &b.canvas {
-                canvas.end("close")
-            } else if let Some(web) = &b.web {
-                opencodex_webkit::isolated(
-                    web,
-                    "globalThis.__opencodexAnnotation?.close()",
-                    |_| {},
-                );
-            }
+        changed |= pending.comment.is_some();
+        if let Some((capture, image)) = b.poll_annotation(&mut pending, tx, &self.wake) {
             let url = b.url.clone();
-            let title = b.title.clone();
-            self.receive_annotation(&url, &title, &result, image, tx);
+            let title: String = b.title.chars().take(300).collect();
+            self.page_comment(&url, &title, capture.quote, &capture.comment, image, tx);
             return true;
         }
         if let Some(url) = pending.open {
@@ -421,39 +374,6 @@ impl State {
             return true;
         }
         changed
-    }
-    pub(super) fn receive_annotation(
-        &mut self,
-        url: &str,
-        title: &str,
-        result: &Value,
-        image: Option<Vec<u8>>,
-        tx: &mut Tx,
-    ) {
-        let a = &result["annotation"];
-        let Some(comment) = a["comment"].as_str() else {
-            return;
-        };
-        let mut lines = vec![];
-        if let Some(c) = self.browser.as_ref().and_then(|b| b.canvas.as_ref()) {
-            lines.push(format!("canvas folder: {}", c.path))
-        }
-        for element in a["elements"].as_array().into_iter().flatten().take(20) {
-            let field = |key: &str| element[key].as_str().unwrap_or_default();
-            lines.push(format!(
-                "<{}> \"{}\"\n  selector: {}\n  html: {}",
-                field("tag"),
-                field("text"),
-                field("selector"),
-                field("html")
-            ))
-        }
-        for (key, name) in [("regions", "marked region"), ("drawings", "drawing")] {
-            if let Some(n) = a[key].as_u64().filter(|n| *n > 0) {
-                lines.push(format!("{n} {name}{}", if n == 1 { "" } else { "s" }))
-            }
-        }
-        self.page_comment(url, title, lines.join("\n"), comment, image, tx)
     }
 }
 pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {

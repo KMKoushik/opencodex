@@ -593,6 +593,8 @@ impl State {
                 Output::Failed(e) => b.error = Some(e),
                 Output::Reload => {
                     c.realm += 1;
+                    b.capture = None;
+                    b.review_id += 1;
                     b.annotating = false;
                     b.error = None;
                     if let Some(web) = &b.web

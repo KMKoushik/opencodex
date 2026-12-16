@@ -201,7 +201,10 @@ thread at startup, also useful with `--snap`.
   address, ⌘T opens a tab and ⌘W closes it.
   Each thread keeps up to 12 tabs. Recent views retain navigation history;
   the workspace file stores URLs and the selected tab, not cookies. Comment
-  on a page to mark elements or regions and attach them to the next prompt.
+  on a page or canvas to select elements, mark regions or draw. Attach the
+  marks with or without a note. The draft includes the selection and a
+  cropped WebKit image; Escape cancels. If capture fails, the selection
+  stays in the draft with a warning.
   Open a canvas tab to interact with its saved data, run app functions, use
   the task board where enabled, comment, or inspect its source. Canvas writes
   include the last known revision and conflicts adopt the gateway value.

@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 use wry::{Rect, WebView, WebViewBuilder, dpi::LogicalSize};
+mod annotation;
 mod canvas;
 mod files;
 mod tabs;
@@ -35,6 +36,7 @@ pub struct Browser {
     frame: Option<rune::Pixels>,
     step: usize,
     review_id: u64,
+    capture: Option<annotation::Capture>,
     canvas: Option<Canvas>,
     bounds: Option<Rect>,
     address: TextEdit,

@@ -145,6 +145,7 @@ impl Attachment {
 impl Draft {
     pub(super) fn attach_page(&mut self, bytes: Vec<u8>) -> bool {
         if bytes.len() > 10 * MIB {
+            self.attachment_error = Some("The screenshot exceeds the 10 MiB image limit.".into());
             return false;
         }
         let count = self.files.len();
