@@ -7,6 +7,10 @@ import { deriveTokens } from '../web/src/features/theme/theme.ts';
 import { commands, shortcutLabel } from '../web/src/features/shortcuts/commands.ts';
 import { GLYPHS } from '../web/src/features/apps/app-glyphs.ts';
 import { CANVAS_GLYPH_GROUPS } from '../../packages/contracts/src/canvas-glyphs.ts';
+import {
+  getBuiltInSpriteSheet,
+  resolveBuiltInFileIconToken,
+} from '../web/node_modules/@pierre/trees/dist/builtInIcons.js';
 const icons = createRequire(new URL('../web/package.json', import.meta.url))(
   '@hugeicons/core-free-icons',
 );
@@ -39,6 +43,43 @@ function geometry(name, nodes) {
   return `pub static ${name}:rune::Icon=rune::Icon::svg("${name}",r##"<svg viewBox="0 0 24 24" fill="none">${paths.join('')}</svg>"##);`;
 }
 const output = names.map((name) => geometry(name, icons[name + 'Icon']));
+// The pinned Pierre package exposes a resolver, but not the keys accepted by
+// it. Enumerate its static filename and suffix rules once, at build time.
+const treeSource = readFileSync(
+  new URL('../web/node_modules/@pierre/trees/dist/builtInIcons.js', import.meta.url),
+  'utf8',
+);
+const treeSymbols = new Map(
+  [
+    ...getBuiltInSpriteSheet('complete').matchAll(
+      /<symbol id="file-tree-builtin-([\w-]+)" ([^>]+)>([\s\S]*?)<\/symbol>/g,
+    ),
+  ].map(([, key, attrs, body]) => [key, `<svg ${attrs}>${body}</svg>`]),
+);
+for (const [key, svg] of treeSymbols) {
+  output.push(`static tree_${key}:rune::Icon=rune::Icon::svg("tree-${key}",r####"${svg}"####);`);
+}
+function rules(table, extension) {
+  const body = treeSource.match(new RegExp(`const ${table} = \\{([\\s\\S]*?)\\n\\};`))?.[1];
+  if (!body) throw Error(`Missing Pierre tree rules: ${table}`);
+  const cases = [];
+  for (const [, name] of body.matchAll(/^\s*"?([.\w-]+)"?:\s*"/gm)) {
+    const token = extension
+      ? resolveBuiltInFileIconToken('complete', '', [name])
+      : resolveBuiltInFileIconToken('complete', name, []);
+    if (!treeSymbols.has(token)) throw Error(`Missing file icon: ${name}`);
+    cases.push(`"${name}"=>return &tree_${token},`);
+  }
+  if (!cases.length) throw Error(`Empty Pierre tree rules: ${table}`);
+  return cases.join('\n');
+}
+output.push(`pub fn file(name:&str)->&'static rune::Icon{
+    match name {${rules('BUILT_IN_FILE_NAME_TOKENS', false)} _=>{}}
+    if let Some((_,ext))=name.rsplit_once('.') {
+        match ext {${rules('BUILT_IN_FILE_EXTENSION_TOKENS', true)} _=>{}}
+    }
+    &tree_default
+}`);
 const groups = [];
 for (const [group, keys] of Object.entries(CANVAS_GLYPH_GROUPS)) {
   const entries = keys.map((key) => {

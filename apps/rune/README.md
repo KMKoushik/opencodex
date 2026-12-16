@@ -168,8 +168,10 @@ thread at startup, also useful with `--snap`.
   Switching threads restores the panel, width, tree and diff preferences, up to
   64 document tabs and 12 canvas tabs per thread. Reopening a panel reloads its
   contents from the gateway.
-- Files and Changes have a resizable, filterable folder tree. Single-click to
-  preview, double-click to keep a tab. Follow a folder link to browse its
+- Files and Changes have a resizable, filterable folder tree. Use ↑/↓ or
+  Home/End to move, ←/→ to collapse or expand folders and Return to open
+  the focused item. Search shows matching files under their parent folders.
+  Single-click to preview, double-click to keep a tab. Follow a folder link to browse its
   entries. For media and files opened from a listing, use ←/→ or the toolbar
   to step through siblings. Stepping keeps unsaved edits in their own tab.
   Review working or base-branch changes

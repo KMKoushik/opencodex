@@ -72,6 +72,9 @@ pub struct Workspace {
     changes: bool,
     pub(super) branch: bool,
     filter: TextEdit,
+    filter_due: Option<Instant>,
+    reveal: Option<String>,
+    focus_row: Option<usize>,
     expanded: BTreeSet<String>,
     collapsed: BTreeSet<String>,
     tree: Tree,
@@ -89,6 +92,7 @@ struct Entry {
     path: String,
     folder: bool,
     depth: usize,
+    parent: Option<usize>,
     status: &'static str,
     open: bool,
 }
@@ -97,6 +101,8 @@ struct Tree {
     cache: BTreeMap<String, Arc<[Entry]>>,
     paths: Vec<Entry>,
     stats: Arc<Stats>,
+    limited: bool,
+    reveal: Option<usize>,
 }
 #[derive(Default)]
 struct Stats {
@@ -130,6 +136,7 @@ impl Entry {
         let path = path.trim_end_matches('/').to_owned();
         Self {
             depth: path.matches('/').count(),
+            parent: None,
             path,
             folder,
             status: "",
@@ -142,6 +149,7 @@ struct Scan {
     mode: &'static str,
     changes: bool,
     filter: String,
+    reveal: Option<String>,
     toggled: BTreeSet<String>,
     cache: BTreeMap<String, Arc<[Entry]>>,
     stats: Option<Arc<Stats>>,
@@ -160,17 +168,28 @@ impl Scan {
         };
         let dir = ("directory", self.dir.as_str());
         let mut paths = Vec::new();
-        if self.changes {
+        let mut limited = false;
+        if self.changes || !self.filter.is_empty() {
+            let mut results = BTreeMap::new();
+            if !self.changes {
+                let entries = list(api, "/workspace/files", &[dir, ("query", &self.filter)])?;
+                limited = entries.len() >= 200;
+                for item in entries.into_iter().take(200) {
+                    let path = string(&item, "path")?;
+                    results.insert(path.trim_end_matches('/').to_owned(), "");
+                }
+            }
             let mut seen = BTreeSet::new();
             let filter = self.filter.to_lowercase();
-            for (path, status) in &stats.files {
+            let files = if self.changes { &stats.files } else { &results };
+            for (path, status) in files {
                 if !filter.is_empty() && !path.to_lowercase().contains(&filter) {
                     continue;
                 }
                 let mut hidden = false;
                 for (i, _) in path.match_indices('/') {
                     let prefix = &path[..i];
-                    let open = !self.toggled.contains(prefix);
+                    let open = !self.changes || !self.toggled.contains(prefix);
                     if seen.insert(prefix) {
                         let mut folder = Entry::new(prefix.into(), true);
                         folder.open = open;
@@ -197,12 +216,6 @@ impl Scan {
                     .map(move |(i, name)| (i == e.depth && !e.folder, name))
             }
             paths.sort_unstable_by(|a, b| parts(a).cmp(parts(b)));
-        } else if !self.filter.is_empty() {
-            for item in list(api, "/workspace/files", &[dir, ("query", &self.filter)])? {
-                let mut entry = Entry::new(string(&item, "path")?, item["type"] == "directory");
-                entry.depth = 0;
-                paths.push(entry);
-            }
         } else {
             // Build the flat virtual list on the read worker. Reuse immutable
             // directory listings; expanding one folder only fetches that folder.
@@ -254,12 +267,26 @@ impl Scan {
                 }
             }
         }
+        let mut parents = Vec::new();
+        let mut reveal = None;
+        for (i, item) in paths.iter_mut().enumerate() {
+            if self.reveal.as_ref() == Some(&item.path) {
+                reveal = Some(i);
+            }
+            parents.truncate(item.depth);
+            item.parent = parents.last().copied();
+            if item.folder {
+                parents.push(i)
+            }
+        }
         self.cache
             .retain(|path, _| path.is_empty() || self.changes || self.toggled.contains(path));
         Ok(Tree {
             paths,
             cache: self.cache,
             stats,
+            limited,
+            reveal,
         })
     }
 }
@@ -296,8 +323,22 @@ impl State {
         if !self.panel.page.as_ref().is_some_and(Page::workspace) {
             return false;
         }
-        let f = &mut self.panel.files;
         let now = Instant::now();
+        if let Some(i) = self.panel.files.focus_row.take()
+            && tx.focus_within("file-tree")
+        {
+            let key = format!("path-{i}");
+            tx.scroll_into_view_in("file-tree", key.clone());
+            tx.focus_when_shown_in("file-tree", key, false);
+        }
+        if let Some(at) = self.panel.files.filter_due {
+            if at <= now {
+                self.load_tree(false);
+                return true;
+            }
+            tx.wake_after(at - now);
+        }
+        let f = &mut self.panel.files;
         if self.stream.offline {
             let fallback = *f.fallback.get_or_insert(now + Duration::from_secs(15));
             if now >= fallback {
@@ -331,6 +372,7 @@ impl State {
     }
     fn load_tree(&mut self, reset: bool) {
         let f = &mut self.panel.files;
+        f.filter_due = None;
         f.error = None;
         if reset {
             f.tree.cache.clear();
@@ -343,6 +385,7 @@ impl State {
             mode: f.mode(),
             changes: f.changes,
             filter: f.filter.text.trim().into(),
+            reveal: f.reveal.clone(),
             toggled: if f.changes {
                 f.collapsed.clone()
             } else {
@@ -359,17 +402,65 @@ impl State {
                 f.revision += 1;
                 match result {
                     Ok(tree) => {
+                        f.reveal = None;
+                        f.focus_row = tree.reveal;
                         f.tree = tree;
                         f.refreshing = false;
                         s.load_steps()
                     }
-                    Err(e) => {
-                        f.tree = Tree::default();
-                        f.error = Some(e)
-                    }
+                    Err(e) => f.error = Some(e),
                 }
             },
         )
+    }
+    fn filter_tree(&mut self, tx: &mut Tx) {
+        let f = &mut self.panel.files;
+        f.reveal = None;
+        f.focus_row = None;
+        tx.scroll_to_y("file-tree", 0.);
+        if f.changes || f.filter.text.trim().is_empty() {
+            self.load_tree(false);
+            return;
+        }
+        f.read.cancel();
+        let delay = Duration::from_millis(180);
+        f.filter_due = Some(Instant::now() + delay);
+        tx.wake_after(delay);
+    }
+    fn tree_key(&mut self, n: usize, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        use rune::Key;
+        if e.mods != rune::Mods::default() {
+            return false;
+        }
+        let paths = &self.panel.files.tree.paths;
+        let Some(entry) = paths.get(n) else {
+            return false;
+        };
+        let last = paths.len() - 1;
+        let next = match e.key {
+            Key::Left | Key::Right if entry.folder && entry.open == (e.key == Key::Left) => {
+                if !tx.key_repeat() {
+                    self.tree_press(n, false)
+                }
+                return true;
+            }
+            Key::Home => 0,
+            Key::End => last,
+            Key::Up => n.saturating_sub(1),
+            Key::Down | Key::Right => (n + 1).min(last),
+            Key::Left => entry.parent.unwrap_or(n),
+            Key::Enter => {
+                if !tx.key_repeat() {
+                    self.tree_press(n, false)
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        let key = format!("path-{next}");
+        tx.scroll_into_view_in("file-tree", key.clone());
+        tx.focus_when_shown_in("file-tree", key, true);
+        true
     }
     fn tree_press(&mut self, n: usize, pin: bool) {
         let f = &mut self.panel.files;
@@ -377,6 +468,7 @@ impl State {
             return;
         };
         let path = item.path.clone();
+        f.reveal = None;
         if item.folder {
             if pin {
                 return;
@@ -397,6 +489,19 @@ impl State {
             }
             self.load_tree(false);
         } else {
+            if !f.filter.text.is_empty() {
+                f.filter = Default::default();
+                f.reveal = Some(path.clone());
+                for (i, _) in path.match_indices('/') {
+                    if f.changes {
+                        f.collapsed.remove(&path[..i]);
+                    } else {
+                        f.expanded.insert(path[..i].into());
+                    }
+                }
+                self.load_tree(false)
+            }
+            let f = &mut self.panel.files;
             let page = Page::Document(path, f.changes);
             if self.panel.page.as_ref() != Some(&page) {
                 self.show(page.clone())
@@ -427,7 +532,10 @@ impl State {
             self.prefs.tree_hidden = false;
         }
         if f.changes != changes {
-            f.filter = Default::default()
+            f.filter = Default::default();
+            f.reveal = None;
+            f.focus_row = None;
+            f.tree = Tree::default()
         }
         f.changes = changes;
         f.compact_tree = !matches!(page, Page::Document(..));
@@ -561,29 +669,30 @@ impl State {
 fn tree_row(s: &State, t: Theme, n: usize) -> El {
     let f = &s.panel.files;
     let entry = &f.tree.paths[n];
-    let name = if !f.filter.text.is_empty() && !f.changes {
-        &entry.path
-    } else {
-        entry.path.rsplit('/').next().unwrap_or_default()
-    };
+    let name = entry.path.rsplit('/').next().unwrap_or_default();
     let active = matches!(&s.panel.page,Some(Page::Document(path,_)) if *path==entry.path);
     let mut b = t
         .button(&format!("node-{n}"), &entry.path)
+        .role("treeitem")
+        .a11y_selected(active)
+        .focus_ring(1., -1., t.border)
+        .on_key_preview(move |s: &mut State, e, tx| s.tree_key(n, e, tx))
         .w_full()
         .h(24.)
-        .pl(6. + (entry.depth.min(8) * 14) as f32)
-        .gap(6.);
+        .pl(6. + (entry.depth.min(8) * 18) as f32)
+        .gap(4.);
     if active {
         b = b.fill(t.selected)
     }
     let icon = if entry.folder {
+        b = b.expanded(entry.open);
         if entry.open {
             &glyph::ArrowDown01
         } else {
             &glyph::ArrowRight01
         }
     } else {
-        &glyph::File01
+        glyph::file(&name.to_ascii_lowercase())
     };
     let color = match entry.status {
         "A" => t.success,
@@ -591,33 +700,75 @@ fn tree_row(s: &State, t: Theme, n: usize) -> El {
         "M" | "•" => t.warning,
         _ => t.muted,
     };
-    b.child(symbol(icon, 14., t.secondary))
-        .child(
-            label(name, 12.5, 400., if active { t.ink } else { t.secondary })
-                .w(0.)
-                .grow(1.),
+    if entry.depth > 0 {
+        b = b.child(
+            el().absolute(13. + (entry.depth.min(8) - 1) as f32 * 18., 0.)
+                .w(1.)
+                .h(24.)
+                .fill(t.hover),
         )
-        .child(label(entry.status, 11., 500., color))
-        .on_press(move |s: &mut State| s.tree_press(n, false))
-        .on_double_press(move |s: &mut State| s.tree_press(n, true))
+    }
+    b.child(symbol(
+        icon,
+        16.,
+        if active {
+            t.ink
+        } else if entry.status.is_empty() {
+            t.muted
+        } else {
+            t.secondary
+        },
+    ))
+    .child(
+        label(name, 12.5, 400., if active { t.ink } else { t.secondary })
+            .w(0.)
+            .grow(1.),
+    )
+    .child(if entry.status == "•" {
+        el().size(6., 6.).radius(3.).fill(color.alpha(0.45))
+    } else {
+        label(entry.status, 12., 500., color)
+    })
+    .on_press(move |s: &mut State| s.tree_press(n, false))
+    .on_double_press(move |s: &mut State| s.tree_press(n, true))
 }
 fn tree(s: &State, t: Theme, width: f32) -> El {
     let f = &s.panel.files;
     let stats = &f.tree.stats;
-    let mut options = row().w_full().h(40.).center_y().px(6.).gap(2.);
+    let mut options = row()
+        .w(0.)
+        .grow(1.)
+        .h(28.)
+        .padding(2.)
+        .center_y()
+        .gap(2.)
+        .radius(9.)
+        .fill(t.shadow);
     for (i, name) in ["All files", "Changes"].iter().enumerate() {
+        let selected = f.changes == (i == 1);
+        let color = if selected { t.ink } else { t.secondary };
         let mut b = t
             .button(&format!("tree-mode-{i}"), name)
-            .px(6.)
-            .h(27.)
+            .px(5.)
+            .gap(5.)
+            .h(24.)
+            .a11y_selected(selected)
             .grow(1.)
             .center();
-        if f.changes == (i == 1) {
-            b = b.fill(t.selected)
+        if selected {
+            b = t.ceramic(b)
         }
-        b = b.child(label(name, 11.5, 500., t.ink));
+        b = b.child(label(name, 12., 500., color));
         if i == 1 && width > 200. {
-            b = b.child(label(&stats.files.len().to_string(), 10., 450., t.muted))
+            b = b.child(
+                row()
+                    .h(16.)
+                    .px(5.)
+                    .radius(4.)
+                    .center()
+                    .fill(t.hover)
+                    .child(label(&stats.files.len().to_string(), 10.5, 500., color)),
+            )
         }
         options = options.child(b.on_press(move |s: &mut State| {
             s.show(if i == 1 {
@@ -632,37 +783,53 @@ fn tree(s: &State, t: Theme, width: f32) -> El {
         .h_full()
         .fill(t.under)
         .child(
-            options.child(
-                t.icon("reload", "Refresh workspace", &glyph::Refresh)
-                    .size(25., 26.)
-                    .on_press(State::refresh_workspace),
-            ),
+            row()
+                .w_full()
+                .h(35.)
+                .pl(13.)
+                .pr(8.)
+                .center_y()
+                .child(options)
+                .child(
+                    t.button("reload", "Refresh workspace")
+                        .size(28., 28.)
+                        .px(0.)
+                        .center()
+                        .child(symbol(&glyph::Refresh, 14., t.secondary))
+                        .on_press(State::refresh_workspace),
+                ),
         )
+        .child(el().w_full().h(1.).fill(t.hover))
         .child(
             row()
                 .w_full()
                 .center_y()
-                .px(8.)
+                .pl(9.)
+                .pr(8.)
                 .gap(4.)
-                .py(5.)
+                .py(8.)
                 .child(
-                    text_input(&f.filter, TextStyle::new(12., 400.))
+                    text_input(&f.filter, TextStyle::new(12., 400.).lh(26.))
                         .key("file-filter")
-                        .label("Find files")
+                        .label(if f.changes {
+                            "Filter changed files"
+                        } else {
+                            "Find files"
+                        })
                         .placeholder("Filter files…", t.muted)
                         .color(t.ink)
                         .w(0.)
                         .grow(1.)
-                        .h(27.)
+                        .h(28.)
                         .px(7.)
                         .border(1., t.border)
                         .radius(7.)
                         .on_edit(|s: &mut State| &mut s.panel.files.filter)
-                        .on_input_change(|s: &mut State, _| s.load_tree(false)),
+                        .on_input_change(State::filter_tree),
                 )
                 .child(
                     t.button("collapse", "Collapse folders")
-                        .size(23., 24.)
+                        .size(28., 28.)
                         .px(0.)
                         .center()
                         .child(label("−", 14., 500., t.secondary))
@@ -684,13 +851,32 @@ fn tree(s: &State, t: Theme, width: f32) -> El {
                 ),
         );
     if let Some(e) = f.error.as_ref().or(stats.warning.as_ref()) {
-        out = out.child(label(e, 12., 400., t.error).wrap_anywhere().padding(8.))
+        out = out.child(
+            col()
+                .key("tree-error")
+                .role("alert")
+                .w_full()
+                .padding(8.)
+                .child(label(e, 12., 400., t.error).w_full().wrap_anywhere())
+                .child(
+                    t.button("retry-tree", "Retry")
+                        .child(label("Retry", 12., 500., t.ink))
+                        .on_press(|s: &mut State| s.load_tree(true)),
+                ),
+        )
     }
-    out.child(
+    out = out.child(
         col()
             .key("file-tree")
+            .role("tree")
+            .label(if f.changes {
+                "Changes explorer"
+            } else {
+                "File explorer"
+            })
             .w_full()
-            .px(9.)
+            .pl(17.)
+            .pr(16.)
             .h(0.)
             .grow(1.)
             .scroll(ScrollSpec {
@@ -709,29 +895,42 @@ fn tree(s: &State, t: Theme, width: f32) -> El {
                     )
                     .virtual_rows_version(f.revision.wrapping_add(s.panel.revision)),
             ),
-    )
-    .child(
+    );
+    if f.tree.limited {
+        out = out.child(
+            label("First 200 results. Narrow your search.", 12., 400., t.muted)
+                .key("tree-limit")
+                .w_full()
+                .wrap()
+                .padding(8.),
+        )
+    }
+    let totals = |sign: &str, value: u64, color| {
+        let mut digits = value.to_string();
+        for i in (1..digits.len()).rev().skip(2).step_by(3) {
+            digits.insert(i, ',')
+        }
+        label(&format!("{sign}{digits}"), 11., 400., color).font(TextStyle::new(11., 400.).mono())
+    };
+    let caption = if f.changes {
+        format!("{} changed", stats.files.len())
+    } else {
+        "Project files".into()
+    };
+    out.child(el().w_full().h(1.).fill(t.hover)).child(
         row()
             .w_full()
             .h(32.)
             .center_y()
             .px(10.)
-            .gap(6.)
+            .gap(8.)
             .child(
-                label(
-                    if f.changes {
-                        "Changes"
-                    } else {
-                        "Project files"
-                    },
-                    11.5,
-                    400.,
-                    t.muted,
-                )
-                .grow(1.),
+                label(&caption, 11., 400., t.muted)
+                    .font(TextStyle::new(11., 400.).mono())
+                    .grow(1.),
             )
-            .child(label(&format!("+{}", stats.plus), 11., 500., t.success))
-            .child(label(&format!("−{}", stats.minus), 11., 500., t.error)),
+            .child(totals("+", stats.plus, t.success))
+            .child(totals("−", stats.minus, t.error)),
     )
 }
 fn header(s: &State, t: Theme) -> El {

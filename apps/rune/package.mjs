@@ -34,6 +34,12 @@ try {
   cpSync(join(target, 'release/opencodex-rune'), join(mac, 'OpenCodexRune'));
   cpSync(process.execPath, join(mac, 'node'));
   cpSync(resolve(dirname(process.execPath), '../LICENSE'), join(assets, 'Node-LICENSE'));
+  for (const file of ['LICENSE.md', 'NOTICE.md']) {
+    cpSync(
+      join(import.meta.dirname, '../web/node_modules/@pierre/trees', file),
+      join(assets, `Pierre-Trees-${file}`),
+    );
+  }
   cpSync(join(import.meta.dirname, '../desktop/build/icon-dev.icns'), join(assets, 'AppIcon.icns'));
   const version = readFileSync(join(import.meta.dirname, 'Cargo.toml'), 'utf8').match(
     /^version = "([0-9.]+)"$/m,
