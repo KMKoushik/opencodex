@@ -316,6 +316,8 @@ impl Chat {
         }
         let (base, keep) = self.prefix;
         self.display.truncate(keep);
+        self.prompts
+            .truncate(self.prompts.partition_point(|&i| i < base));
         let blocks: Vec<_> = self.history[base..].iter().chain(&self.rows).collect();
         let mut i = 0;
         let needle = self
@@ -329,6 +331,7 @@ impl Chat {
                 self.prefix = (start + base, self.display.len())
             }
             let (time, user) = if let Kind::User(ms, _) = blocks[i].kind {
+                self.prompts.push(base + i);
                 self.display.push(Display::Part(base + i, false));
                 i += 1;
                 (ms, true)

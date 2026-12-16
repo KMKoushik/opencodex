@@ -72,6 +72,7 @@ pub struct Chat {
     again: bool,
     history: Vec<Block>,
     rows: Vec<Block>,
+    prompts: Vec<usize>,
     older: Option<String>,
     seeking_revert: bool,
     loading_older: bool,
@@ -345,14 +346,28 @@ impl Chat {
             && !self.active
     }
     pub fn last_prompt(&self) -> Option<(&str, Option<&str>)> {
-        self.history
-            .iter()
-            .chain(&self.rows)
-            .rev()
-            .find_map(|b| match &b.kind {
-                Kind::User(_, ctx) => Some((b.key.as_str(), ctx.cursor.as_deref())),
-                _ => None,
-            })
+        let b = self.block(*self.prompts.last()?)?;
+        let Kind::User(_, ctx) = &b.kind else {
+            return None;
+        };
+        Some((&b.key, ctx.cursor.as_deref()))
+    }
+    pub fn fork_count(&self) -> usize {
+        1 + self.prompts.len() + usize::from(self.older.is_some())
+    }
+    pub fn fork_prompt(&self, row: usize) -> Option<(&str, &str)> {
+        if row == 0 {
+            return None;
+        }
+        let b = self.block(*self.prompts.get(self.prompts.len().checked_sub(row)?)?)?;
+        Some((&b.key, &b.body))
+    }
+    pub fn fork_history(&self) -> (u64, bool, Option<&str>) {
+        (
+            self.version,
+            self.loading_older,
+            self.history_error.as_deref(),
+        )
     }
     pub fn clear_overlay(&mut self) {
         self.live.clear();
@@ -597,6 +612,9 @@ impl State {
                 }
             },
         );
+    }
+    pub fn earlier_prompts(&mut self) {
+        self.older(Scope::Main)
     }
     fn older(&mut self, scope: Scope) {
         let id = scope.id(self).to_owned();

@@ -676,6 +676,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(popover.border(1., t.border).shadow(5., 18., t.shadow));
     }
+    if let Some(dialog) = composer::fork::view(s, t, cx.window_size().1) {
+        return root.child(dialog);
+    }
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
@@ -716,7 +719,7 @@ fn main() {
             }
             return true;
         }
-        if s.project_key(e, tx) || s.activity_key(e, tx) {
+        if s.fork_key(e, tx) || s.project_key(e, tx) || s.activity_key(e, tx) {
             return true;
         }
         if s.word_key(e, tx) {

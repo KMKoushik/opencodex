@@ -105,7 +105,9 @@ thread at startup, also useful with `--snap`.
   fetching older pins outside the recent pages on reconnect. The title-bar menu adds rename, fork, compact
   and undo/redo. `/undo` stages the last turn and restores its text, mentions
   and attachments in the composer. `/redo` restores the conversation; sending
-  a replacement prompt instead applies the staged undo.
+  a replacement prompt instead applies the staged undo. `/fork` opens a
+  keyboard-navigable list of earlier prompts. Choose the latest state or the
+  point immediately before a prompt. Load more history from the list itself.
 - **Side chat** opens a second live transcript beside the main thread. Use
   `/side [question]` to fork a tab or **Ask in side chat** to append a quote
   to an idle one. Each tab has its own draft, model, question and approval

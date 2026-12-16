@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 mod attachments;
 pub mod checkout;
+pub mod fork;
 pub mod review;
 mod rewind;
 mod side;
@@ -129,6 +130,7 @@ enum Menu {
 }
 #[derive(Default)]
 pub struct Drafts {
+    fork: Option<fork::Picker>,
     drop_target: Option<Pane>,
     picker: Pane,
     pub checkout: checkout::Checkout,
@@ -157,6 +159,7 @@ impl Drafts {
         self.changing
     }
     pub fn switch(&mut self, key: String) {
+        self.fork = None;
         self.drop_target = None;
         self.picker = Pane::Main;
         self.checkout = Default::default();
@@ -426,6 +429,7 @@ impl State {
     }
     fn submit(&mut self, tx: &mut Tx) {
         if tx.key_repeat()
+            || self.drafts.fork.is_some()
             || self.drafts.checkout.removed
             || self.drafts.current.sending
             || self.drafts.changing

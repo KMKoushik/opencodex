@@ -165,7 +165,7 @@ impl Draft {
             true
         });
     }
-    fn clear_command(&mut self) {
+    pub(super) fn clear_command(&mut self) {
         self.editor = Default::default();
         self.mentions.clear();
         self.mention_ranges.clear();
@@ -740,6 +740,10 @@ impl State {
             return true;
         }
         let action = match name.as_str() {
+            "fork" => {
+                self.start_fork(tx);
+                return true;
+            }
             "new" => {
                 self.drafts.current.clear_command();
                 self.new_thread(self.project);
@@ -809,13 +813,9 @@ impl State {
                 if s.drafts.key != key {
                     return;
                 }
-                if matches!(name.as_str(), "fork" | "side") {
+                if name == "side" {
                     match thread_info(v) {
-                        Ok(t) if name == "side" => s.side(t),
-                        Ok(t) => {
-                            s.sidebar.upsert(s.project, t.clone());
-                            s.open(s.project, t)
-                        }
+                        Ok(t) => s.side(t),
                         Err(e) => s.drafts.current.error = Some(e),
                     }
                 } else {
