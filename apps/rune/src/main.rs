@@ -356,6 +356,7 @@ impl State {
         self.poll_stream(tx);
         changed |= self.poll_children(tx);
         self.poll_sidebar(tx);
+        changed |= self.poll_board(tx);
         self.persist(tx);
         self.poll_sign_in(tx);
         self.poll_remote(tx);
@@ -663,6 +664,9 @@ fn main() {
             return true;
         }
         if s.app_key(e) {
+            return true;
+        }
+        if s.task_key(e) {
             return true;
         }
         if s.browser_key(e, tx) || s.canvas_key(e, tx) {

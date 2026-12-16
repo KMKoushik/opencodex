@@ -1,6 +1,9 @@
 use crate::{State, theme::*};
+use chrono::Local;
 use rune::{El, ScrollSpec, TextEdit, TextStyle, col, el, row, text_input};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+mod cards;
 
 #[derive(Default)]
 pub struct Board {
@@ -13,9 +16,22 @@ pub struct Board {
     items: Vec<Value>,
     columns: [Vec<usize>; 4],
     edit: Option<Edit>,
-    filter: Option<usize>,
+    filter: Option<String>,
+    menu: Option<Menu>,
+    refresh: Option<Instant>,
+    checks: usize,
+    drag: Option<(usize, usize)>,
+    date: Option<chrono::NaiveDate>,
     version: u64,
 }
+#[derive(Copy, Clone, PartialEq)]
+enum Menu {
+    Filter,
+    Project,
+    Bucket,
+    Assignee,
+}
+struct Drag(String);
 struct Edit {
     id: Option<String>,
     title: TextEdit,
@@ -31,20 +47,29 @@ impl Board {
     pub fn update(&self) -> Option<crate::Update> {
         self.read.take()
     }
-    fn index(&mut self, project: Option<&str>) {
+    fn index(&mut self, assignee: u8) {
         self.version += 1;
+        self.date = Some(Local::now().date_naive());
         for (i, column) in self.columns.iter_mut().enumerate() {
             column.clear();
             column.extend(self.items.iter().enumerate().filter_map(|(n, item)| {
                 (item["bucket"] == BUCKETS[i]
-                    && project.is_none_or(|id| item["project"]["id"] == id))
+                    && (assignee == 0 || (item["assignee"] == "agent") == (assignee == 2))
+                    && self.filter.as_deref().is_none_or(|dir| {
+                        item["project"]["directory"].as_str().unwrap_or_default() == dir
+                    }))
                 .then_some(n)
             }));
             column.sort_by(|a, b| {
+                if i == 3 {
+                    return self.items[*b]["time"]["completed"]
+                        .as_i64()
+                        .cmp(&self.items[*a]["time"]["completed"].as_i64());
+                }
                 self.items[*a]["order"]
                     .as_f64()
-                    .partial_cmp(&self.items[*b]["order"].as_f64())
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or_default()
+                    .total_cmp(&self.items[*b]["order"].as_f64().unwrap_or_default())
             })
         }
     }
@@ -57,6 +82,56 @@ enum Write {
     Start(String),
 }
 impl State {
+    pub fn task_key(&mut self, e: &rune::KeyEvent) -> bool {
+        if self.board.title != Some("Tasks") {
+            return false;
+        }
+        if e.key == rune::Key::Escape {
+            if self.board.menu.take().is_some() {
+                return true;
+            }
+            if self.board.edit.take().is_some() {
+                self.board.version += 1;
+                return true;
+            }
+        }
+        if self.board.edit.is_some() && matches!(e.key, rune::Key::Command('s')) {
+            self.save_task();
+            return true;
+        }
+        false
+    }
+    pub fn poll_board(&mut self, tx: &mut rune::Tx) -> bool {
+        if self.board.title != Some("Tasks") {
+            return false;
+        }
+        if let Some(at) = self.board.refresh {
+            let wait = at.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                tx.wake_after(wait);
+                return false;
+            }
+            self.board.refresh = None;
+            if self.board.plugin["state"] == "loading" {
+                self.load_tasks()
+            } else {
+                self.board.refresh = Some(Instant::now() + Duration::from_secs(60));
+                tx.wake_after(Duration::from_secs(60));
+                let date = Some(Local::now().date_naive());
+                if self.board.date != date {
+                    self.board.date = date;
+                    self.board.version += 1;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    pub fn tasks_changed(&mut self) {
+        if self.board.title == Some("Tasks") && !self.board.busy {
+            self.load_tasks()
+        }
+    }
     pub fn board(&mut self, title: &'static str) {
         self.suspend_workspace();
         self.hide_terminal();
@@ -73,6 +148,10 @@ impl State {
             }
             return;
         }
+        self.board.checks = 0;
+        self.load_tasks()
+    }
+    fn load_tasks(&mut self) {
         self.latest(
             |s| &s.board.read,
             move |api| {
@@ -90,8 +169,17 @@ impl State {
                     s.board.plugin = plugin;
                     s.board.items = items;
                     s.board.error = None;
-                    s.board
-                        .index(s.board.filter.map(|i| s.sidebar.projects[i].id.as_str()))
+                    s.board.index(s.prefs.task_assignee);
+                    s.board.checks += 1;
+                    s.board.refresh = match s.board.plugin["state"].as_str() {
+                        Some("loading") if s.board.checks < 30 => {
+                            Some(Instant::now() + Duration::from_secs(2))
+                        }
+                        Some("active" | "outdated") => {
+                            Some(Instant::now() + Duration::from_secs(60))
+                        }
+                        _ => None,
+                    }
                 }
                 Err(e) => s.board.error = Some(e),
             },
@@ -102,6 +190,27 @@ impl State {
             return;
         }
         self.board.busy = true;
+        self.board.menu = None;
+        let create = matches!(op, Write::Create(_));
+        let edit = self
+            .board
+            .edit
+            .as_ref()
+            .filter(|e| match &op {
+                Write::Create(_) => e.id.is_none(),
+                Write::Change(id, _) | Write::Delete(id) => e.id.as_ref() == Some(id),
+                _ => false,
+            })
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.title.text.to_string(),
+                    e.notes.text.to_string(),
+                    e.bucket,
+                    e.project.clone(),
+                    e.agent,
+                )
+            });
         let launch = matches!(op, Write::Start(_));
         self.request(
             move |api| match op {
@@ -119,8 +228,23 @@ impl State {
                 match result {
                     Ok(mut v) if launch => s.open_session(v["session"].take()),
                     Ok(_) => {
-                        s.board.edit = None;
-                        s.board("Tasks")
+                        if let (Some(e), Some((id, title, notes, bucket, project, agent))) =
+                            (&mut s.board.edit, edit)
+                            && id == e.id
+                            && title == e.title.text.as_str()
+                            && notes == e.notes.text.as_str()
+                            && bucket == e.bucket
+                            && project == e.project
+                            && agent == e.agent
+                        {
+                            if create {
+                                e.title = TextEdit::new("")
+                            } else {
+                                s.board.edit = None
+                            }
+                        }
+                        s.board.checks = 0;
+                        s.load_tasks()
                     }
                     Err(e) => s.board.error = Some(e),
                 }
@@ -146,29 +270,57 @@ impl State {
         let item = n.map(|n| &self.board.items[n]).unwrap_or(&Value::Null);
         let mut project = item["project"].clone();
         if n.is_none()
-            && let Some(i) = self.board.filter
+            && let Some(p) = self
+                .sidebar
+                .projects
+                .iter()
+                .find(|p| Some(&p.canonical) == self.board.filter.as_ref())
         {
-            let p = &self.sidebar.projects[i];
             project = json!({"directory":p.canonical,"id":p.id})
         }
+        self.board.menu = None;
+        self.board.version += 1;
         self.board.edit = Some(Edit {
             id: item["id"].as_str().map(str::to_owned),
             title: TextEdit::new(item["title"].as_str().unwrap_or_default()),
             notes: TextEdit::new(item["notes"].as_str().unwrap_or_default()),
-            agent: item["assignee"] == "agent",
+            agent: item["assignee"] == "agent" || n.is_none() && self.prefs.task_assignee == 2,
             project,
             bucket,
             deleting: false,
         });
-        tx.focus_when_shown("task-title", true)
+        tx.focus_when_shown("task-title", true);
+        if n.is_none() {
+            tx.scroll_to_bottom(BUCKETS[bucket])
+        }
     }
     fn save_task(&mut self) {
         let Some(e) = &self.board.edit else { return };
         if e.title.text.trim().is_empty() {
             return;
         }
-        let body = json!({"title":e.title.text.trim(),"notes":e.notes.text,"project":e.project,"bucket":BUCKETS[e.bucket],"assignee":if e.agent{"agent"}else{"user"}});
+        if e.title.text.encode_utf16().count() > 500 || e.notes.text.encode_utf16().count() > 10_000
+        {
+            self.board.error =
+                Some("Use at most 500 characters for the title and 10,000 for notes.".into());
+            return;
+        }
+        let mut body = json!({"title":e.title.text.trim(),"notes":e.notes.text.trim(),"project":e.project,"bucket":BUCKETS[e.bucket],"assignee":if e.agent{"agent"}else{"user"}});
         self.task(if let Some(id) = &e.id {
+            if let Some(before) = self.board.items.iter().find(|v| v["id"] == *id) {
+                body.as_object_mut()
+                    .unwrap()
+                    .retain(|key, value| match key.as_str() {
+                        "notes" => before[key].as_str().unwrap_or_default() != value,
+                        "assignee" => before[key].as_str().unwrap_or("user") != value,
+                        _ => before[key] != *value,
+                    });
+                if body.as_object().unwrap().is_empty() {
+                    self.board.edit = None;
+                    self.board.version += 1;
+                    return;
+                }
+            }
             Write::Change(id.clone(), body)
         } else {
             Write::Create(body)
@@ -183,179 +335,101 @@ fn editor(s: &State, t: Theme) -> El {
     let mut actions = row().w_full().center_y().gap(6.);
     if let Some(id) = e.id.clone() {
         actions = actions.child(
-            button(
-                t,
-                "delete-task",
-                if e.deleting {
-                    "Confirm deletion"
-                } else {
-                    "Delete"
-                },
-            )
-            .on_press(move |s: &mut State| {
-                let edit = s.board.edit.as_mut().unwrap();
-                if edit.deleting {
-                    s.task(Write::Delete(id.clone()))
-                } else {
-                    edit.deleting = true
-                }
-            }),
+            t.button("delete-task", "Delete task")
+                .px(4.)
+                .child(label(
+                    if e.deleting { "Confirm" } else { "Delete" },
+                    12.,
+                    500.,
+                    t.error,
+                ))
+                .on_press(move |s: &mut State| {
+                    let edit = s.board.edit.as_mut().unwrap();
+                    if edit.deleting {
+                        s.task(Write::Delete(id.clone()))
+                    } else {
+                        edit.deleting = true
+                    }
+                }),
         )
     }
-    let mut buckets = row().w_full();
-    for (i, name) in NAMES
-        .iter()
-        .enumerate()
-        .take(if e.id.is_some() { 4 } else { 3 })
-    {
-        let b = button(t, BUCKETS[i], name)
-            .on_press(move |s: &mut State| s.board.edit.as_mut().unwrap().bucket = i);
-        buckets = buckets.child(if i == e.bucket { b.fill(t.selected) } else { b })
+    let title = text_input(&e.title, TextStyle::new(13., 500.))
+        .key("task-title")
+        .placeholder("New task", t.muted)
+        .w_full()
+        .h(20.)
+        .color(t.ink)
+        .on_edit(|s: &mut State| &mut s.board.edit.as_mut().unwrap().title)
+        .on_submit(|s: &mut State, _| s.save_task());
+    if e.id.is_none() {
+        return row()
+            .w_full()
+            .px(12.)
+            .h(42.)
+            .gap(10.)
+            .radius(10.)
+            .center_y()
+            .fill(t.elevated)
+            .border(1., t.selected)
+            .child(el().size(17., 17.).radius(9.).border(1.5, t.muted))
+            .child(title.w(0.).grow(1.));
     }
-    let project = s
-        .sidebar
-        .projects
-        .iter()
-        .position(|p| e.project["id"] == p.id);
     col()
         .w_full()
-        .max_w(550.)
         .gap(10.)
-        .padding(14.)
-        .radius(14.)
+        .padding(12.)
+        .radius(10.)
+        .border(1., t.selected)
         .fill(t.elevated)
-        .child(
-            text_input(&e.title, TextStyle::new(15., 500.))
-                .key("task-title")
-                .placeholder("Task title", t.muted)
-                .w_full()
-                .color(t.ink)
-                .on_edit(|s: &mut State| &mut s.board.edit.as_mut().unwrap().title)
-                .on_submit(|s: &mut State, _| s.save_task()),
-        )
+        .child(title)
         .child(
             text_input(&e.notes, TextStyle::new(13., 400.))
                 .key("task-notes")
                 .placeholder("Notes", t.muted)
                 .w_full()
-                .min_h(50.)
+                .min_h(57.)
+                .max_h(120.)
                 .wrap()
                 .color(t.secondary)
                 .on_edit(|s: &mut State| &mut s.board.edit.as_mut().unwrap().notes),
         )
-        .child(buckets)
         .child(
-            row()
-                .child(
-                    button(t, "assign", if e.agent { "Agent" } else { "You" }).on_press(
-                        |s: &mut State| {
-                            let e = s.board.edit.as_mut().unwrap();
-                            e.agent = !e.agent
-                        },
-                    ),
-                )
-                .child(
-                    button(
-                        t,
-                        "project",
-                        project.map_or("No project", |i| s.sidebar.projects[i].title()),
-                    )
-                    .on_press(move |s: &mut State| {
-                        s.board.edit.as_mut().unwrap().project = s
-                            .sidebar
-                            .projects
-                            .get(project.map_or(0, |i| i + 1))
-                            .map_or(Value::Null, |p| json!({"id":p.id,"directory":p.canonical}))
-                    }),
-                ),
+            col()
+                .w_full()
+                .gap(6.)
+                .child(cards::select(t, Menu::Bucket, NAMES[e.bucket]))
+                .child(cards::select(
+                    t,
+                    Menu::Assignee,
+                    if e.agent { "For an agent" } else { "For me" },
+                ))
+                .child(cards::select(
+                    t,
+                    Menu::Project,
+                    cards::project_name(s, Some(e.project["directory"].as_str().unwrap_or(""))),
+                )),
         )
         .child(
             actions
                 .child(spacer())
+                .gap(0.)
                 .child(
                     button(t, "cancel-task", "Cancel")
-                        .on_press(|s: &mut State| s.board.edit = None),
+                        .px(5.)
+                        .on_press(|s: &mut State| {
+                            s.board.edit = None;
+                            s.board.version += 1
+                        }),
                 )
                 .child(
-                    button(t, "save-task", "Save")
-                        .fill(t.selected)
+                    t.button("save-task", "Save")
+                        .px(9.)
+                        .h(28.)
+                        .fill(t.ink)
+                        .child(label("Save", 12., 500., t.surface))
                         .on_press(State::save_task),
                 ),
         )
-}
-fn card(s: &State, t: Theme, i: usize, j: usize) -> El {
-    let n = s.board.columns[i][j];
-    let item = &s.board.items[n];
-    let id = item["id"].as_str().unwrap().to_owned();
-    let name = item["title"].as_str().unwrap();
-    let bucket = if i == 3 {
-        item["reopen"].as_str().unwrap_or("today")
-    } else {
-        "done"
-    }
-    .to_owned();
-    let mut card = col()
-        .w_full()
-        .gap(4.)
-        .radius(9.)
-        .padding(7.)
-        .fill(t.elevated)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    t.icon(
-                        &format!("done-{id}"),
-                        if i == 3 { "Reopen" } else { "Complete" },
-                        if i == 3 {
-                            &glyph::Tick02
-                        } else {
-                            &glyph::CheckmarkCircle02
-                        },
-                    )
-                    .on_press(move |s: &mut State| {
-                        s.task(Write::Change(id.clone(), json!({"bucket":bucket})))
-                    }),
-                )
-                .child(
-                    button(t, &format!("task-{n}"), name)
-                        .min_h(32.)
-                        .grow(1.)
-                        .shrink()
-                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                            s.edit_task(Some(n), i, tx)
-                        }),
-                ),
-        );
-    if let Some(notes) = item["notes"].as_str() {
-        card = card.child(label(notes, 12., 400., t.secondary))
-    }
-    if let Some(id) = item["workSessionID"]
-        .as_str()
-        .or(item["sessionID"].as_str())
-    {
-        let path = format!("/sessions/{id}");
-        card = card.child(button(t, &format!("chat-{n}"), "Open chat").on_press(
-            move |s: &mut State| {
-                let path = path.clone();
-                s.request(
-                    move |api| api.get(&path, &[]),
-                    |s, r| match r {
-                        Ok(v) => s.open_session(v),
-                        Err(e) => s.board.error = Some(e),
-                    },
-                )
-            },
-        ))
-    } else if item["assignee"] == "agent" && i != 3 {
-        let id = item["id"].as_str().unwrap().to_owned();
-        card = card.child(
-            button(t, &format!("start-{n}"), "Start agent")
-                .on_press(move |s: &mut State| s.task(Write::Start(id.clone()))),
-        )
-    }
-    col().pb(6.).w_full().child(card)
 }
 pub fn view(s: &State, t: Theme, space: f32) -> El {
     let b = &s.board;
@@ -428,101 +502,33 @@ pub fn view(s: &State, t: Theme, space: f32) -> El {
                     .pt(6.),
             )
         }
-        return out.child(match plugin {
+        let mut setup = match plugin {
             "failed" | "unavailable" => setup,
             "loading" => setup.child(
                 button(t, "check-plugin", "Check again").on_press(|s: &mut State| s.board("Tasks")),
             ),
             _ => setup.child(
-                button(t, "install", "Enable tasks")
+                button(t, "install", "Turn on Tasks")
                     .fill(t.selected)
                     .on_press(|s: &mut State| s.task(Write::Install)),
             ),
-        });
+        };
+        if let Some(path) = b.plugin["path"].as_str() {
+            setup = setup.child(
+                rune::text(path.to_owned())
+                    .font(TextStyle::new(12., 400.).mono().lh(18.))
+                    .w(440.)
+                    .wrap_anywhere()
+                    .color(t.muted)
+                    .pt(10.),
+            )
+        }
+        return out.child(setup);
     }
-    let mut bar = row()
-        .w_full()
-        .center_y()
-        .child(label("Tasks", 20., 600., t.ink))
-        .child(spacer());
     if plugin == "outdated" {
-        bar = bar.child(
+        out = out.child(
             button(t, "install", "Update plugin").on_press(|s: &mut State| s.task(Write::Install)),
         )
     }
-    out = out.child(
-        bar.child(
-            button(
-                t,
-                "filter",
-                b.filter
-                    .map_or("All projects", |i| s.sidebar.projects[i].title()),
-            )
-            .on_press(|s: &mut State| {
-                let i = s.board.filter.map_or(0, |i| i + 1);
-                s.board.filter = (i < s.sidebar.projects.len()).then_some(i);
-                s.board
-                    .index(s.sidebar.projects.get(i).map(|p| p.id.as_str()))
-            }),
-        )
-        .child(
-            t.icon("refresh-board", "Refresh", &glyph::Refresh)
-                .on_press(|s: &mut State| s.board("Tasks")),
-        ),
-    );
-    if b.edit.is_some() {
-        out = out.child(editor(s, t))
-    }
-    let mut columns = row().w_full().h(0.).grow(1.).gap(12.);
-    for (i, name) in NAMES.iter().enumerate() {
-        let mut bar = row()
-            .w_full()
-            .h(32.)
-            .center_y()
-            .child(label(name, 13., 600., t.ink))
-            .child(spacer());
-        if i != 3 {
-            bar = bar.child(
-                t.icon(&format!("add-{i}"), "Add task", &glyph::Add01)
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.edit_task(None, i, tx)),
-            )
-        }
-        let list = col()
-            .w_full()
-            .growth(Default::default())
-            .virtual_rows(
-                b.columns[i].len(),
-                64.,
-                move |s: &State, j| {
-                    s.board.items[s.board.columns[i][j]]["id"]
-                        .as_str()
-                        .unwrap()
-                        .into()
-                },
-                move |s: &State, j| card(s, t, i, j),
-            )
-            .virtual_rows_version(b.version);
-        columns = columns.child(
-            col()
-                .w(0.)
-                .grow(1.)
-                .h_full()
-                .padding(if space < 760. { 4. } else { 8. })
-                .radius(12.)
-                .fill(t.under)
-                .child(bar)
-                .child(
-                    col()
-                        .key(BUCKETS[i])
-                        .w_full()
-                        .h(0.)
-                        .grow(1.)
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(list),
-                ),
-        )
-    }
-    out.child(columns)
+    cards::view(s, t, space, out)
 }

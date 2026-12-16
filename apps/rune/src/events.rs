@@ -297,6 +297,9 @@ fn read(
                 };
                 Box::new(move |s| {
                     let kind = event["type"].as_str().unwrap_or_default();
+                    if kind == "tasks" {
+                        s.tasks_changed()
+                    }
                     if matches!(kind, "source" | "app" | "list") {
                         s.refresh_apps()
                     }

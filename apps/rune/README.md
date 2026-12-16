@@ -72,7 +72,10 @@ thread at startup, also useful with `--snap`.
   pinned threads to reorder. The title-bar menu adds rename, fork, compact
   and undo/redo.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
-  tasks plugin; external connections report it as unavailable. Apps opens
+  tasks plugin; external connections report it as unavailable. Filter by
+  project or assignee, press Return to keep adding tasks, drag cards between
+  lists or select a title to edit. Start an agent task in its assigned project
+  and return to the linked chat from its card. Apps opens
   interactive views, run history, linked chats, code and settings. Choose
   an icon or override the model inherited from the creating chat.
   Session details are in the title bar, with subagents,

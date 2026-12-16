@@ -23,7 +23,7 @@ const names =
 ArrowLeft02 ArrowRight02 ArrowLeft01 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeftClose PanelRightOpen
 MaximizeScreen MinimizeScreen CommentAdd01 LinkSquare02 Message01 Play
 Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet
-FileEdit Bot BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal
+FileEdit Bot BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal Calendar03 Archive03 User
 Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch
 Link01 Layers01 Coins01 FolderGit2 Keyboard PaintBoard Settings02 Sun03 Moon02 Computer`.split(
     /\s+/,

@@ -27,6 +27,7 @@ pub struct Preferences {
     pub tree_hidden: bool,
     pub diff_split: bool,
     pub terminal_height: u16,
+    pub task_assignee: u8,
 }
 #[derive(Serialize, Deserialize)]
 struct SavedDraft {
