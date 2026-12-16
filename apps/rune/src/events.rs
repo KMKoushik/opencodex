@@ -248,6 +248,11 @@ impl State {
             }
         }
         if affects_sidebar(&event.kind) {
+            if (ty.starts_with("permission.") || ty.starts_with("form."))
+                && let Some(id) = id
+            {
+                self.chat.activity.request_changed(id)
+            }
             self.sidebar_due()
         }
         if affects_sidebar(&event.kind)
@@ -383,6 +388,8 @@ fn read(
                         s.load_details()
                     }
                     s.terminals_changed(None);
+                    s.shells_changed(None);
+                    s.chat.activity.reconnect();
                     s.load_models();
                     s.load_permissions();
                     s.load_inbox();
@@ -459,13 +466,17 @@ fn read(
                 );
                 let tree = matches!(ty, "worktree.updated" | "worktree.resolved");
                 let pty = ty.starts_with("pty.");
-                if models || workspace || tree || pty {
+                let shell = matches!(ty, "shell.created" | "shell.exited" | "shell.deleted");
+                if models || workspace || tree || pty || shell {
                     let reset = matches!(ty, "skill.updated" | "config.updated");
                     let dir = event.location.and_then(|v| v.directory);
                     if tx
                         .send(Box::new(move |s| {
                             if models {
                                 s.load_models()
+                            }
+                            if shell {
+                                s.shells_changed(dir.as_deref())
                             }
                             if tree {
                                 s.checkout_changed(event.data.project.as_deref())

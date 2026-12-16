@@ -225,6 +225,7 @@ pub fn view(s: &State, t: Theme) -> El {
     if let Some(host) = &b.host
         && !s.apps.dialog_open()
         && !s.preview_open()
+        && !s.chat.activity.dialog_open()
     {
         slot = slot.native_view(host)
     } else if let Some(frame) = &b.frame {

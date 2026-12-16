@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub mod activity;
 pub mod children;
 mod forms;
 pub mod prompt;
@@ -48,7 +49,8 @@ pub struct Chat {
     pub inbox: rune::Latest<crate::Update>,
     waiting: Vec<Pending>,
     inbox_error: Option<String>,
-    pub blocking: bool,
+    pub activity: activity::Tray,
+    blocking: Vec<activity::Blocker>,
     moving: bool,
     pub context: Option<(u64, Model)>,
     pub form_read: rune::Latest<crate::Update>,
@@ -113,7 +115,7 @@ struct Block {
 struct Page {
     blocks: Vec<Block>,
     older: Option<String>,
-    blocking: bool,
+    blocking: Vec<activity::Blocker>,
     context: Option<(u64, Model)>,
 }
 impl Page {
@@ -289,14 +291,15 @@ fn page(
         }
     }
     let mut latest = messages.iter().filter(|m| m["type"] == "assistant");
-    let blocking = latest.clone().next().is_some_and(|m| {
-        !m["time"]["completed"].is_number()
-            && m["content"].as_array().into_iter().flatten().any(|p| {
-                p["type"] == "tool"
-                    && p["state"]["status"] == "running"
-                    && matches!(p["name"].as_str(), Some("shell" | "subagent"))
-            })
-    });
+    let blocking = latest
+        .clone()
+        .next()
+        .filter(|m| !m["time"]["completed"].is_number())
+        .and_then(|m| m["content"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(activity::Blocker::read)
+        .collect();
     let context = latest.find_map(|m| {
         let tok = &m["tokens"];
         let n = [
@@ -462,7 +465,7 @@ impl State {
         )
     }
     pub fn background_work(&mut self) {
-        if self.chat.moving || !self.chat.blocking {
+        if self.chat.moving || self.chat.blocking.is_empty() {
             return;
         }
         let path = format!("/sessions/{}/background", self.drafts.key);
@@ -937,22 +940,6 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
                 .on_press(State::load_inbox),
         )
     }
-    if c.blocking && scope == Scope::Main {
-        center = center.child(
-            t.button("background", "Move to background")
-                .child(label(
-                    if c.moving {
-                        "Moving…"
-                    } else {
-                        "Move to background"
-                    },
-                    13.,
-                    500.,
-                    t.secondary,
-                ))
-                .on_press(State::background_work),
-        )
-    }
     if c.detached {
         let key = format!("timeline-{id}");
         center = center.child(
@@ -1192,6 +1179,9 @@ pub fn view(s: &State, t: Theme, viewport: f32) -> El {
                 .child(label(e, 13., 400., t.error))
                 .on_press(State::load_forms),
         )
+    }
+    if let Some(tray) = activity::view(s, t, width) {
+        center = center.child(tray)
     }
     center = permission(center, c, Scope::Main, t, width);
     if s.child_reader {

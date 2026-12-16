@@ -136,7 +136,7 @@ pub(super) enum Display {
         active: bool,
     },
 }
-fn duration(ms: i64) -> String {
+pub(super) fn duration(ms: i64) -> String {
     let total = (ms.max(0) + 500) / 1000;
     let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
     match (h, m, s) {
@@ -147,7 +147,7 @@ fn duration(ms: i64) -> String {
         _ => format!("{h}h {m}m"),
     }
 }
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

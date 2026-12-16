@@ -480,6 +480,7 @@ impl State {
             |s, result| match result {
                 Ok(running) => {
                     s.sidebar.live.running = running;
+                    s.running_agents();
                     s.refresh_attention(true);
                     s.sidebar.rebuild()
                 }

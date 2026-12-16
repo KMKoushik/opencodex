@@ -100,6 +100,9 @@ impl Sidebar {
     pub fn running(&self, id: &str) -> bool {
         self.live.running.contains(id)
     }
+    pub fn active_ids(&self) -> impl Iterator<Item = &String> {
+        self.live.running.iter()
+    }
 }
 #[derive(Deserialize)]
 struct Page {

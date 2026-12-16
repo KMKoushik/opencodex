@@ -299,6 +299,8 @@ impl State {
         self.thumbnails();
         self.check_checkout();
         self.load_inbox();
+        self.load_shells();
+        self.running_agents();
         self.load_permissions();
         if catalog.valid(self.directory()) {
             self.chat.catalog = catalog
@@ -360,6 +362,7 @@ impl State {
         changed |= self.poll_files(tx);
         changed |= self.poll_children(tx);
         changed |= self.poll_sidebar(tx);
+        changed |= self.poll_activity(tx);
         changed |= self.poll_board(tx);
         self.persist(tx);
         self.poll_sign_in(tx);
@@ -652,6 +655,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
+    if let Some(dialog) = chat::activity::dialog(s, t, cx.window_size()) {
+        return root.child(dialog);
+    }
     if let Some(dialog) = workbench::delete_dialog(s, t)
         .or_else(|| workbench::side_dialog(s, t))
         .or_else(|| editor::discard_dialog(s, t))
@@ -679,6 +685,9 @@ fn main() {
             if !tx.key_repeat() {
                 tx.toggle_full_screen()
             }
+            return true;
+        }
+        if s.activity_key(e, tx) {
             return true;
         }
         if s.preview_open() {

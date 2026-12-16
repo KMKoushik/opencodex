@@ -67,6 +67,12 @@ thread at startup, also useful with `--snap`.
   choices, free text, numbers, booleans, external links and answer review.
   Pending prompts appear from the native inbox. Sending while blocked on
   a shell or subagent asks the gateway to background that work.
+- The activity tray above the composer follows running subagents and shell
+  commands even after the reply finishes. Expand it to open a child chat,
+  inspect requests, or read a command's recent output. Only an open output
+  reader polls, using byte cursors and keeping the last 64 KiB. **Stop command**
+  asks for confirmation and stops only that OpenCode shell. The disclosure
+  preference is shared across chats.
 - New threads have starter prompts. For Git projects, choose **Local** or
   **New worktree** below the composer and search for a starting branch.
   The gateway moves the empty session before the first prompt is sent.

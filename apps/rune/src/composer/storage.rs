@@ -23,6 +23,7 @@ pub struct Preferences {
     pub focus: bool,
     pub excluded: Vec<String>,
     pub pinned_ids: Vec<String>,
+    pub tray_open: bool,
     pub panel_width: u16,
     pub tree_width: u16,
     pub tree_hidden: bool,
