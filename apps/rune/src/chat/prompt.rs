@@ -1,10 +1,11 @@
 use super::*;
+use crate::docx::{self, Word};
 use base64::prelude::*;
-use rune::{Pixels, SurfaceFit};
+use rune::{Pixels, SurfaceFit, Tx};
 use std::sync::Arc;
 
 #[derive(Clone)]
-enum Bytes {
+pub(super) enum Bytes {
     Draft(Arc<[u8]>),
     Sent {
         session: String,
@@ -65,6 +66,7 @@ pub fn original(
     Err("Could not find the original prompt. Reload this chat.".into())
 }
 pub(super) enum Preview {
+    Word(String, Bytes, Option<Result<Box<Word>>>),
     Image(String, Option<Result<Pixels>>),
     Annotations(String, Arc<[Annotation]>),
 }
@@ -84,6 +86,20 @@ struct File {
     thumb: Option<Pixels>,
 }
 impl State {
+    pub fn attachment_word(&self) -> Option<&Word> {
+        if let Some(Preview::Word(_, _, Some(Ok(doc)))) = &self.chat.preview {
+            Some(doc)
+        } else {
+            None
+        }
+    }
+    pub fn attachment_word_mut(&mut self) -> Option<&mut Word> {
+        if let Some(Preview::Word(_, _, Some(Ok(doc)))) = &mut self.chat.preview {
+            Some(doc)
+        } else {
+            None
+        }
+    }
     pub fn preview_open(&self) -> bool {
         self.chat.preview.is_some()
     }
@@ -101,34 +117,21 @@ impl State {
         self.open_attachment(name, Bytes::Draft(data), image, tx)
     }
     fn open_attachment(&mut self, name: String, source: Bytes, image: bool, tx: &mut rune::Tx) {
-        if !image {
-            if self.headless {
-                return;
-            }
-            let file_name = std::path::Path::new(&name)
-                .file_name()
-                .map(|v| v.to_string_lossy().into_owned());
-            return tx.save_file(
-                rune::FileDialogOptions {
-                    file_name,
-                    ..Default::default()
-                },
-                move |s: &mut State, result, _| match result {
-                    Ok(Some(path)) => s.request(
-                        move |api| {
-                            let bytes = source.load(api)?;
-                            std::fs::write(path, bytes).map_err(|e| e.to_string())
-                        },
-                        |s, r| {
-                            if let Err(e) = r {
-                                s.chat.failure = Some(e)
-                            }
-                        },
-                    ),
-                    Err(e) => s.chat.failure = Some(e.to_string()),
-                    _ => {}
+        if docx::supported(&name) {
+            self.preview(Preview::Word(name, source.clone(), None));
+            tx.focus_when_shown("word-dialog", false);
+            return self.latest(
+                |s| &s.chat.image_read,
+                move |api| Word::read(&source.load(api)?),
+                |s, r| {
+                    if let Some(Preview::Word(_, _, data)) = &mut s.chat.preview {
+                        *data = Some(r)
+                    }
                 },
             );
+        }
+        if !image {
+            return self.download_attachment(name, source, tx);
         }
         self.preview(Preview::Image(name, None));
         self.latest(
@@ -147,6 +150,35 @@ impl State {
             },
         )
     }
+    fn download_attachment(&mut self, name: String, source: Bytes, tx: &mut rune::Tx) {
+        if self.headless {
+            return;
+        }
+        let file_name = std::path::Path::new(&name)
+            .file_name()
+            .map(|v| v.to_string_lossy().into_owned());
+        tx.save_file(
+            rune::FileDialogOptions {
+                file_name,
+                ..Default::default()
+            },
+            move |s: &mut State, result, _| match result {
+                Ok(Some(path)) => s.request(
+                    move |api| {
+                        let bytes = source.load(api)?;
+                        std::fs::write(path, bytes).map_err(|e| e.to_string())
+                    },
+                    |s, r| {
+                        if let Err(e) = r {
+                            s.chat.failure = Some(e)
+                        }
+                    },
+                ),
+                Err(e) => s.chat.failure = Some(e.to_string()),
+                _ => {}
+            },
+        );
+    }
 }
 pub fn overlay(s: &State, t: Theme, (w, h): (f32, f32)) -> Option<El> {
     let preview = s.chat.preview.as_ref()?;
@@ -157,6 +189,52 @@ pub fn overlay(s: &State, t: Theme, (w, h): (f32, f32)) -> Option<El> {
         .h_full()
         .on_press(State::dismiss_preview);
     match preview {
+        Preview::Word(name, source, data) => {
+            let width = (w - 32.).clamp(180., 1000.);
+            let body = match data {
+                Some(Ok(doc)) => doc.view(t, name, width - 2., true),
+                Some(Err(e)) => label(e, 13., 400., t.error).padding(16.).wrap_anywhere(),
+                None => label("Loading document…", 13., 400., t.muted).padding(16.),
+            };
+            let source = source.clone();
+            let file = name.clone();
+            let header = row()
+                .w_full()
+                .h(48.)
+                .center_y()
+                .px(16.)
+                .gap(12.)
+                .child(label(name, 14., 400., t.ink).grow(1.))
+                .child(
+                    t.button("word-download", "Download")
+                        .child(label("Download", 13., 500., t.ink))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.download_attachment(file.clone(), source.clone(), tx)
+                        }),
+                )
+                .child(
+                    t.icon("close-document", "Close document preview", &glyph::Cancel01)
+                        .on_press(State::dismiss_preview),
+                );
+            root = root
+                .child(backdrop.fill(rune::Color::srgb(0).alpha(0.58)))
+                .child(
+                    col()
+                        .key("word-dialog")
+                        .role("dialog")
+                        .label(format!("Document preview: {name}"))
+                        .focusable(true)
+                        .size(width, (h - 32.).clamp(100., 900.))
+                        .fill(t.surface)
+                        .border(1., t.border)
+                        .clip_rounded(12.)
+                        .radius(12.)
+                        .shadow(6., 20., t.shadow)
+                        .child(header)
+                        .child(el().w_full().h(1.).fill(t.border))
+                        .child(body),
+                )
+        }
         Preview::Image(name, data) => {
             let width = (w - 32.).clamp(180., 1100.);
             let max = (h - 116.).max(80.);
@@ -511,7 +589,14 @@ impl Context {
             bubble = bubble.child(
                 element
                     .key(format!("attachment-{message}-{index}"))
-                    .label(format!("{} {name}", if image { "Preview" } else { "Save" }))
+                    .label(format!(
+                        "{} {name}",
+                        if image || docx::supported(&name) {
+                            "Preview"
+                        } else {
+                            "Download"
+                        }
+                    ))
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         let session = scope.id(s).to_owned();
                         s.open_attachment(

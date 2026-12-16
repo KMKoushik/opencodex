@@ -1,4 +1,5 @@
 use super::*;
+use crate::docx::Word;
 use base64::prelude::*;
 use rune::{PdfPreview, Pixels, Player, PlayerState, SurfaceFit};
 use rune_kit::{
@@ -18,7 +19,7 @@ pub enum Document {
         image: Pixels,
     },
     Video(Player),
-    Word(Vec<String>),
+    Word(Box<Word>),
     Binary(u64),
 }
 fn pdf(bytes: Arc<[u8]>, index: usize) -> Result<Document> {
@@ -30,51 +31,6 @@ fn pdf(bytes: Arc<[u8]>, index: usize) -> Result<Document> {
         count: pdf.page_count(),
         image: Pixels::from_rgba(page.width, page.height, page.rgba),
     })
-}
-fn word(bytes: Vec<u8>) -> Result<Vec<String>> {
-    use quick_xml::events::Event;
-    use std::io::{Cursor, Read};
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    let xml = archive
-        .by_name("word/document.xml")
-        .map_err(|e| e.to_string())?;
-    const LIMIT: u64 = 16 * 1024 * 1024;
-    let mut content = Vec::new();
-    xml.take(LIMIT + 1)
-        .read_to_end(&mut content)
-        .map_err(|e| e.to_string())?;
-    if content.len() as u64 > LIMIT {
-        return Err("Word document exceeds the 16 MiB preview limit.".into());
-    }
-    let mut reader = quick_xml::Reader::from_reader(content.as_slice());
-    let mut paragraphs = vec![];
-    let mut paragraph = String::new();
-    let mut in_text = false;
-    loop {
-        match reader.read_event().map_err(|e| e.to_string())? {
-            Event::Start(e) if e.local_name().as_ref() == b"t" => in_text = true,
-            Event::End(e) if e.local_name().as_ref() == b"t" => in_text = false,
-            Event::Text(e) if in_text => {
-                paragraph.push_str(&e.decode().map_err(|e| e.to_string())?)
-            }
-            Event::GeneralRef(r) if in_text => {
-                let entity = format!("&{};", r.decode().map_err(|e| e.to_string())?);
-                paragraph
-                    .push_str(&quick_xml::escape::unescape(&entity).map_err(|e| e.to_string())?)
-            }
-            Event::Empty(e) if e.local_name().as_ref() == b"tab" => paragraph.push('\t'),
-            Event::Empty(e) if e.local_name().as_ref() == b"br" => paragraph.push('\n'),
-            Event::End(e) if e.local_name().as_ref() == b"p" => {
-                paragraphs.push(std::mem::take(&mut paragraph))
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-        if paragraphs.len() > 200_000 || paragraph.len() > 128 * 1024 {
-            return Err("Document too large to preview.".into());
-        }
-    }
-    Ok(paragraphs)
 }
 pub fn load(
     api: &Api,
@@ -121,8 +77,8 @@ pub fn load(
                 api.origin
             ))))
         }
-        Some("docx") => word(
-            BASE64_STANDARD
+        Some("docx") => Word::read(
+            &BASE64_STANDARD
                 .decode(string(&v, "data")?)
                 .map_err(|e| e.to_string())?,
         )
@@ -138,6 +94,22 @@ pub fn load(
     }
 }
 impl State {
+    pub fn workspace_word(&self) -> Option<&Word> {
+        if let Some(Document::Word(doc)) = self.document() {
+            Some(doc)
+        } else {
+            None
+        }
+    }
+    pub fn workspace_word_mut(&mut self) -> Option<&mut Word> {
+        if let Some(Ok(Content::Document(doc))) = &mut self.panel.data
+            && let Document::Word(word) = doc.as_mut()
+        {
+            Some(word)
+        } else {
+            None
+        }
+    }
     pub(super) fn edit_document(&mut self) {
         let Some(Page::Document(path, diff)) = self.panel.page.clone() else {
             return;
@@ -361,37 +333,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                 .child(label(&path, 12., 400., t.ink))
                 .on_press(move |s: &mut State| s.show(Page::Document(path.clone(), false)))
         }),
-        Document::Word(paragraphs) => col()
-            .w_full()
-            .h(0.)
-            .grow(1.)
-            .fill(t.under)
-            .child(
-                label("Word document · Read-only preview", 11., 400., t.muted)
-                    .w_full()
-                    .padding(12.)
-                    .fill(t.surface),
-            )
-            .child(col().w_full().h(0.).grow(1.).padding(32.).child(list_view(
-                s,
-                paragraphs.len(),
-                move |s, i| {
-                    let Some(Document::Word(paragraphs)) = s.document() else {
-                        return col();
-                    };
-                    text(paragraphs[i].clone())
-                        .font(TextStyle::new(15., 400.).lh(24.))
-                        .color(t.ink)
-                        .w_full()
-                        .fill(t.surface)
-                        .px(40.)
-                        .py(8.)
-                        .pt(if i == 0 { 48. } else { 8. })
-                        .pb(if i + 1 == paragraphs.len() { 48. } else { 8. })
-                        .wrap_anywhere()
-                        .selectable(true)
-                },
-            ))),
+        Document::Word(doc) => doc.view(t, path, width, false),
         Document::Image(image) | Document::Pdf { image, .. } => {
             let (iw, ih) = image.size();
             let w = (width - 28.) * s.panel.files.zoom;

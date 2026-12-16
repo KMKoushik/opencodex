@@ -7,6 +7,7 @@ mod browser;
 mod chat;
 mod composer;
 mod details;
+mod docx;
 mod editor;
 mod events;
 mod settings;
@@ -713,6 +714,9 @@ fn main() {
             return true;
         }
         if s.project_key(e, tx) || s.activity_key(e, tx) {
+            return true;
+        }
+        if s.word_key(e, tx) {
             return true;
         }
         if s.preview_open() {

@@ -357,10 +357,10 @@ pub(super) fn chips(d: &Draft, t: Theme, pane: Pane) -> El {
                         .focusable(true)
                         .label(format!(
                             "{} {}",
-                            if f.mime.starts_with("image/") {
+                            if f.mime.starts_with("image/") || crate::docx::supported(&f.name) {
                                 "Preview"
                             } else {
-                                "Save"
+                                "Download"
                             },
                             f.name
                         ))

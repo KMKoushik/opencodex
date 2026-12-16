@@ -58,6 +58,7 @@ thread at startup, also useful with `--snap`.
   edit or remove these comments before sending.
   Select a sent comment chip to inspect quotes and notes. Select an image
   in the draft or transcript for a larger preview; Escape dismisses it.
+  DOCX attachments open a searchable document preview with a Download action.
   Other attachments open the system save dialog.
 - Type to compose, `/` for local and server commands and skills, or `@` for
   file, skill, thread and canvas references. Use the plus button, drop files
@@ -138,7 +139,9 @@ thread at startup, also useful with `--snap`.
   Select lines in either gutter and use the comment button to attach a review
   to the draft. Click a note in the diff to edit it, or × to remove it.
   Switch Markdown to source,
-  zoom images, page PDFs, play video in-window or read DOCX paragraph text.
+  zoom images, page PDFs or play video in-window. The virtual DOCX preview
+  supports headings, styled runs, lists, simple tables, embedded raster images
+  and ⌘F. It reflows content rather than reproducing Word's print layout.
   Video, PDF and large image streaming require the gateway's local-file support.
   Text files open directly in Rune Kit’s code editor up to the gateway’s 2 MiB
   limit. Use ⌘F to search the file, Return to advance, and Escape to return to

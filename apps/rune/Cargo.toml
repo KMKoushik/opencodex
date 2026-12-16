@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 base64 = "0.23"
-quick-xml = "0.41"
+roxmltree = "0.21"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 qrcode = { version = "0.14", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
