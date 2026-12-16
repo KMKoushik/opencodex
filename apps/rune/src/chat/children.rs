@@ -136,11 +136,7 @@ impl State {
                     let active: Value = api.get("/sessions/active", &[])?;
                     let permissions: Vec<Permission> =
                         api.get(&format!("{path}/permissions"), &[])?;
-                    let forms: Vec<Value> = api.get(&format!("{path}/forms"), &[])?;
-                    let form = forms
-                        .first()
-                        .map(|v| forms::Form::new(v.clone(), forms.len()))
-                        .transpose()?;
+                    let form = forms::read(api, &id, Scope::Child)?;
                     Ok((
                         info,
                         messages,
@@ -238,7 +234,7 @@ fn entry(s: &State, t: Theme, i: usize) -> El {
         .child(symbol(&glyph::ArrowRight01, 14., t.muted))
         .on_press(move |s: &mut State| s.show(PanelPage::Children(Some(id.clone()))))
 }
-pub fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
+pub fn view(s: &State, t: Theme, width: f32, inset: f32, form_height: f32) -> El {
     let list = &s.children;
     let c = &list.chat;
     let bar = row()
@@ -340,7 +336,11 @@ pub fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
                 .grow(1.)
                 .items_center(),
         );
-        return root.child(permission(timeline, c, Scope::Child, t, width));
+        root = root.child(permission(timeline, c, Scope::Child, t, width));
+        if let Some(dock) = c.questions(t, width + 10., form_height, Scope::Child) {
+            root = root.child(col().w_full().items_center().pb(12.).child(dock))
+        }
+        return root;
     }
     let mut filter = row().center_y().radius(9.).padding(2.).fill(t.under);
     for (on, name, count) in [

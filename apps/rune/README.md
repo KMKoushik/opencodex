@@ -84,6 +84,8 @@ thread at startup, also useful with `--snap`.
   Return to send. For dates, enter `YYYY-MM-DD` or open the calendar and
   use arrows and Return. Local date-time answers include `THH:MM`.
   Collapsing a question or retrying a failed submission keeps your answers.
+  Questions from running subagents appear after the main chat’s questions.
+  You can answer in the main dock or directly in the subagent reader.
   Pending prompts appear from the native inbox. Sending while blocked on
   a shell or subagent asks the gateway to background that work.
 - The activity tray above the composer follows running subagents and shell

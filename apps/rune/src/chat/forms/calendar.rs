@@ -18,7 +18,7 @@ impl Form {
             row().w_full().center_y().child(input.w(0.).grow(1.)).child(
                 t.icon("calendar", "Choose date", &glyph::Calendar03)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        let Some(f) = scope.get_mut(s).form.as_mut() else {
+                        let Some(f) = scope.get_mut(s).dock_mut() else {
                             return;
                         };
                         if f.calendar.take().is_none() {
@@ -47,7 +47,7 @@ impl Form {
             .fill(t.elevated)
             .border(1., t.border)
             .on_key_preview(move |s: &mut State, e, tx| {
-                let Some(f) = scope.get_mut(s).form.as_mut() else {
+                let Some(f) = scope.get_mut(s).dock_mut() else {
                     return false;
                 };
                 let Some(day) = f.calendar else { return false };
@@ -86,7 +86,7 @@ impl Form {
             t.icon(key, help, icon)
                 .disabled(day.is_none())
                 .on_press(move |s: &mut State| {
-                    if let Some(f) = scope.get_mut(s).form.as_mut() {
+                    if let Some(f) = scope.get_mut(s).dock_mut() {
                         f.calendar = day
                     }
                 })
@@ -140,7 +140,7 @@ impl Form {
                         if selected { t.surface } else { t.ink },
                     ))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if let Some(f) = scope.get_mut(s).form.as_mut() {
+                        if let Some(f) = scope.get_mut(s).dock_mut() {
                             f.finish_date(i, Some(day), tx)
                         }
                     });

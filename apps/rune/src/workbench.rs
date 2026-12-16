@@ -540,7 +540,7 @@ pub fn panel(s: &State, t: Theme, width: f32, inset: f32, form_height: f32) -> E
         return side::view(s, t, width, inset, form_height);
     }
     if matches!(page, Page::Children(_)) {
-        return crate::chat::children::view(s, t, width, inset);
+        return crate::chat::children::view(s, t, width, inset, form_height);
     }
     if page.workspace() {
         return files::view(s, t, width, inset);

@@ -1009,7 +1009,11 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
     let status = if c.pending.is_some() {
         "Waiting for permission"
     } else if c.form.is_some() {
-        "Waiting for your answer"
+        if scope == Scope::Child && !s.panel.side_active() {
+            "Waiting for an answer"
+        } else {
+            "Waiting for your answer"
+        }
     } else if c.active {
         ""
     } else if !c.waiting.is_empty() {
@@ -1144,8 +1148,8 @@ pub fn side_view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
                 if attention { t.warning } else { t.muted },
             )),
     );
-    body = if let Some(form) = &c.form {
-        body.child(form.view(t, width, form_height, Scope::Child))
+    body = if let Some(form) = c.questions(t, width, form_height, Scope::Child) {
+        body.child(form)
     } else {
         body.child(composer::side_view(s, t, width))
     };
@@ -1306,10 +1310,10 @@ pub fn view(s: &State, t: Theme, viewport: f32, form_height: f32) -> El {
         center = center.child(tray)
     }
     center = permission(center, c, Scope::Main, t, width);
-    if s.child_reader {
+    if let Some(form) = c.questions(t, width, form_height, Scope::Main) {
+        center = center.child(form)
+    } else if s.child_reader {
         center = center.child(label("Subagent · Read only", 13., 450., t.muted))
-    } else if let Some(form) = &c.form {
-        center = center.child(form.view(t, width, form_height, Scope::Main))
     } else {
         center = center.child(composer::view(s, t, width));
     }

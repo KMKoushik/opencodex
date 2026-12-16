@@ -60,6 +60,7 @@ pub struct Tray {
     agent_read: Latest<Update>,
     shells: Vec<Shell>,
     agents: Vec<Agent>,
+    pub(super) questions: HashMap<String, forms::Form>,
     unrelated: HashSet<String>,
     requests_changed: HashSet<String>,
     shell_error: Option<String>,
@@ -72,12 +73,31 @@ pub struct Tray {
     reader: Option<Reader>,
 }
 impl Tray {
+    pub(super) fn question_owner(&self) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| self.questions.contains_key(&a.id))
+            .map(|a| a.id.as_str())
+    }
+    pub(super) fn question_mut(&mut self) -> Option<&mut forms::Form> {
+        let key = self
+            .agents
+            .iter()
+            .find(|a| self.questions.contains_key(&a.id))?;
+        self.questions.get_mut(&key.id)
+    }
     pub fn request_changed(&mut self, id: &str) {
+        // A request may arrive while we are still discovering its parent.
+        // The next active snapshot restarts discovery after this event.
+        if self.agent_read.is_pending() {
+            self.agent_read.cancel();
+        }
         if self.agents.iter().any(|a| a.id == id) {
             self.requests_changed.insert(id.into());
         }
     }
     pub fn reconnect(&mut self) {
+        self.agent_read.cancel();
         self.requests_changed
             .extend(self.agents.iter().map(|a| a.id.clone()))
     }
@@ -94,20 +114,6 @@ impl Tray {
             || self.agent_error.is_some()
             || self.shell_error.is_some()
     }
-}
-fn attention(api: &Api, id: &str) -> Result<Option<&'static str>> {
-    for (path, label) in [
-        ("permissions", "Needs approval"),
-        ("forms", "Has a question"),
-    ] {
-        if !api
-            .get::<Vec<serde::de::IgnoredAny>>(&format!("/sessions/{id}/{path}"), &[])?
-            .is_empty()
-        {
-            return Ok(Some(label));
-        }
-    }
-    Ok(None)
 }
 impl State {
     pub fn shells_changed(&mut self, dir: Option<&str>) {
@@ -154,6 +160,7 @@ impl State {
         let tray = &mut self.chat.activity;
         tray.unrelated.retain(|key| self.sidebar.running(key));
         tray.agents.retain(|a| self.sidebar.running(&a.id));
+        tray.questions.retain(|id, _| self.sidebar.running(id));
         tray.requests_changed
             .retain(|key| self.sidebar.running(key));
         tray.version += 1;
@@ -192,6 +199,7 @@ impl State {
             move |api| {
                 let mut unrelated = vec![];
                 let mut agents = vec![];
+                let mut questions = vec![];
                 for key in ids {
                     let mut a = if let Some(a) = cache.remove(&key) {
                         if !offline
@@ -225,18 +233,45 @@ impl State {
                             attention: None,
                         }
                     };
-                    a.attention = attention(api, &a.id).unwrap_or(Some("Could not check requests"));
+                    let permissions = api.get::<Vec<serde::de::IgnoredAny>>(
+                        &format!("/sessions/{}/permissions", a.id),
+                        &[],
+                    );
+                    let question = forms::read(api, &a.id, Scope::Main);
+                    a.attention = match (&permissions, &question) {
+                        (Err(_), _) | (_, Err(_)) => Some("Could not check requests"),
+                        (Ok(items), _) if !items.is_empty() => Some("Needs approval"),
+                        (_, Ok(Some(_))) => Some("Has a question"),
+                        _ => None,
+                    };
+                    if let Ok(next) = question {
+                        questions.push((a.id.clone(), next))
+                    }
                     agents.push(a)
                 }
                 agents.sort_by_key(|v| v.created);
-                Ok((agents, unrelated))
+                Ok((agents, unrelated, questions))
             },
             |s, r| {
                 let tray = &mut s.chat.activity;
                 tray.version += 1;
                 match r {
-                    Ok((mut agents, unrelated)) => {
+                    Ok((mut agents, unrelated, questions)) => {
                         agents.retain(|a| s.sidebar.running(&a.id));
+                        for (key, next) in questions {
+                            if !s.sidebar.running(&key) {
+                                continue;
+                            }
+                            if let Some(next) = next {
+                                if let Some(current) = tray.questions.get_mut(&key) {
+                                    current.refresh(next)
+                                } else {
+                                    tray.questions.insert(key, next);
+                                }
+                            } else {
+                                tray.questions.remove(&key);
+                            }
+                        }
                         tray.agents = agents;
                         tray.requests_changed.clear();
                         tray.unrelated.extend(unrelated);
@@ -461,7 +496,7 @@ fn badge(t: Theme, name: &str) -> El {
         .center()
         .label(name.to_owned())
         .fill(if question {
-            t.accent
+            t.ink
         } else if name == "Needs approval" {
             t.warning
         } else {
