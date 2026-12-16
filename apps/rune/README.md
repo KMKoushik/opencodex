@@ -194,8 +194,11 @@ thread at startup, also useful with `--snap`.
   from the web command catalog. Appearance follows macOS by default. Change
   light and dark presets, palette seeds, contrast and chat text size individually.
   Projects supports name, color, icon, instructions and worktree management.
-- Usage opens on Limits. Overview uses the local time zone, with period, project
-  and spend/token controls. External OpenCode connections cannot read plan
+- Usage opens on Limits with remaining allowances, usage pace and reset times.
+  Overview uses the local time zone, with period, project and spend/token controls.
+  Hover or focus a stacked bar to inspect providers. The model table follows
+  the selected metric. Both views refresh every five minutes while open.
+  External OpenCode connections cannot read plan
   limits, edit global instructions or manage local plugins.
 - Remote access uses the gateway's listener, tunnel settings, device pairing QR
   and revocation routes. Turn on notifications per event in General in the

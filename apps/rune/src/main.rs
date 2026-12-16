@@ -374,6 +374,7 @@ impl State {
         self.persist(tx);
         self.poll_sign_in(tx);
         self.poll_remote(tx);
+        changed |= self.poll_usage(tx);
         changed |= self.chat.tick(tx);
         changed
     }

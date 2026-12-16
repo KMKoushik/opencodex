@@ -22,7 +22,7 @@ const names =
   `Folder01 FolderOpen Search01 Settings01 DashboardSpeed01 CheckList GridView PencilEdit02
 ArrowLeft02 ArrowRight02 ArrowLeft01 ArrowRight01 ArrowDown01 ArrowUp02 PanelLeft PanelLeftClose PanelRightOpen
 MaximizeScreen MinimizeScreen CommentAdd01 LinkSquare02 Message01 Play Clock01 FilterHorizontal
-Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet SourceCode View
+Add01 Cancel01 PlusSign Stop Shield01 ShieldEnergy BookOpen01 TestTube01 PlusMinus LeftToRightListBullet SourceCode View TradeUp TradeDown Refresh01
 FileEdit Bot BubbleChat BubbleChatQuestion DashboardSquare02 CommandLine Globe02 InformationCircle MoreHorizontal Calendar03 Archive03 User Download04
 Copy01 Tick02 Inbox Pin Location01 CheckmarkCircle02 File01 Delete02 Refresh Cpu GitBranch FloppyDisk Undo02
 Link01 Attachment01 Layers01 Coins01 FolderGit2 Keyboard PaintBoard Settings02 Sun03 Moon02 Computer`.split(
