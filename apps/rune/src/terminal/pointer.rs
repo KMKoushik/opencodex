@@ -318,7 +318,7 @@ fn wheel(s: &mut State, w: rune::WheelEvent, tx: &mut Tx) -> bool {
             key::Key::ArrowDown
         };
         for _ in 0..count.unsigned_abs().min(12) {
-            session.send(Input::Key(key, key::Mods::empty()))
+            session.send(Input::Key(key, key::Mods::empty(), None))
         }
     } else {
         return false;

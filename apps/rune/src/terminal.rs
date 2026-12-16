@@ -53,8 +53,8 @@ enum Input {
     Select(pointer::Select),
     Copy,
     Pointer(pointer::Report),
-    Text(String),
-    Key(key::Key, key::Mods),
+    Commit(String),
+    Key(key::Key, key::Mods, Option<(char, String)>),
     Paste(Paste),
     Resize(u16, u16),
     Scroll(usize),
@@ -207,7 +207,6 @@ fn run(
                             continue;
                         }
                         _ if !link.live() => continue,
-                        Input::Text(s) => s,
                         Input::Pointer(report) => {
                             let data = mouse.encode(&vt, report)?;
                             link.send(&data);
@@ -223,10 +222,21 @@ fn run(
                             buf.truncate(len);
                             String::from_utf8(buf)?
                         }
-                        Input::Key(k, mods) => {
+                        Input::Commit(text) => text,
+                        Input::Key(k, mods, typed) => {
+                            let (base, text) =
+                                typed.map_or(('\0', None), |(base, s)| (base, Some(s)));
+                            let consumed = if text.is_some() {
+                                mods & key::Mods::SHIFT
+                            } else {
+                                key::Mods::empty()
+                            };
                             event
                                 .set_action(key::Action::Press)
                                 .set_key(k)
+                                .set_utf8(text)
+                                .set_unshifted_codepoint(base)
+                                .set_consumed_mods(consumed)
                                 .set_mods(mods);
                             let mut buf = Vec::with_capacity(32);
                             encoder
@@ -329,11 +339,13 @@ impl State {
             session.warning = Some("Paste up to 1 MiB at a time.");
             return;
         }
-        queued.fetch_add(v.len(), std::sync::atomic::Ordering::Relaxed);
-        session.send(Input::Paste(Paste {
-            bytes: v.as_bytes().to_vec(),
-            queued,
-        }));
+        let bytes = if v.contains("\r\n") {
+            v.replace("\r\n", "\n").into_bytes()
+        } else {
+            v.as_bytes().to_vec()
+        };
+        queued.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        session.send(Input::Paste(Paste { bytes, queued }));
         tx.scroll_to_bottom_instant("terminal")
     }
     pub fn hide_terminal(&mut self) {
@@ -601,17 +613,15 @@ impl State {
         mods.set(key::Mods::CTRL, e.mods.ctrl);
         mods.set(key::Mods::ALT, e.mods.alt);
         let input = match &e.key {
-            Key::Text(s) => {
-                let mut txt = if e.mods.ctrl && s.len() == 1 {
-                    char::from(s.as_bytes()[0] & 31).to_string()
-                } else {
-                    s.clone()
-                };
-                if e.mods.alt && txt.is_ascii() {
-                    txt.insert(0, '\x1b')
-                }
-                Input::Text(txt)
+            Key::Text(s) if s.is_ascii() && s.len() == 1 => {
+                let base = tx
+                    .key_base()
+                    .unwrap_or(s.as_bytes()[0] as char)
+                    .to_ascii_lowercase();
+                Input::Key(printable(base), mods, Some((base, s.clone())))
             }
+            // Preserve composed input and IME commits as a single string.
+            Key::Text(s) => Input::Commit(s.clone()),
             key => Input::Key(
                 match key {
                     Key::Enter => K::Enter,
@@ -628,7 +638,7 @@ impl State {
                     Key::Escape => K::Escape,
                     Key::PageUp => K::PageUp,
                     Key::PageDown => K::PageDown,
-                    Key::Function(n @ 1..=12) => [
+                    Key::Function(n @ 1..=24) => [
                         K::F1,
                         K::F2,
                         K::F3,
@@ -641,10 +651,23 @@ impl State {
                         K::F10,
                         K::F11,
                         K::F12,
+                        K::F13,
+                        K::F14,
+                        K::F15,
+                        K::F16,
+                        K::F17,
+                        K::F18,
+                        K::F19,
+                        K::F20,
+                        K::F21,
+                        K::F22,
+                        K::F23,
+                        K::F24,
                     ][*n as usize - 1],
                     _ => return false,
                 },
                 mods,
+                None,
             ),
         };
         if session.distance != 0 {
@@ -652,6 +675,30 @@ impl State {
         }
         session.send(input);
         true
+    }
+}
+fn printable(c: char) -> key::Key {
+    use key::Key::*;
+    match c {
+        'a'..='z' => [
+            A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+        ][(c as u8 - b'a') as usize],
+        '0'..='9' => [
+            Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+        ][(c as u8 - b'0') as usize],
+        ' ' => Space,
+        '`' => Backquote,
+        '-' => Minus,
+        '=' => Equal,
+        '\\' => Backslash,
+        '[' => BracketLeft,
+        ']' => BracketRight,
+        ';' => Semicolon,
+        '\'' => Quote,
+        ',' => Comma,
+        '.' => Period,
+        '/' => Slash,
+        _ => Unidentified,
     }
 }
 pub fn view(s: &State, t: Theme, inset: f32) -> El {

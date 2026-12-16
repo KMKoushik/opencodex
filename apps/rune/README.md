@@ -195,7 +195,9 @@ thread at startup, also useful with `--snap`.
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
   If the socket drops, the terminal resumes from its output cursor after
   1, 2 and 4 seconds. **Reconnect** retries manually after that. Pasting up to
-  1 MiB sends UTF-8 chunks without splitting characters.
+  1 MiB sends UTF-8 chunks without splitting characters. Ghostty encodes
+  control chords, F1–F24, Kitty keyboard input and bracketed paste using
+  the active terminal modes. Windows line endings paste as a single break.
   Ghostty encodes mouse buttons, motion and wheel reports when an application
   requests them. Shift+drag selects local text even in mouse-aware programs;
   Option+drag selects a rectangle. Double-click a word or triple-click a line,
