@@ -1,7 +1,7 @@
 use super::*;
 use rune::{ScrollSpec, TextSelection};
 use rune_kit::{
-    Markdown, MarkdownStyle,
+    Markdown,
     markdown::{Block, Highlight, Rendered, parse_cached},
 };
 
@@ -173,6 +173,8 @@ pub fn markdown_view(
         .on_link_tx(link)
         .selectable(true)
         .tasks_read_only()
+        .scroll_wide(true)
+        .wrap_anywhere(true)
         .windowed(true);
     if let Some(f) = find {
         md = md.highlights(f.rendered.iter().take(2000).enumerate().map(|(i, rs)| {
@@ -185,21 +187,22 @@ pub fn markdown_view(
         }))
     }
     let prose = md.render(
-        &MarkdownStyle::neutral(t.dark)
-            .text(t.secondary)
-            .muted(t.muted)
-            .heading_color(t.ink)
-            .strong_color(t.ink)
-            .link(t.ink)
-            .paragraph_margin(0., 16.)
-            .body_font(TextStyle::new(14., 400.).lh(24.5))
-            .heading_font(1, TextStyle::new(26., 600.).lh(34.))
-            .heading_font(2, TextStyle::new(20., 600.).lh(28.))
-            .heading_font(3, TextStyle::new(16., 600.).lh(22.))
-            .heading_margin(1, 0., 24.)
-            .heading_margin(2, 32., 24.)
-            .heading_margin(3, 24., 16.)
-            .prose_width(width.min(820.) - 2. * pad),
+        &crate::theme::markdown(
+            t,
+            width.min(820.) - 2. * pad,
+            TextStyle::new(14., 400.).lh(24.5),
+        )
+        .text(t.secondary)
+        .heading_color(t.ink)
+        .strong_color(t.ink)
+        .table_cell_padding(14., 9.)
+        .code_block_font(TextStyle::new(12.6, 400.).mono().lh(22.4))
+        .heading_font(1, TextStyle::new(26., 600.).lh(34.))
+        .heading_font(2, TextStyle::new(20., 600.).lh(28.))
+        .heading_font(3, TextStyle::new(16., 600.).lh(22.))
+        .heading_margin(1, 0., 24.)
+        .heading_margin(2, 32., 24.)
+        .heading_margin(3, 24., 16.),
     );
     let mut out = col().w_full().h(0.).grow(1.).child(
         col()

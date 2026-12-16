@@ -51,6 +51,7 @@ thread at startup, also useful with `--snap`.
   live alert while keeping errors in earlier turns. Usage, read receipts and
   sidebar markers update from native events without reloading the transcript.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
+  Code blocks and wide tables scroll horizontally in replies and Markdown previews.
   Scrolling near the beginning loads earlier messages. If a page fails, retry
   it in place. **Jump to latest** resumes following the reply. Hover over a
   response to copy its original Markdown. Select part of a response to quote it, add a

@@ -239,3 +239,38 @@ pub fn label(value: &str, size: f32, weight: f32, color: Color) -> El {
 pub fn spacer() -> El {
     el().grow(1.)
 }
+
+/// Common `.markdown` rules. Use the actual column measure for table sizing;
+/// code and wide tables keep their own horizontal scroll area.
+pub fn markdown(t: Theme, width: f32, font: TextStyle) -> rune_kit::MarkdownStyle {
+    rune_kit::MarkdownStyle::neutral(t.dark)
+        .text(t.ink)
+        .muted(t.muted)
+        .link(t.ink)
+        .body_font(font)
+        .strong_weight(600.)
+        .paragraph_margin(0., 16.)
+        .code_margin(16., 16.)
+        .code_block(t.under, t.hover)
+        .code_block_padding(16., 14.)
+        .code_block_radius(10.)
+        .inline_code_bg(t.hover)
+        .inline_code_pad(5.)
+        .syntax_highlight(false)
+        .shortcut_keycaps(false)
+        .wide_fade(0.)
+        .list(24., 6.)
+        .table_font(font)
+        .table_full_width(true)
+        .table_margin(16., 16.)
+        .table_radius(0.)
+        .table_outline(None)
+        .table_column_rules(None)
+        .table_header_fill(t.surface)
+        .table_header_rule(t.border)
+        .table_header_weight(600.)
+        .table_rules(t.hover)
+        .table_cell_padding(12., 10.)
+        .text_width(width)
+        .prose_width(width)
+}

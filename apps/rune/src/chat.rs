@@ -5,7 +5,7 @@ use crate::{
     theme::*,
 };
 use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, el, memo, row, text};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -799,6 +799,9 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     ))
                 }
                 Kind::Reply => {
+                    let size = s.font_size();
+                    let heading =
+                        |scale: f32| TextStyle::new(size * scale, 600.).lh(size * scale * 1.4);
                     let item = item.child(
                         Markdown::new(body.clone())
                             .highlights(matches.into_iter().map(|(rs, active)| {
@@ -811,24 +814,24 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                             .on_link_tx(timeline::link)
                             .selectable(true)
                             .tasks_read_only()
+                            .scroll_wide(true)
+                            .wrap_anywhere(true)
                             .streaming(!b.complete)
                             .windowed(true)
                             .render(
-                                &MarkdownStyle::neutral(dark)
-                                    .text(t.ink)
-                                    .muted(t.muted)
-                                    .body_font(font)
-                                    .heading_font(1, TextStyle::new(24., 600.).lh(32.))
-                                    .heading_font(2, TextStyle::new(20., 600.).lh(29.))
-                                    .heading_font(3, TextStyle::new(17., 600.).lh(26.))
-                                    .heading_margin(2, 0., 15.)
-                                    .code_block(t.under, t.hover)
-                                    .code_block_font(TextStyle::new(13., 400.).mono().lh(24.))
-                                    .code_block_padding(16., 14.)
-                                    .code_block_radius(10.)
-                                    .list(24., 5.)
-                                    .inline_code_bg(t.hover)
-                                    .prose_width(width),
+                                &crate::theme::markdown(t, width, font)
+                                    .heading_font(1, heading(1.75))
+                                    .heading_font(2, heading(1.5))
+                                    .heading_font(3, heading(1.25))
+                                    .heading_font(4, heading(1.))
+                                    .heading_margin(1, 24., 16.)
+                                    .heading_margin(2, 24., 16.)
+                                    .heading_margin(3, 24., 16.)
+                                    .heading_margin(4, 24., 16.)
+                                    .inline_code_font(13. / size, 400.)
+                                    .code_block_font(
+                                        TextStyle::new(13., 400.).mono().lh(size * 1.625 + 1.),
+                                    ),
                             ),
                     );
                     let item = if scope == Scope::Main {
