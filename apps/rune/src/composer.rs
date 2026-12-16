@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod attachments;
+mod storage;
 mod suggest;
 use attachments::Attachment;
+pub use storage::{Persistence, Preferences};
 use suggest::Suggestions;
 type Capture = (u64, Value, Vec<Attachment>);
 
@@ -82,6 +84,8 @@ enum Menu {
 }
 #[derive(Default)]
 pub struct Drafts {
+    project_models: Vec<(String, Model)>,
+    variants: Vec<Model>,
     suggestions: Suggestions,
     pub lookup: rune::Latest<crate::Update>,
     search: TextEdit,
@@ -182,6 +186,14 @@ impl State {
             .model
             .as_ref()
             .or(self.chat.model.as_ref())
+            .or_else(|| {
+                self.drafts
+                    .project_models
+                    .iter()
+                    .rev()
+                    .find(|(dir, _)| Some(dir.as_str()) == self.directory())
+                    .map(|(_, m)| m)
+            })
             .or(self.chat.catalog.default.as_ref())
     }
     fn choice(&self) -> Option<&Choice> {
@@ -192,7 +204,30 @@ impl State {
             .iter()
             .find(|c| c.model.id == model.id && c.model.provider == model.provider)
     }
-    fn pick(&mut self, model: Model) {
+    fn pick(&mut self, mut model: Model) {
+        if self.drafts.menu == Some(Menu::Model)
+            && let Some(saved) = self
+                .drafts
+                .variants
+                .iter()
+                .find(|m| m.id == model.id && m.provider == model.provider)
+        {
+            model.variant = saved.variant.clone()
+        }
+        self.drafts
+            .variants
+            .retain(|m| m.id != model.id || m.provider != model.provider);
+        self.drafts.variants.push(model.clone());
+        if self.drafts.variants.len() > 64 {
+            self.drafts.variants.remove(0);
+        }
+        if let Some(dir) = self.directory().map(str::to_string) {
+            self.drafts.project_models.retain(|(d, _)| d != &dir);
+            self.drafts.project_models.push((dir, model.clone()));
+            if self.drafts.project_models.len() > 64 {
+                self.drafts.project_models.remove(0);
+            }
+        }
         self.drafts.current.model = Some(model);
         self.drafts.current.revision += 1;
         self.drafts.menu = None;
@@ -361,6 +396,7 @@ impl State {
             },
             move |s, result| {
                 let accepted = result.is_ok();
+                s.store.dirty = true;
                 let draft = s.drafts.get_mut(&id);
                 draft.sending = false;
                 match result {
@@ -688,20 +724,23 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     if d.reading {
         outer = outer.child(label("Reading files…", 12., 400., t.muted))
     }
-    let editor = text_input(&d.editor, TextStyle::new(14., 400.).lh(22.))
-        .key(format!("draft-{}", s.drafts.key))
-        .label("Prompt")
-        .placeholder("Ask anything, or describe what to build", t.muted)
-        .color(t.ink)
-        .w_full()
-        .min_h(52.)
-        .wrap()
-        .on_edit(|s: &mut State| &mut s.drafts.current.editor)
-        .on_input_change(State::prompt_changed)
-        .on_paste_content(State::paste_prompt)
-        .on_key(State::suggest_key)
-        .on_drop_files(State::attach)
-        .on_submit(State::submit);
+    let editor = text_input(
+        &d.editor,
+        TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.57),
+    )
+    .key(format!("draft-{}", s.drafts.key))
+    .label("Prompt")
+    .placeholder("Ask anything, or describe what to build", t.muted)
+    .color(t.ink)
+    .w_full()
+    .min_h(52.)
+    .wrap()
+    .on_edit(|s: &mut State| &mut s.drafts.current.editor)
+    .on_input_change(State::prompt_changed)
+    .on_paste_content(State::paste_prompt)
+    .on_key(State::suggest_key)
+    .on_drop_files(State::attach)
+    .on_submit(State::submit);
     let mut toolbar = row()
         .w_full()
         .center_y()

@@ -21,6 +21,8 @@ use theme::*;
 
 type Update = Box<dyn FnOnce(&mut State) + Send>;
 struct State {
+    prefs: composer::Preferences,
+    store: composer::Persistence,
     pending_link: Option<String>,
     link_read: rune::Latest<Update>,
     details: details::Details,
@@ -35,7 +37,6 @@ struct State {
     panel_read: rune::Latest<Update>,
     parent: Option<Thread>,
     child_reader: bool,
-    dark: Option<bool>,
     chat: chat::Chat,
     drafts: composer::Drafts,
     stream: events::Stream,
@@ -66,6 +67,8 @@ impl State {
             rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/dev-384.png"))
                 .unwrap();
         let mut s = Self {
+            prefs: Default::default(),
+            store: Default::default(),
             pending_link: std::env::args().find(|v| v.starts_with("opencodex://session/")),
             link_read: Default::default(),
             details: Default::default(),
@@ -79,7 +82,6 @@ impl State {
             panel: Default::default(),
             panel_read: Default::default(),
             parent: None,
-            dark: None,
             child_reader: false,
             chat: Default::default(),
             drafts: Default::default(),
@@ -109,6 +111,7 @@ impl State {
         s
     }
     fn connect(&mut self) {
+        let home = composer::Persistence::home(self.headless);
         let start = self.error.is_some();
         self.error = None;
         self.status = "Connecting…".into();
@@ -124,10 +127,12 @@ impl State {
                     .as_str()
                     .ok_or_else(|| c["message"].as_str().unwrap_or("Not connected").to_owned())?;
                 let sidebar = Sidebar::load(&api)?;
-                Ok((api, child, format!("OpenCode {version}"), sidebar))
+                let saved = composer::Persistence::load(home);
+                Ok((api, child, format!("OpenCode {version}"), sidebar, saved))
             },
             |s, result| match result {
-                Ok((api, child, status, (sidebar, selected))) => {
+                Ok((api, child, status, (sidebar, selected), saved)) => {
+                    s.restore(saved);
                     s.api = Some(api);
                     s._child = child;
                     s.status = status;
@@ -254,7 +259,7 @@ impl State {
             self.thread
                 .as_ref()
                 .map(|t| t.id.clone())
-                .unwrap_or_else(|| format!("new:{}", self.project)),
+                .unwrap_or_else(|| format!("new:{}", self.directory().unwrap_or_default())),
         );
         self.select_stream();
         self.load_inbox();
@@ -300,13 +305,14 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        self.persist(tx);
         self.poll_sign_in(tx);
         changed |= self.chat.tick(tx);
         changed
     }
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = s.dark.unwrap_or_else(|| cx.system_dark());
+    let dark = s.prefs.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::new(dark);
     let available = cx.window_size().0;
     let dock = s.panel.active() && !s.panel.popup();

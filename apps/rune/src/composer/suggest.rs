@@ -21,9 +21,9 @@ const COMMANDS: [(&str, &str); 8] = [
         "Download this conversation as Markdown · /export json",
     ),
 ];
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Mention {
-    kind: &'static str,
+    kind: String,
     id: String,
     name: String,
     note: String,
@@ -69,7 +69,7 @@ fn catalog(api: &crate::Api, dir: &str) -> crate::Result<Vec<Mention>> {
                 continue;
             }
             out.push(Mention {
-                kind,
+                kind: kind.into(),
                 id: v["id"].as_str().unwrap_or(name).into(),
                 name: name.into(),
                 note: v["description"].as_str().unwrap_or(kind).into(),
@@ -95,7 +95,7 @@ fn references(api: &crate::Api, current: &str) -> crate::Result<Vec<Mention>> {
             };
             if id != current {
                 out.push(Mention {
-                    kind,
+                    kind: kind.into(),
                     id: id.into(),
                     name: title.into(),
                     note: kind.into(),
@@ -123,7 +123,7 @@ impl Suggestions {
             for (name, note) in COMMANDS {
                 if name.contains(q) || note.to_lowercase().contains(q) {
                     self.visible.push(Mention {
-                        kind: "local",
+                        kind: "local".into(),
                         name: name.into(),
                         id: name.into(),
                         note: note.into(),
@@ -135,7 +135,7 @@ impl Suggestions {
         }
         for item in &self.catalog {
             if *prefix == '/' {
-                if !matches!(item.kind, "command" | "skill")
+                if !matches!(item.kind.as_str(), "command" | "skill")
                     || COMMANDS.iter().any(|(name, _)| item.name == *name)
                 {
                     continue;
@@ -230,7 +230,7 @@ impl State {
                     .filter_map(|v| {
                         let path = v["path"].as_str()?;
                         Some(Mention {
-                            kind: "file",
+                            kind: "file".into(),
                             name: path.into(),
                             id: path.into(),
                             note: v["type"].as_str().unwrap_or("file").into(),
@@ -263,6 +263,22 @@ impl State {
         let Some((start, end, prefix, _)) = token(&d.editor) else {
             return;
         };
+        if prefix == '@' {
+            d.mentions
+                .retain(|m| d.editor.text.contains(&format!("@{}", m.name)));
+            if d.mentions.len() >= 32
+                || matches!(entry.kind.as_str(), "chat" | "canvas")
+                    && d.mentions
+                        .iter()
+                        .filter(|m| matches!(m.kind.as_str(), "chat" | "canvas"))
+                        .count()
+                        >= 8
+            {
+                d.error =
+                    Some("Use at most 32 mentions, including up to 8 chats and canvases.".into());
+                return;
+            }
+        }
         menu.hide();
         d.editor.set_selection(start, end);
         d.editor.insert(&format!("{prefix}{} ", entry.name));
@@ -308,7 +324,7 @@ impl State {
                 .suggestions
                 .catalog
                 .iter()
-                .find(|v| v.name == name && matches!(v.kind, "command" | "skill"))
+                .find(|v| v.name == name && matches!(v.kind.as_str(), "command" | "skill"))
         {
             if cmd.kind == "skill" {
                 out["skill"] = json!(cmd.id)
@@ -351,7 +367,7 @@ impl State {
                 .suggestions
                 .catalog
                 .iter()
-                .any(|c| c.name == name && matches!(c.kind, "command" | "skill"))
+                .any(|c| c.name == name && matches!(c.kind.as_str(), "command" | "skill"))
             {
                 self.drafts.current.error = Some(if self.drafts.suggestions.loading {
                     "Loading commands…".into()
@@ -426,9 +442,11 @@ impl State {
                 };
                 if revision == d.revision {
                     d.editor = Default::default();
+                    d.mentions.clear();
                     d.revision += 1;
                     d.error = None
                 }
+                s.store.dirty = true;
                 if s.drafts.key != key {
                     return;
                 }

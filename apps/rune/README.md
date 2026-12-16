@@ -62,8 +62,11 @@ thread at startup, also useful with `--snap`.
   Sign-in uses the system browser and the gateway's OAuth status and code routes.
   Escape closes the panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
 - Text previews and diffs render visible lines only. Files up to 128 KiB can be
-  edited. ⌘S saves against the original gateway version. Unsaved file edits,
-  chat drafts and the appearance override live in memory until the app exits.
+  edited. ⌘S saves against the original gateway version. Unsaved file edits
+  live in memory. Draft text, attachments, mentions, model preferences and local
+  appearance are saved in `~/Library/Application Support/dev.opencodex.rune/workspace.json`
+  (private mode, 128 MiB limit). `OPENCODEX_RUNE_HOME` redirects that directory;
+  offscreen runs disable persistence unless it is explicitly set.
 - A terminal connects only while selected. Click its screen to type. Leaving the
   panel detaches; use `exit` in the shell to end it. This is a plain-text, 80×24
   Ghostty VT view with basic keys, not a complete terminal emulator UI. The first

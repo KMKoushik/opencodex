@@ -1041,8 +1041,8 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
                 let mut button = t
                     .button(name, name)
                     .child(label(name, 13., 500., t.ink))
-                    .on_press(move |s: &mut State| s.dark = value);
-                if s.dark == value {
+                    .on_press(move |s: &mut State| s.prefs.dark = value);
+                if s.prefs.dark == value {
                     button = button.fill(t.selected)
                 }
                 modes = modes.child(button)

@@ -3,11 +3,24 @@ use base64::prelude::*;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
 const MIB: usize = 1024 * 1024;
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Attachment {
     name: String,
-    mime: &'static str,
+    mime: String,
+    #[serde(with = "encoded")]
     bytes: Arc<[u8]>,
+}
+mod encoded {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&BASE64_STANDARD.encode(v))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<[u8]>, D::Error> {
+        BASE64_STANDARD
+            .decode(String::deserialize(d)?)
+            .map(Into::into)
+            .map_err(serde::de::Error::custom)
+    }
 }
 impl Attachment {
     fn file(path: PathBuf) -> crate::Result<Self> {
@@ -64,7 +77,7 @@ impl Attachment {
         };
         Ok(Self {
             name,
-            mime,
+            mime: mime.into(),
             bytes: bytes.into(),
         })
     }
@@ -151,7 +164,7 @@ impl State {
             }
             d.add(vec![Attachment {
                 name: format!("image-{}.png", d.files.len() + 1),
-                mime: "image/png",
+                mime: "image/png".into(),
                 bytes: Arc::from(bytes),
             }]);
         } else {
@@ -176,6 +189,8 @@ pub(super) fn chips(d: &Draft, t: Theme) -> El {
     let mut out = col()
         .key("attachments")
         .gap(5.)
+        .px(4.)
+        .pb(4.)
         .max_h(110.)
         .w_full()
         .scroll(ScrollSpec {
@@ -189,20 +204,25 @@ pub(super) fn chips(d: &Draft, t: Theme) -> El {
         };
         out = out.child(
             row()
-                .w(218.)
-                .h(48.)
+                .w(220.)
+                .h(58.)
                 .px(8.)
                 .radius(10.)
                 .fill(t.hover)
+                .border(1., t.hover)
                 .gap(8.)
                 .center_y()
-                .child(symbol(&glyph::File01, 16., t.secondary))
+                .child(row().size(40., 42.).center().child(symbol(
+                    &glyph::Link01,
+                    18.,
+                    t.secondary,
+                )))
                 .child(
                     col()
                         .w(0.)
                         .grow(1.)
-                        .gap(3.)
-                        .child(label(&f.name, 13., 400., t.ink))
+                        .gap(6.)
+                        .child(label(&f.name, 12., 400., t.ink))
                         .child(label(&size, 11., 400., t.muted)),
                 )
                 .child(

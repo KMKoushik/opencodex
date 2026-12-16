@@ -564,14 +564,14 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
         .get(&b.key)
         .filter(|v| v.len() > b.body.len())
         .unwrap_or(&b.body);
-    let font = TextStyle::new(14., 400.).lh(22.75);
+    let font = TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.625);
     memo(
         b.key.as_str(),
         (
             c.version,
             body.len(),
             expanded,
-            dark,
+            (dark, s.prefs.font, s.prefs.themes),
             width.to_bits(),
             (*answer, c.find.as_ref().map(|f| f.current)),
         ),
