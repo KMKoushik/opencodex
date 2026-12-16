@@ -135,7 +135,9 @@ thread at startup, also useful with `--snap`.
   Escape to cancel. Changes from agents refresh the open board automatically.
   Starting an agent from a card or canvas uses the last model and thinking
   level chosen for the task's project. Return to the linked chat from its card. Apps opens
-  interactive views, run history, linked chats, code and settings. Choose
+  interactive views, run history, linked chats, code and settings. Run a
+  scheduled function manually or check its next run in Settings. Expand a
+  run to see logs, model choices, timing, errors and linked sessions. Choose
   an icon or override the model inherited from the creating chat.
   Session details are in the title bar, with subagents,
   files, changes, terminals, browser, side chats and canvases in the right rail.

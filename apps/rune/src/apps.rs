@@ -21,6 +21,7 @@ pub struct Apps {
 }
 #[derive(Default)]
 pub struct Detail {
+    owner: std::sync::Arc<()>,
     index: usize,
     id: String,
     tab: usize,
@@ -30,6 +31,8 @@ pub struct Detail {
     file: usize,
     show_runs: bool,
     runs: Vec<Value>,
+    runs_ready: bool,
+    runs_error: Option<String>,
     opened: std::collections::HashSet<String>,
     modal: Option<Modal>,
     search: TextEdit,
@@ -76,20 +79,49 @@ fn project<'a>(s: &'a State, a: &Value) -> &'a str {
         .map_or("", |p| p.title())
 }
 pub(crate) fn ago(ms: i64) -> String {
-    let age = (chrono::Utc::now().timestamp_millis() - ms) / 1000;
-    match age {
-        ..60 => "just now".into(),
-        60..3600 => format!("{} min ago", age / 60),
-        3600..86400 => format!("{} hr ago", age / 3600),
-        _ => format!("{} d ago", age / 86400),
+    let delta = ms.saturating_sub(chrono::Utc::now().timestamp_millis());
+    let age = delta.unsigned_abs() / 1000;
+    let (size, unit) = match age {
+        ..60 => return "just now".into(),
+        60..3600 => (60, "min"),
+        3600..86400 => (3600, "hr"),
+        _ => (86400, "days"),
+    };
+    let count = (age + size / 2) / size;
+    match (delta > 0, count, unit) {
+        (true, 1, "days") => "tomorrow".into(),
+        (false, 1, "days") => "yesterday".into(),
+        (true, _, _) => format!("in {count} {unit}"),
+        _ => format!("{count} {unit} ago"),
+    }
+}
+fn duration(run: &Value) -> String {
+    let end = run["ended"]
+        .as_i64()
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    let ms = end
+        .saturating_sub(run["started"].as_i64().unwrap_or(end))
+        .max(0);
+    match ms {
+        ..1000 => format!("{ms} ms"),
+        1000..60000 => format!("{:.1} s", ms as f64 / 1000.),
+        _ => format!("{} min", ms.saturating_add(30000) / 60000),
     }
 }
 fn status(a: &Value) -> String {
     if a["error"].is_string() {
         return "Failed to load".into();
     }
-    if !list(&a["running"]).is_empty() {
-        return "Running".into();
+    let running = list(&a["running"]);
+    if !running.is_empty() {
+        return format!(
+            "Running {}",
+            running
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     let last = &a["lastRun"];
     let Some(time) = last["started"].as_i64() else {
@@ -105,13 +137,24 @@ fn status(a: &Value) -> String {
         ago(time)
     )
 }
+fn every_label(v: &str) -> String {
+    match v {
+        "1d" => "daily".into(),
+        "1h" => "hourly".into(),
+        "7d" => "weekly".into(),
+        _ => format!("every {v}"),
+    }
+}
 fn schedule(a: &Value) -> String {
     let Some(triggers) = a["triggers"].as_object().filter(|m| !m.is_empty()) else {
         return "On demand".into();
     };
+    let mut seen = std::collections::HashSet::new();
     triggers
         .values()
-        .map(|v| format!("Every {}", field(v, "every")))
+        .map(|v| field(v, "every"))
+        .filter(|v| seen.insert(*v))
+        .map(every_label)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -279,12 +322,15 @@ impl State {
                 if let Some(d) = &mut s.apps.detail {
                     match r {
                         Ok(runs) => {
-                            d.opened
-                                .retain(|key| runs.iter().any(|run| run["id"] == *key));
+                            d.runs_ready = true;
+                            d.runs_error = None;
+                            let ids: std::collections::HashSet<_> =
+                                runs.iter().map(|r| field(r, "id")).collect();
+                            d.opened.retain(|key| ids.contains(key.as_str()));
                             d.runs = runs;
                             s.apps.version += 1;
                         }
-                        Err(e) => d.error = Some(e),
+                        Err(e) => d.runs_error = Some(e),
                     }
                 }
             },
@@ -409,46 +455,74 @@ pub fn view(s: &State, t: Theme, space: f32) -> Option<El> {
     let tile_width = (width + 12.) / cols as f32 - 12.;
     let summary = format!("{count} app{}", if count == 1 { "" } else { "s" });
     Some(
-        col().w_full().h(0.).grow(1.).items_center().child(
-            col()
-                .w(width)
-                .h_full()
-                .pt(24.)
-                .child(label("Apps", 20., 600., t.ink))
-                .child(label(&summary, 13., 400., t.muted).pt(5.).pb(19.))
-                .child(
-                    col()
-                        .w_full()
-                        .h(0.)
-                        .grow(1.)
-                        .key("apps-grid")
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(
-                            col()
-                                .w_full()
-                                .growth(Default::default())
-                                .virtual_rows(
-                                    count.div_ceil(cols),
-                                    105.,
-                                    |_: &State, n| format!("apps-row-{n}").into(),
-                                    move |s: &State, n| {
-                                        let mut line = row().w_full().gap(12.).pb(12.);
-                                        for i in n * cols..((n + 1) * cols).min(s.apps.items.len())
-                                        {
-                                            line = line.child(tile(s, t, i, tile_width))
-                                        }
-                                        line
-                                    },
-                                )
-                                .virtual_rows_version(apps.version * 16 + cols as u64),
-                        ),
-                ),
-        ),
+        col()
+            .key("apps-index")
+            .w_full()
+            .h(0.)
+            .grow(1.)
+            .items_center()
+            .child(
+                col()
+                    .w(width)
+                    .h_full()
+                    .pt(24.)
+                    .child(label("Apps", 20., 600., t.ink))
+                    .child(label(&summary, 13., 400., t.muted).pt(5.).pb(19.))
+                    .child(
+                        col()
+                            .w_full()
+                            .h(0.)
+                            .grow(1.)
+                            .key("apps-grid")
+                            .scroll(ScrollSpec {
+                                stick_bottom: false,
+                            })
+                            .child(
+                                col()
+                                    .w_full()
+                                    .growth(Default::default())
+                                    .virtual_rows(
+                                        count.div_ceil(cols),
+                                        105.,
+                                        |_: &State, n| format!("apps-row-{n}").into(),
+                                        move |s: &State, n| {
+                                            let mut line = row().w_full().gap(12.).pb(12.);
+                                            for i in
+                                                n * cols..((n + 1) * cols).min(s.apps.items.len())
+                                            {
+                                                line = line.child(tile(s, t, i, tile_width))
+                                            }
+                                            line
+                                        },
+                                    )
+                                    .virtual_rows_version(apps.version * 16 + cols as u64),
+                            ),
+                    ),
+            ),
     )
 }
 fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
+    let mut summary = status(a);
+    if a["triggers"].as_object().is_some_and(|obj| !obj.is_empty())
+        && list(&a["running"]).is_empty()
+    {
+        summary.push_str(&format!(" · {}", schedule(a)))
+    }
+    let mut meta = row()
+        .center_y()
+        .gap(5.)
+        .child(label(&summary, 12., 400., t.muted));
+    if let Some(i) = s
+        .sidebar
+        .projects
+        .iter()
+        .position(|p| p.id == a["projectID"])
+    {
+        meta = meta
+            .child(label("·", 12., 400., t.muted))
+            .child(s.sidebar.icon(i, t, 14.))
+            .child(label(s.sidebar.projects[i].title(), 12., 400., t.muted))
+    }
     let mut tabs = row().center_y().h(30.).radius(9.).padding(2.).fill(t.under);
     for (i, name) in ["App", "Settings", "Code"].iter().enumerate() {
         tabs = tabs.child(
@@ -475,24 +549,15 @@ fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
                 .w(0.)
                 .grow(1.)
                 .gap(1.)
-                .child(label(field(a, "title"), 16., 600., t.ink))
+                .child(label(field(a, "title"), 15., 600., t.ink))
                 .child(
-                    row()
-                        .center_y()
-                        .gap(4.)
-                        .child(label(
-                            &format!("{}   ·   {}   ·", status(a), project(s, a)),
-                            12.,
-                            400.,
-                            t.muted,
-                        ))
-                        .child(
-                            t.button("app-model", "Change model")
-                                .px(2.)
-                                .h(20.)
-                                .child(label(model_label(d), 12., 400., t.muted))
-                                .on_press(|s: &mut State| s.modal(Modal::Model)),
-                        ),
+                    meta.child(label("·", 12., 400., t.muted)).child(
+                        t.button("app-model", "Change model")
+                            .px(2.)
+                            .h(20.)
+                            .child(label(model_label(d), 12., 400., t.muted))
+                            .on_press(|s: &mut State| s.modal(Modal::Model)),
+                    ),
                 ),
         )
         .child(tabs);
@@ -505,20 +570,31 @@ fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
         )
     }
     if let Some(triggers) = a["triggers"].as_object().filter(|v| !v.is_empty()) {
-        header = header.child(controls::run_button(t, triggers, "app-run", d.pending))
+        header = header.child(controls::run_button(
+            t,
+            triggers,
+            list(&a["running"]),
+            d.pending,
+        ))
     }
     header = header.child(
         t.icon("app-actions", "App actions", &glyph::MoreHorizontal)
             .on_press(|s: &mut State| s.modal(Modal::Menu)),
     );
     let mut out = col()
+        .key(format!("app-detail-{}", d.id))
         .w_full()
         .h(0.)
         .grow(1.)
         .child(header)
         .child(el().w_full().h(1.).fill(t.border));
     if let Some(e) = d.error.as_deref().or(a["error"].as_str()) {
-        out = out.child(label(e, 13., 400., t.error).wrap().padding(10.))
+        out = out.child(
+            label(e, 13., 400., t.error)
+                .key("app-error")
+                .wrap_anywhere()
+                .padding(10.),
+        )
     }
     out = out.child(match d.tab {
         0 if s.browser.is_some() => browser::view(s, t),
@@ -557,11 +633,18 @@ fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
             col()
                 .key("runs-list")
                 .w_full()
-                .h((d.runs.len() as f32 * 29. + 12.).clamp(46., 200.))
+                .max_h(200.)
+                .min_h(46.)
+                .pb(10.)
+                .shrink()
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(if d.runs.is_empty() {
+                .child(if let Some(e) = &d.runs_error {
+                    label(e, 13., 400., t.error).px(20.).wrap_anywhere()
+                } else if !d.runs_ready {
+                    label("Loading runs…", 13., 400., t.muted).px(20.)
+                } else if d.runs.is_empty() {
                     label("No runs yet.", 13., 400., t.muted).px(20.)
                 } else {
                     col()
@@ -570,7 +653,11 @@ fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
                         .virtual_rows(
                             d.runs.len(),
                             29.,
-                            |_: &State, i| format!("app-run-{i}").into(),
+                            |s: &State, i| {
+                                field(&s.apps.detail.as_ref().unwrap().runs[i], "id")
+                                    .to_owned()
+                                    .into()
+                            },
                             move |s: &State, i| run_row(s, t, i),
                         )
                         .virtual_rows_version(s.apps.version)
@@ -586,20 +673,24 @@ fn run_row(s: &State, t: Theme, i: usize) -> El {
     };
     let id = field(run, "id").to_owned();
     let start = run["started"].as_i64().unwrap_or_default();
-    let duration = run["ended"]
-        .as_i64()
-        .map(|n| format!("{} ms", n - start))
-        .unwrap_or_default();
+    let elapsed = duration(run);
+    let detail = run["error"].is_string()
+        || ["sessions", "calls", "logs"]
+            .iter()
+            .any(|&key| !list(&run[key]).is_empty());
     let failed = run["status"] == "error";
     let expanded = failed != d.opened.contains(&id);
     let mut out = col().w_full().px(12.).child(
         t.button(&format!("run-summary-{i}"), "Run details")
             .w_full()
             .h(29.)
+            .disabled(!detail)
             .child(el().size(6., 6.).radius(3.).fill(if failed {
                 t.error
             } else if run["status"] == "ok" {
                 t.success
+            } else if run["status"] == "running" {
+                t.warning
             } else {
                 t.muted
             }))
@@ -609,7 +700,7 @@ fn run_row(s: &State, t: Theme, i: usize) -> El {
             )
             .child(label(
                 &format!(
-                    "{} · {} · {} · {duration}",
+                    "{} · {} · {} · {elapsed}",
                     field(run, "status"),
                     field(run, "source"),
                     ago(start)
@@ -627,10 +718,18 @@ fn run_row(s: &State, t: Theme, i: usize) -> El {
                 }
             }),
     );
-    if expanded {
+    if expanded && detail {
+        let mut body = col()
+            .key("run-detail")
+            .w_full()
+            .pl(22.)
+            .pr(8.)
+            .pt(2.)
+            .pb(8.)
+            .gap(4.);
         for session in list(&run["sessions"]) {
             let url = format!("opencodex://session/{}", field(session, "id"));
-            out = out.child(
+            body = body.child(
                 t.button(&url, "Open session")
                     .child(label(field(session, "title"), 13., 400., t.accent))
                     .on_press(move |s: &mut State| {
@@ -639,31 +738,71 @@ fn run_row(s: &State, t: Theme, i: usize) -> El {
             )
         }
         for call in list(&run["calls"]) {
-            out = out.child(
-                label(
-                    &format!(
-                        "oc.{}  {}  {}",
-                        field(call, "kind"),
-                        field(call, "model"),
-                        field(call, "error")
-                    ),
-                    12.,
-                    400.,
-                    t.secondary,
-                )
-                .wrap(),
-            )
+            let source = match field(call, "source") {
+                "code" => "set in code",
+                "app" => "app model",
+                "chat" => "chat’s model",
+                "default" => "default model",
+                "thread" => "continued thread",
+                _ => "",
+            };
+            let elapsed = if call["ended"].is_null() {
+                "running".into()
+            } else {
+                duration(call)
+            };
+            body = body.child(
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .child(label(
+                        &format!("oc.{}", field(call, "kind")),
+                        12.,
+                        500.,
+                        t.ink,
+                    ))
+                    .child(
+                        label(
+                            call["model"].as_str().unwrap_or("choosing model…"),
+                            12.,
+                            400.,
+                            t.secondary,
+                        )
+                        .w(0.)
+                        .grow(1.),
+                    )
+                    .child(label(&format!("{source} · {elapsed}"), 12., 400., t.muted)),
+            );
+            if let Some(e) = call["error"].as_str() {
+                body = body.child(label(e, 12., 400., t.error).wrap_anywhere())
+            }
         }
         if let Some(e) = run["error"].as_str() {
-            out = out.child(label(e, 12., 400., t.error).wrap())
-        }
-        for log in list(&run["logs"]) {
-            out = out.child(
-                label(log.as_str().unwrap_or_default(), 12., 400., t.secondary)
-                    .wrap()
+            body = body.child(
+                label(e, 12., 400., t.error)
+                    .wrap_anywhere()
                     .selectable(true),
             )
         }
+        if !list(&run["logs"]).is_empty() {
+            let logs = list(&run["logs"])
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            body = body.child(
+                label(&logs, 11.5, 400., t.secondary)
+                    .font(TextStyle::new(11.5, 400.).mono().lh(17.))
+                    .w_full()
+                    .px(10.)
+                    .py(8.)
+                    .fill(t.hover)
+                    .radius(6.)
+                    .wrap_anywhere()
+                    .selectable(true),
+            )
+        }
+        out = out.child(body)
     }
     out
 }

@@ -67,25 +67,34 @@ fn primary(t: Theme, key: &str, name: &str) -> El {
 pub(super) fn run_button(
     t: Theme,
     triggers: &serde_json::Map<String, Value>,
-    key: &str,
+    running: &[Value],
     pending: bool,
 ) -> El {
     let name = (triggers.len() == 1).then(|| triggers.keys().next().unwrap().clone());
-    button(
-        t,
-        key,
-        &name
+    let title = name
+        .as_ref()
+        .map_or("Run".into(), |name| format!("Run {name}"));
+    let disabled = pending
+        || name
             .as_ref()
-            .map_or("Run".into(), |name| format!("Run {name}")),
-    )
-    .disabled(pending)
-    .on_press(move |s: &mut State| {
-        if let Some(name) = &name {
-            s.change_app(Change::Run(name.clone()))
-        } else {
-            s.modal(Modal::Run)
-        }
-    })
+            .is_some_and(|name| running.iter().any(|v| v == name));
+    let mut button = t
+        .ceramic(t.button("app-run", &title).gap(6.).px(12.))
+        .child(symbol(&glyph::Play, 12., t.ink))
+        .child(label(&title, 12.5, 500., t.ink));
+    if name.is_none() {
+        button = button.child(symbol(&glyph::ArrowDown01, 12., t.secondary))
+    }
+    button
+        .disabled(disabled)
+        .opacity(if disabled { 0.5 } else { 1. })
+        .on_press(move |s: &mut State| {
+            if let Some(name) = &name {
+                s.change_app(Change::Run(name.clone()))
+            } else {
+                s.modal(Modal::Run)
+            }
+        })
 }
 enum Change {
     Model(Value),
@@ -127,6 +136,7 @@ impl State {
         if d.pending {
             return;
         }
+        let owner = d.owner.clone();
         let id = d.id.clone();
         let target = id.clone();
         let delete = matches!(change, Change::Delete);
@@ -162,11 +172,12 @@ impl State {
             move |s, r| {
                 s.refresh_apps();
                 if let Some(d) = &mut s.apps.detail
-                    && d.id == id
+                    && std::sync::Arc::ptr_eq(&owner, &d.owner)
                 {
                     d.pending = false;
                     if let Err(e) = r {
                         d.error = Some(e);
+                        s.refresh_runs(&id);
                         return;
                     }
                     if delete {
@@ -247,7 +258,10 @@ pub(super) fn settings(s: &State, t: Theme, d: &Detail, a: &Value) -> El {
         .enumerate()
     {
         let every = a["triggers"][name]["every"].as_str();
-        let mut note = every.map_or("On demand".into(), |v| format!("Every {v}"));
+        let mut note = every.map_or("On demand".into(), every_label);
+        if let Some(first) = note.get_mut(..1) {
+            first.make_ascii_uppercase()
+        }
         let busy = list(&a["running"]).iter().any(|v| v == name);
         if busy {
             note.push_str(" · running now")
@@ -259,8 +273,23 @@ pub(super) fn settings(s: &State, t: Theme, d: &Detail, a: &Value) -> El {
                 } else {
                     "ran"
                 },
-                ago(last["started"].as_i64().unwrap_or_default())
-            ))
+                ago(last["ended"]
+                    .as_i64()
+                    .or_else(|| last["started"].as_i64())
+                    .unwrap_or_default())
+            ));
+            if let Some(interval) = every.and_then(interval_ms)
+                && let Some(start) = last["started"].as_i64()
+            {
+                note.push_str(&format!(
+                    " · next {}",
+                    ago(start
+                        .saturating_add(interval)
+                        .max(chrono::Utc::now().timestamp_millis()))
+                ))
+            }
+        } else if d.runs_ready {
+            note.push_str(" · never run")
         }
         let target = name.to_owned();
         let run = if every.is_some() {
@@ -292,6 +321,18 @@ pub(super) fn settings(s: &State, t: Theme, d: &Detail, a: &Value) -> El {
                 .child(model)
                 .child(content),
         )
+}
+fn interval_ms(value: &str) -> Option<i64> {
+    let raw = value.trim();
+    let (every, unit) = raw.split_at_checked(raw.len().checked_sub(1)?)?;
+    let factor = match unit {
+        "m" => 60000.,
+        "h" => 3600000.,
+        "d" => 86400000.,
+        _ => return None,
+    };
+    let ms = every.trim().parse::<f64>().ok()? * factor;
+    (ms.is_finite() && ms >= 60000.).then_some(ms as i64)
 }
 fn search(t: Theme, d: &Detail, hint: &str) -> El {
     text_input(&d.search, TextStyle::new(13., 400.))

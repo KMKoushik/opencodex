@@ -495,14 +495,15 @@ impl Worker {
         if flags & SOURCE != 0 {
             let source = fetch(&self.api, &self.base)?;
             let reload = source["version"] != self.source["version"];
-            self.source = source;
             if reload {
                 self.refresh_values(true, emit)?;
+                self.source = source;
                 if self.ready {
                     post(json!({"type":"reload"}), emit)
                 }
                 return Ok(());
             }
+            self.source = source;
         }
         if flags & DATA != 0 {
             self.refresh_values(false, emit)?
