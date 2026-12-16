@@ -1,6 +1,7 @@
 use super::*;
 use rune::{Key, TextEdit, Tx, text_input};
 use serde_json::json;
+mod calendar;
 
 pub(super) struct Form {
     id: String,
@@ -12,6 +13,7 @@ pub(super) struct Form {
     count: usize,
     sending: bool,
     error: Option<String>,
+    calendar: Option<chrono::NaiveDate>,
 }
 struct Field {
     key: String,
@@ -58,7 +60,12 @@ impl Field {
             );
         let pattern = spec["pattern"]
             .as_str()
-            .filter(|v| v.len() <= 8192 && options.is_empty())
+            .filter(|v| {
+                v.len() <= 8192
+                    && kind == "string"
+                    && options.is_empty()
+                    && !matches!(spec["format"].as_str(), Some("date" | "date-time"))
+            })
             .and_then(|pattern| {
                 regex::RegexBuilder::new(&format!(r"\A(?:{pattern})\z"))
                     .size_limit(512 * 1024)
@@ -250,17 +257,13 @@ impl Field {
                     Some("uri") if url::Url::parse(text).is_err() => {
                         return Some("Enter a valid URL.".into());
                     }
-                    Some("date")
-                        if chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_err() =>
-                    {
+                    Some("date") if calendar::parse(text).is_none() => {
                         return Some("Use YYYY-MM-DD.".into());
                     }
                     Some("date-time")
-                        if ["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S%.f"]
-                            .iter()
-                            .all(|fmt| {
-                                chrono::NaiveDateTime::parse_from_str(text, fmt).is_err()
-                            }) =>
+                        if !text.split_once('T').is_some_and(|(day, time)| {
+                            calendar::parse(day).is_some() && calendar::time(time).is_some()
+                        }) =>
                     {
                         return Some("Use YYYY-MM-DDTHH:MM.".into());
                     }
@@ -302,6 +305,7 @@ impl Form {
             count,
             sending: false,
             error: None,
+            calendar: None,
         })
     }
     fn key(&self) -> String {
@@ -454,7 +458,11 @@ impl Form {
             } else if f.kind == "string" {
                 f.spec["placeholder"]
                     .as_str()
-                    .unwrap_or("Type your answer…")
+                    .unwrap_or(match f.spec["format"].as_str() {
+                        Some("date") => "YYYY-MM-DD",
+                        Some("date-time") => "YYYY-MM-DDTHH:MM",
+                        _ => "Type your answer…",
+                    })
             } else {
                 ""
             };
@@ -487,6 +495,7 @@ impl Form {
                         return;
                     };
                     field.update();
+                    form.calendar = None;
                     form.error = None
                 })
                 .on_key_preview(move |s: &mut State, e, tx| {
@@ -505,6 +514,15 @@ impl Form {
                 .on_submit(move |s: &mut State, _| s.answer(scope, false));
             if multiline {
                 input = input.wrap()
+            } else if f.kind == "string"
+                && let Some(max) = f.spec["maxLength"].as_u64()
+            {
+                input = input.input_budget(rune::InputBudget::utf16(max as usize))
+            }
+            if f.options.is_empty()
+                && matches!(f.spec["format"].as_str(), Some("date" | "date-time"))
+            {
+                input = self.date_input(i, input, t, scope)
             }
             out = out.child(col().w_full().px(8.).py(6.).child(input))
         }
@@ -569,6 +587,7 @@ impl Form {
                         )
                         .on_press(move |s: &mut State| {
                             let f = scope.get_mut(s).form.as_mut().unwrap();
+                            f.calendar = None;
                             f.collapsed = !f.collapsed
                         }),
                     ),
@@ -718,6 +737,7 @@ impl Form {
                     .child(label("Back", 13., 500., t.ink))
                     .on_press(move |s: &mut State| {
                         let f = scope.get_mut(s).form.as_mut().unwrap();
+                        f.calendar = None;
                         if f.review {
                             f.review = false;
                             f.page = f.pages().len().saturating_sub(1)
@@ -884,6 +904,7 @@ impl State {
         if f.sending {
             return;
         }
+        f.calendar = None;
         let pages = f.pages();
         if !dismiss {
             if f.collapsed {

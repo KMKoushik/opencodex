@@ -79,7 +79,9 @@ thread at startup, also useful with `--snap`.
   the number keys to choose an option and ⌘Return to advance. Enter custom
   multiselect answers one per line. Text, number, integer, boolean and
   external steps share a review screen; edit an answer there or press
-  Return to send. Collapsing a question keeps your answers.
+  Return to send. For dates, enter `YYYY-MM-DD` or open the calendar and
+  use arrows and Return. Local date-time answers include `THH:MM`.
+  Collapsing a question or retrying a failed submission keeps your answers.
   Pending prompts appear from the native inbox. Sending while blocked on
   a shell or subagent asks the gateway to background that work.
 - The activity tray above the composer follows running subagents and shell
