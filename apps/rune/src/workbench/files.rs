@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(super) mod diff;
+mod image;
 pub(super) mod inline;
 mod pdf;
 pub(super) mod preview;
@@ -61,7 +62,7 @@ pub struct Workspace {
     fallback: Option<Instant>,
     pub expanded_panel: bool,
     pub video_full: bool,
-    annotate: bool,
+    image: image::Viewport,
     compact_tree: bool,
     refreshing: bool,
     pub read: rune::Latest<crate::Update>,
@@ -78,7 +79,6 @@ pub struct Workspace {
     pub(super) tabs: Vec<Page>,
     pub(super) preview: Option<Page>,
     pub(super) review: diff::Review,
-    zoom: f32,
 }
 #[derive(Clone)]
 struct Entry {
@@ -441,10 +441,9 @@ impl State {
         f.changes = changes;
         f.compact_tree = !matches!(page, Page::Document(..));
         f.video_full = false;
-        f.annotate = false;
+        f.image = Default::default();
         f.review = Default::default();
         f.raster.cancel();
-        f.zoom = 1.;
         if refresh {
             self.load_tree(true)
         }

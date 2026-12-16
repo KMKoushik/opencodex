@@ -174,7 +174,10 @@ thread at startup, also useful with `--snap`.
   **Open in…** on the right rail copies the project path or opens the current
   checkout in an installed app. **File actions** copies the full path or asks
   Finder to reveal the file. Offscreen runs never launch other applications.
-  Zoom images or play video in-window. PDF pages scroll continuously. Enter a
+  Focus an image and use +/− to zoom, 0 to fit, or 1 for actual size.
+  Double-click or pinch to zoom around the pointer. Drag to pan, annotate a
+  point at any zoom level or download the original. Video plays in-window.
+  PDF pages scroll continuously. Enter a
   page number, use the arrows, zoom, rotate or download the original. Rasterization
   runs one page at a time, with a 48 MiB cache target and a 64 MiB input limit.
   Zooming in refines low-resolution pages. Documents up to 16 MiB and 1,024

@@ -1,14 +1,14 @@
 use super::*;
 use crate::docx::Word;
 use base64::prelude::*;
-use rune::{Pixels, Player, PlayerState, SurfaceFit};
+use rune::{Player, PlayerState, SurfaceFit};
 use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
 
 pub enum Document {
     Text(Box<crate::editor::Draft>),
     Diff(Box<diff::Prepared>),
     Directory(Vec<(String, bool)>),
-    Image(Pixels),
+    Image(image::Photo),
     Pdf(Box<pdf::Book>),
     Video(Player),
     Word(Box<Word>),
@@ -45,9 +45,7 @@ pub fn load(
                 let (_, data) = uri.split_once(',').ok_or("Invalid image URI")?;
                 BASE64_STANDARD.decode(data).map_err(|e| e.to_string())?
             };
-            let (w, h, pixels) = rune::raster_rgba_contain(&bytes, 2560, 2560, Default::default())
-                .map_err(|e| e.to_string())?;
-            Ok(Document::Image(Pixels::from_rgba(w, h, pixels)))
+            image::Photo::decode(bytes.into()).map(Document::Image)
         }
         Some("pdf") => pdf::Book::open(api.media(dir, path)?.into()).map(Document::Pdf),
         Some("video") => {
@@ -108,6 +106,9 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
     if s.panel.files.review.loaded() {
         return diff::toolbar(s, t, bar);
     }
+    if matches!(s.document(), Some(Document::Image(_))) {
+        return bar;
+    }
     if let Some(Page::Document(path, diff)) = &s.panel.page {
         let f = &s.panel.files;
         let target =
@@ -117,20 +118,6 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
                 .size(24., 26.)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.comment(target.clone(), tx)),
         )
-    }
-    if let Some(Document::Image(_)) = s.document() {
-        for (key, value, step) in [("smaller", "−", -0.25), ("larger", "+", 0.25)] {
-            bar = bar.child(
-                t.button(key, value)
-                    .size(24., 26.)
-                    .center()
-                    .px(0.)
-                    .child(label(value, 15., 500., t.ink))
-                    .on_press(move |s: &mut State| {
-                        s.panel.files.zoom = (s.panel.files.zoom + step).clamp(0.25, 4.)
-                    }),
-            )
-        }
     }
     bar
 }
@@ -245,114 +232,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         }),
         Document::Word(doc) => doc.view(t, path, width, false),
         Document::Pdf(book) => book.view(t, width, s.panel.revision),
-        Document::Image(image) => {
-            let (iw, ih) = image.size();
-            let w = (width - 28.) * s.panel.files.zoom;
-            let h = w * ih as f32 / iw.max(1) as f32;
-            let mut picture = el().size(w, h).pixels_fit(image, SurfaceFit::Fit);
-            let f = &s.panel.files;
-            if f.annotate {
-                let target = crate::composer::review::Comment::file(&f.directory, path, None);
-                picture=picture.key("image-point").label("Choose an image point").on_press(move|s:&mut State,tx:&mut Tx|{
-                    if let Some(pt)=tx.press_point(){
-                        let scale=(pt.w/iw as f32).min(pt.h/ih as f32);
-                        let (x,y)=(50.+100.*(pt.x-pt.w/2.)/(scale*iw as f32),50.+100.*(pt.y-pt.h/2.)/(scale*ih as f32));
-                        if !(0. ..=100.).contains(&x)||!(0. ..=100.).contains(&y){return}
-                        s.panel.files.annotate=false;
-                        s.comment(target.clone().quoted(format!("Image point: {x:.1}% from left, {y:.1}% from top. Original dimensions: {iw} × {ih}.")),tx)
-                    }
-                })
-            }
-            if s.panel.files.zoom <= 1. {
-                return col()
-                    .w_full()
-                    .h(0.)
-                    .grow(1.)
-                    .fill(t.under)
-                    .child(
-                        row()
-                            .w_full()
-                            .h(38.)
-                            .px(12.)
-                            .center_y()
-                            .fill(t.surface)
-                            .child(label(&format!("{iw} × {ih}"), 11., 400., t.muted))
-                            .child(spacer())
-                            .child(label(
-                                &format!("{:.0}%", 100. * w / iw as f32),
-                                12.,
-                                400.,
-                                t.secondary,
-                            ))
-                            .child(
-                                t.button("fit", "Fit image")
-                                    .child(label("Fit", 12., 450., t.ink))
-                                    .on_press(|s: &mut State| s.panel.files.zoom = 1.),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .w_full()
-                            .h(0.)
-                            .grow(1.)
-                            .center()
-                            .padding(12.)
-                            .child(picture.shrink().max_h(640.)),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .h(38.)
-                            .px(8.)
-                            .center_y()
-                            .fill(t.surface)
-                            .child(spacer())
-                            .child(
-                                t.button("annotate-point", "Annotate point")
-                                    .child(label(
-                                        if f.annotate {
-                                            "Cancel"
-                                        } else {
-                                            "Annotate point"
-                                        },
-                                        12.,
-                                        450.,
-                                        t.secondary,
-                                    ))
-                                    .on_press(|s: &mut State| {
-                                        s.panel.files.annotate = !s.panel.files.annotate
-                                    }),
-                            )
-                            .child(
-                                t.button("image-comment", "Comment")
-                                    .child(label("Comment", 12., 450., t.ink))
-                                    .on_press(|s: &mut State, tx: &mut Tx| {
-                                        if let Some(Page::Document(path, _)) = &s.panel.page {
-                                            s.comment(
-                                                crate::composer::review::Comment::file(
-                                                    &s.panel.files.directory,
-                                                    path,
-                                                    None,
-                                                ),
-                                                tx,
-                                            )
-                                        }
-                                    }),
-                            ),
-                    );
-            }
-            col()
-                .key(format!("picture-{}", s.panel.revision))
-                .w_full()
-                .h(0.)
-                .grow(1.)
-                .items_center()
-                .padding(12.)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(row().w_full().key("picture-x").scroll_x().child(picture))
-        }
+        Document::Image(photo) => photo.view(s, t, path, width),
         Document::Video(p) => video(t, p, width, false),
         Document::Binary(bytes) => label(
             &format!("Binary file · {bytes} bytes. Text preview is unavailable."),
