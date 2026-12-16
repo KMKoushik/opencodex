@@ -206,10 +206,18 @@ fn card(cache: &Cache, key: &str, fallback: &str, w: f32, t: Theme) -> El {
     button
 }
 
-pub(crate) fn attach(s: &State, md: Markdown, width: f32, t: Theme, chat: bool) -> Markdown {
+pub(crate) fn attach(
+    s: &State,
+    md: Markdown,
+    width: f32,
+    t: Theme,
+    chat: bool,
+    images: Option<super::images::Inline>,
+) -> Markdown {
     let cache = s.cards.cache.clone();
     md.on_inline_text_key((
         chat.then_some(s.cards.version),
+        images.as_ref().map(|v| (v.key(), s.pictures.version)),
         width.to_bits(),
         t.dark,
         s.prefs.themes,
@@ -218,7 +226,16 @@ pub(crate) fn attach(s: &State, md: Markdown, width: f32, t: Theme, chat: bool) 
     ))
     .on_inline_text(move |ctx, content| {
         let mut out = InlineDecorations::new();
+        if let Some(images) = &images {
+            images.decorate(ctx.kind(), content, &mut out);
+        }
         for (start, end, url) in ctx.links() {
+            if images
+                .as_ref()
+                .is_some_and(|v| v.contains(&content[*start..*end]))
+            {
+                continue;
+            }
             if let Some(key) = id(url)
                 && chat
                 && *start == 0

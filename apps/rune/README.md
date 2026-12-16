@@ -52,7 +52,9 @@ thread at startup, also useful with `--snap`.
   sidebar markers update from native events without reloading the transcript.
   ⌘F finds text in loaded prompts and Markdown answers, including folded turns.
   Code blocks and wide tables scroll horizontally in replies and Markdown previews.
-  Standalone Markdown images load as they enter view. Click a project image
+  Markdown images load as they enter view, including images inside links,
+  styled text, headings and tables in completed replies and file previews.
+  Nested images use up to 256 slots in Markdown up to 1 MiB. Click a project image
   or file link to pin the file, or click a remote or embedded picture to
   enlarge it. Failed image loads can be retried in place.
   A standalone canvas link shows the app or canvas title, icon and last

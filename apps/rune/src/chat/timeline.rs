@@ -352,21 +352,21 @@ impl Chat {
             let live = latest && self.active;
             let answer = (i..end)
                 .rev()
-                .find(|n| matches!(blocks[*n].kind, Kind::Reply) || live && work(blocks[*n]))
+                .find(|n| matches!(blocks[*n].kind, Kind::Reply(_)) || live && work(blocks[*n]))
                 .filter(|n| !work(blocks[*n]));
             let key = format!("turn:{}", blocks[start].key);
             let hit = |slice: &[&Block]| {
                 needle.as_ref().is_some_and(|q| {
-                    slice
-                        .iter()
-                        .any(|b| matches!(b.kind, Kind::Reply) && b.body.to_lowercase().contains(q))
+                    slice.iter().any(|b| {
+                        matches!(b.kind, Kind::Reply(_)) && b.body.to_lowercase().contains(q)
+                    })
                 })
             };
             let open = self.overrides.get(&key).copied().unwrap_or(latest) || hit(&blocks[i..end]);
             let mut header = false;
             while i < end {
                 let b = blocks[i];
-                let member = work(b) || matches!(b.kind, Kind::Reply) && Some(i) != answer;
+                let member = work(b) || matches!(b.kind, Kind::Reply(_)) && Some(i) != answer;
                 if member && !header {
                     self.display.push(Display::Turn {
                         key: key.clone(),
@@ -418,7 +418,7 @@ impl Chat {
                         } else {
                             &self.rows[*i - self.history.len()]
                         };
-                        if !matches!(b.kind, Kind::User(..) | Kind::Reply) {
+                        if !matches!(b.kind, Kind::User(..) | Kind::Reply(_)) {
                             continue;
                         }
                         let hits = if matches!(b.kind, Kind::User(..)) {
@@ -432,6 +432,16 @@ impl Chat {
                                 hits = Markdown::find(&b.body, &q, rune_kit::Case::Insensitive)
                             }
                             hits
+                        } else if let Kind::Reply(layout) = &b.kind
+                            && let Some(nested) = &layout.nested
+                        {
+                            Markdown::find_with_transform(
+                                &b.body,
+                                &q,
+                                rune_kit::Case::Insensitive,
+                                rune_kit::markdown::Dialect::new(),
+                                &nested.transform(),
+                            )
                         } else {
                             Markdown::find(&b.body, &q, rune_kit::Case::Insensitive)
                         };

@@ -11,6 +11,9 @@ use std::{
     sync::Arc,
 };
 use url::Url;
+mod nested;
+pub(super) use nested::Inline;
+pub(crate) use nested::{Layout, Nested};
 
 const MIB: usize = 1024 * 1024;
 const INPUT: usize = 16 * MIB;
@@ -206,18 +209,45 @@ impl Pictures {
     }
 }
 
+#[derive(Clone)]
+struct Frames {
+    session: Arc<str>,
+    base: PathBuf,
+    ready: Rc<RefCell<HashMap<Source, Entry>>>,
+    document: bool,
+    width: f32,
+    t: Theme,
+}
 pub(crate) fn attach(
     s: &State,
     md: Markdown,
     session: &str,
     base: &Path,
-    document: bool,
+    context: Context<'_>,
     width: f32,
     t: Theme,
 ) -> Markdown {
-    let session: Arc<str> = session.into();
-    let base = base.to_owned();
-    let ready = s.pictures.ready.clone();
+    let document = matches!(context, Context::Document(_));
+    let frames = Frames {
+        session: session.into(),
+        base: base.to_owned(),
+        ready: s.pictures.ready.clone(),
+        document,
+        width,
+        t,
+    };
+    let nested = match context {
+        Context::Document(v) | Context::Chat(v) => v,
+    };
+    let (md, inline) = if let Some(nested) = nested {
+        (
+            md.input_transform(nested.transform()),
+            Some(Inline::new(frames.clone(), nested.clone())),
+        )
+    } else {
+        (md, None)
+    };
+    let md = super::cards::attach(s, md, width, t, !document, inline);
     // Rune Kit calls the frame builder only with a ready handle. Use a
     // transparent pixel for the intersection target and failed-image UI.
     thread_local! {
@@ -225,35 +255,44 @@ pub(crate) fn attach(
     }
     let pixel = PIXEL.with(Clone::clone);
     md.images(move |_| Some(pixel.clone()))
-        .image_frame(move |_, frame| {
-            let name = if frame.alt.is_empty() {
-                "Image"
-            } else {
-                frame.alt
-            };
-            let src = frame.src;
-            if src.len() > INPUT || (!src.starts_with("data:image/") && src.len() > 16384) {
-                return label(&format!("Image unavailable: {name}"), 13., 400., t.muted);
-            }
-            let local = if src.starts_with("data:") {
-                None
-            } else {
-                file(&base, src)
-            };
-            let address = if let Some(path) = &local {
-                Url::from_file_path(path).ok().map(|u| u.to_string())
-            } else if src.starts_with("//") {
-                Some(format!("http:{src}"))
-            } else {
-                None
-            };
-            let key = Source {
-                session: session.clone(),
-                address: address.as_deref().unwrap_or(src).into(),
-            };
-            let mut cache = ready.borrow_mut();
-            let Some(entry) = cache.get_mut(&key) else {
-                return row()
+        .image_frame(move |_, frame| frames.view(frame.src, frame.alt, width).0)
+}
+pub(crate) enum Context<'a> {
+    Chat(Option<&'a Nested>),
+    Document(Option<&'a Nested>),
+}
+impl Frames {
+    fn view(&self, src: &str, alt: &str, width: f32) -> (El, [f32; 2]) {
+        let t = self.t;
+        let document = self.document;
+        let name = if alt.is_empty() { "Image" } else { alt };
+        let fallback = [width, 44.];
+        if src.len() > INPUT || (!src.starts_with("data:image/") && src.len() > 16384) {
+            return (
+                label(&format!("Image unavailable: {name}"), 13., 400., t.muted),
+                fallback,
+            );
+        }
+        let local = if src.starts_with("data:") {
+            None
+        } else {
+            file(&self.base, src)
+        };
+        let address = if let Some(path) = &local {
+            Url::from_file_path(path).ok().map(|u| u.to_string())
+        } else if src.starts_with("//") {
+            Some(format!("http:{src}"))
+        } else {
+            None
+        };
+        let key = Source {
+            session: self.session.clone(),
+            address: address.as_deref().unwrap_or(src).into(),
+        };
+        let mut cache = self.ready.borrow_mut();
+        let Some(entry) = cache.get_mut(&key) else {
+            return (
+                row()
                     .w_full()
                     .h(44.)
                     .center_y()
@@ -262,11 +301,14 @@ pub(crate) fn attach(
                         if event.is_intersecting {
                             s.fetch_picture(key.clone(), false)
                         }
-                    });
-            };
-            entry.touched = Instant::now();
-            let Ok(image) = &entry.image else {
-                return row()
+                    }),
+                fallback,
+            );
+        };
+        entry.touched = Instant::now();
+        let Ok(image) = &entry.image else {
+            return (
+                row()
                     .w_full()
                     .center_y()
                     .gap(8.)
@@ -286,14 +328,17 @@ pub(crate) fn attach(
                             .center()
                             .child(label("Retry", 13., 400., t.ink))
                             .on_press(move |s: &mut State| s.fetch_picture(key.clone(), true)),
-                    );
-            };
-            let [w, h] = image.intrinsic_size().unwrap_or([1., 1.]);
-            let scale = (width / w)
-                .min(1.)
-                .min(if document { 1. } else { 560. / h });
-            let pixels = image.pixels().clone();
-            let name = name.to_owned();
+                    ),
+                fallback,
+            );
+        };
+        let [w, h] = image.intrinsic_size().unwrap_or([1., 1.]);
+        let scale = (width / w)
+            .min(1.)
+            .min(if document { 1. } else { 560. / h });
+        let pixels = image.pixels().clone();
+        let name = name.to_owned();
+        (
             el().w(w * scale)
                 .h(h * scale)
                 .role("button")
@@ -310,6 +355,8 @@ pub(crate) fn attach(
                         return s.linked_document(path, !document);
                     }
                     s.preview_picture(name.clone(), pixels.clone())
-                })
-        })
+                }),
+            [w * scale, h * scale],
+        )
+    }
 }

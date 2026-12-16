@@ -34,6 +34,7 @@ pub struct Draft {
     preview: bool,
     starts: std::cell::OnceCell<Vec<usize>>,
     rendered: std::cell::OnceCell<markdown::Index>,
+    nested: std::cell::OnceCell<Option<crate::chat::images::Nested>>,
 }
 impl Draft {
     pub fn new(src: &str, version: String, path: &str) -> Self {
@@ -60,6 +61,7 @@ impl Draft {
             preview: markdown,
             starts: Default::default(),
             rendered: Default::default(),
+            nested: Default::default(),
             revision: 0,
             saving: false,
             stale: false,
@@ -635,6 +637,7 @@ pub fn view(s: &State, t: Theme) -> El {
             d.revision += 1;
             d.starts.take();
             d.rendered.take();
+            d.nested.take();
             d.error = None;
             s.edits.notes.invalidate();
             s.panel.files.pin_edit();

@@ -29,11 +29,25 @@ fn leaves(block: &Block) -> usize {
     }
 }
 impl Draft {
+    fn nested(&self) -> Option<&crate::chat::images::Nested> {
+        self.nested
+            .get_or_init(|| crate::chat::images::Layout::scan(&self.text.text).nested)
+            .as_ref()
+    }
     pub(super) fn index(&self) -> &Index {
         self.rendered.get_or_init(|| {
             let src = &self.text.text;
-            let rendered = Rendered::new(src);
-            let roots = parse_cached(src)
+            let (rendered, blocks) = if let Some(nested) = self.nested() {
+                let transform = nested.transform();
+                let dialect = rune_kit::markdown::Dialect::new();
+                (
+                    Rendered::new_with_transform(src, dialect, &transform),
+                    rune_kit::markdown::parse_cached_with_transform(src, dialect, &transform),
+                )
+            } else {
+                (Rendered::new(src), parse_cached(src))
+            };
+            let roots = blocks
                 .iter()
                 .enumerate()
                 .flat_map(|(i, b)| std::iter::repeat_n(i, leaves(b)))
@@ -176,11 +190,8 @@ pub fn markdown_view(
         .scroll_wide(true)
         .wrap_anywhere(true)
         .windowed(true);
-    if src.contains("opencodex://session/") || src.contains("canvas:") {
-        md = crate::chat::cards::attach(s, md, width, t, false);
-    }
     if src.contains("![")
-        && let Some((dir, path)) = &s.edits.visible
+        && let Some(key @ (dir, path)) = &s.edits.visible
         && let Some(base) = std::path::Path::new(dir).join(path).parent()
     {
         md = crate::chat::images::attach(
@@ -188,10 +199,12 @@ pub fn markdown_view(
             md,
             &s.drafts.key,
             base,
-            true,
+            crate::chat::images::Context::Document(s.edits.drafts[key].nested()),
             width.min(820.) - 2. * pad,
             t,
         );
+    } else if src.contains("opencodex://session/") || src.contains("canvas:") {
+        md = crate::chat::cards::attach(s, md, width, t, false, None);
     }
     if let Some(f) = find {
         md = md.highlights(f.rendered.iter().take(2000).enumerate().map(|(i, rs)| {

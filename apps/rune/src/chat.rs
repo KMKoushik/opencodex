@@ -99,7 +99,7 @@ pub struct Chat {
 enum Kind {
     User(i64, Arc<prompt::Context>),
     End(i64, bool),
-    Reply,
+    Reply(images::Layout),
     Reasoning,
     Tool(timeline::Tool),
     Shell(String, bool),
@@ -183,7 +183,15 @@ fn page(
                             if !body.trim().is_empty() || !complete {
                                 blocks.push(Block {
                                     key,
-                                    kind: if think { Kind::Reasoning } else { Kind::Reply },
+                                    kind: if think {
+                                        Kind::Reasoning
+                                    } else {
+                                        Kind::Reply(if complete {
+                                            images::Layout::scan(&body)
+                                        } else {
+                                            Default::default()
+                                        })
+                                    },
                                     body,
                                     complete,
                                 })
@@ -382,7 +390,7 @@ impl Chat {
                     kind: if reasoning {
                         Kind::Reasoning
                     } else {
-                        Kind::Reply
+                        Kind::Reply(Default::default())
                     },
                     body: String::new(),
                     complete: false,
@@ -757,14 +765,11 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                         scope,
                     ))
                 }
-                Kind::Reply => {
+                Kind::Reply(layout) => {
                     let size = s.font_size();
                     let heading =
                         |scale: f32| TextStyle::new(size * scale, 600.).lh(size * scale * 1.4);
                     let mut md = Markdown::new(body.clone());
-                    if body.contains('[') {
-                        md = cards::attach(s, md, width, t, true);
-                    }
                     if body.contains("![")
                         && let Some(dir) = s.directory()
                     {
@@ -773,10 +778,12 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                             md,
                             scope.id(s),
                             std::path::Path::new(dir),
-                            false,
+                            images::Context::Chat(layout.nested.as_ref()),
                             width,
                             t,
                         )
+                    } else if body.contains('[') {
+                        md = cards::attach(s, md, width, t, true, None);
                     }
                     let item = item.child(
                         md.highlights(matches.into_iter().map(|(rs, active)| {
@@ -876,7 +883,9 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                             )),
                             None => controls.group_opacity(0., 1.),
                         };
-                        item.hover_group().gap(14.).child(controls)
+                        item.hover_group()
+                            .gap(if layout.trailing_image { 26. } else { 14. })
+                            .child(controls)
                     } else {
                         item
                     }
