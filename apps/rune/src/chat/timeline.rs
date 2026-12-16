@@ -767,17 +767,9 @@ impl State {
             move |api| api.get::<Value>(&path, &[]),
             |s, r| {
                 let result = r.and_then(|v| {
-                    let i = s
-                        .sidebar
-                        .projects
-                        .iter()
-                        .position(|p| v["projectID"] == p.id)
-                        .ok_or("Open the linked project first")?;
-                    Ok((
-                        i,
-                        v["parentID"].as_str().map(str::to_owned),
-                        composer::thread_info(v)?,
-                    ))
+                    let parent = v["parentID"].as_str().map(str::to_owned);
+                    let t = composer::thread_info(v)?;
+                    Ok((s.sidebar.thread_folder(&t), parent, t))
                 });
                 match result {
                     Ok((i, parent, t)) => {

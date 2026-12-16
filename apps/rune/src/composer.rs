@@ -504,6 +504,9 @@ impl State {
                 }
                 Ok((thread, capture)) => {
                     let id = thread.id.clone();
+                    if s.sidebar.projects[project].id.is_empty() {
+                        s.refresh_projects()
+                    }
                     s.sidebar.upsert(project, thread.clone());
                     if s.drafts.key == key {
                         s.drafts.key = id.clone();

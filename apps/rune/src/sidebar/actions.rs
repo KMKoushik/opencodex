@@ -92,15 +92,13 @@ impl Sidebar {
         self.live.pins.clear();
         let Some(all) = &self.all else { return };
         let cutoff = active_since();
-        let projects: HashMap<_, _> = self
-            .projects
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.id.as_str(), i))
-            .collect();
         let mut rows = vec![];
         for (index, t) in all.sessions.iter().enumerate() {
-            let Some(&group) = projects.get(t.project_id.as_str()) else {
+            let Some(&group) = self
+                .by_id
+                .get(&t.project_id)
+                .or_else(|| self.by_folder.get(&t.directory))
+            else {
                 continue;
             };
             let request = self.live.attention.contains_key(&t.id);

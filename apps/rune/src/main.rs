@@ -326,6 +326,7 @@ impl State {
         }
         apply_reads!(
             self.sidebar.picker.read.take(),
+            self.sidebar.catalog_read.take(),
             self.chat.image_read.take(),
             self.drafts.thumbs.take(),
             self.drafts.side_thumbs.take(),

@@ -30,6 +30,43 @@ impl State {
     fn project_action(&mut self, i: usize, key: &str, tx: &mut Tx) {
         self.settings.projects.menu = None;
         let p = &self.sidebar.projects[i];
+        if matches!(key, "instructions" | "edit") && p.id.is_empty() {
+            if self.settings.busy {
+                return;
+            }
+            self.settings.busy = true;
+            self.settings.error = None;
+            let version = self.settings.version;
+            let directory = p.canonical.clone();
+            let edit = key == "edit";
+            if edit {
+                tx.focus_when_shown("project-name", false)
+            }
+            self.request(
+                move |api| {
+                    serde_json::from_value(api.post("/projects", json!({"directory":directory}))?)
+                        .map_err(|e| e.to_string())
+                },
+                move |s, r| {
+                    if s.settings.version != version {
+                        return;
+                    }
+                    s.settings.busy = false;
+                    match r {
+                        Ok(project) => {
+                            let index = s.register_project(project);
+                            if edit {
+                                s.edit_project(index)
+                            } else {
+                                s.instructions(Some(index))
+                            }
+                        }
+                        Err(e) => s.settings.error = Some(e),
+                    }
+                },
+            );
+            return;
+        }
         match key {
             "open" => {
                 self.new_thread(i);
@@ -39,20 +76,24 @@ impl State {
             "instructions" => self.instructions(Some(i)),
             "trees" => self.trees(i, None),
             "edit" => {
-                let q = &mut self.settings.projects;
-                q.edit = Some(i);
-                q.name = TextEdit::new(p.title());
-                let value = p.icon["override"].as_str().unwrap_or_default();
-                q.uploaded = value.starts_with("data:").then(|| value.to_owned());
-                q.url = TextEdit::new(if q.uploaded.is_some() { "" } else { value });
-                q.color = COLORS
-                    .iter()
-                    .position(|v| p.icon["color"] == v.0)
-                    .unwrap_or_default();
+                self.edit_project(i);
                 tx.focus_when_shown("project-name", false)
             }
             _ => {}
         }
+    }
+    fn edit_project(&mut self, i: usize) {
+        let p = &self.sidebar.projects[i];
+        let q = &mut self.settings.projects;
+        q.edit = Some(i);
+        q.name = TextEdit::new(p.title());
+        let value = p.icon["override"].as_str().unwrap_or_default();
+        q.uploaded = value.starts_with("data:").then(|| value.to_owned());
+        q.url = TextEdit::new(if q.uploaded.is_some() { "" } else { value });
+        q.color = COLORS
+            .iter()
+            .position(|v| p.icon["color"] == v.0)
+            .unwrap_or_default();
     }
     fn trees(&mut self, i: usize, remove: Option<String>) {
         if self.settings.busy {
@@ -142,9 +183,9 @@ impl State {
                 if bytes.len() > 10_485_760 {
                     return Err("Choose an image up to 10 MiB.".into());
                 }
-                let rgba = rune::raster_rgba_cover(&bytes, 256, Default::default())
+                let rgba = rune::raster_rgba_cover(&bytes, 128, Default::default())
                     .map_err(|e| e.to_string())?;
-                let png = rune::encode_png_rgba8(256, 256, &rgba).map_err(|e| e.to_string())?;
+                let png = rune::encode_png_rgba8(128, 128, &rgba).map_err(|e| e.to_string())?;
                 Ok(format!(
                     "data:image/png;base64,{}",
                     BASE64_STANDARD.encode(png)
@@ -392,6 +433,9 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
         );
     let mut list = group(t);
     for (i, p) in s.sidebar.projects.iter().enumerate() {
+        if p.id.is_empty() && !s.sidebar.is_open(i) {
+            continue;
+        }
         if !filter.is_empty()
             && !p.title().to_lowercase().contains(&filter)
             && !p.canonical.to_lowercase().contains(&filter)
@@ -407,12 +451,13 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
                 .center_y()
                 .child(
                     t.button(&format!("open-{i}"), name)
+                        .disabled(s.settings.busy)
                         .w(0.)
                         .grow(1.)
                         .child(s.sidebar.icon(i, t, 22.))
                         .child(label(name, 13., 500., t.ink))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
-                            s.project_action(i, "open", tx)
+                            s.project_action(i, "edit", tx)
                         }),
                 )
                 .child(
@@ -440,7 +485,7 @@ pub(super) fn view(s: &State, t: Theme, out: El) -> El {
                 ("copy", "Copy path"),
                 ("close", "Close project"),
             ] {
-                if id == "close" && !s.sidebar.is_open(i) {
+                if id == "close" && !s.sidebar.is_open(i) || id == "trees" && p.vcs.is_none() {
                     continue;
                 }
                 menu = menu.child(

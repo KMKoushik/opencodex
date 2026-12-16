@@ -140,6 +140,9 @@ struct Entry {
 }
 #[derive(Default)]
 pub struct Sidebar {
+    pub catalog_read: rune::Latest<crate::Update>,
+    by_id: HashMap<String, usize>,
+    by_folder: HashMap<String, usize>,
     pub live_read: rune::Latest<crate::Update>,
     pub focus_read: rune::Latest<crate::Update>,
     pub pin_read: rune::Latest<crate::Update>,
@@ -183,6 +186,43 @@ fn page(api: &Api, scope: (&'static str, String), cursor: Option<&str>) -> Resul
 }
 
 impl Sidebar {
+    // Navigation, callbacks and history use stable folder indices. OpenCode
+    // may have several historical IDs for a folder, or none before first use.
+    fn folder(&mut self, directory: &str) -> usize {
+        if let Some(&i) = self.by_folder.get(directory) {
+            return i;
+        }
+        let i = self.projects.len();
+        self.by_folder.insert(directory.into(), i);
+        self.projects.push(Project {
+            canonical: directory.into(),
+            id: String::new(),
+            time: Default::default(),
+            name: None,
+            vcs: None,
+            icon: Default::default(),
+        });
+        self.groups.push(Group::default());
+        i
+    }
+    pub fn thread_folder(&mut self, thread: &Thread) -> usize {
+        self.by_id
+            .get(&thread.project_id)
+            .copied()
+            .unwrap_or_else(|| self.folder(&thread.directory))
+    }
+    fn catalog(&mut self, projects: Vec<Project>) {
+        // The service puts the preferred identity first for each canonical path.
+        let mut seen = HashSet::new();
+        for p in projects {
+            let i = self.folder(&p.canonical);
+            if seen.insert(i) {
+                self.metadata(i, p)
+            } else {
+                self.by_id.insert(p.id, i);
+            }
+        }
+    }
     fn scope(&self, i: usize) -> (&'static str, String) {
         let p = &self.projects[i];
         if p.vcs.is_some() {
@@ -195,25 +235,17 @@ impl Sidebar {
         self.focus = prefs.focus;
         self.recheck_pins = true;
         self.excluded = prefs.excluded.iter().cloned().collect();
-        let index: HashMap<_, _> = self
-            .projects
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(i, p)| (p.canonical.as_str(), i))
-            .collect();
         let mut seen = HashSet::new();
         self.opened = prefs
             .opened
             .iter()
-            .filter_map(|path| index.get(path.as_str()).copied())
+            .map(|path| self.folder(path))
             .filter(|i| seen.insert(*i))
             .collect();
         let current = prefs
             .selected
             .as_ref()
-            .and_then(|path| index.get(path.as_str()))
-            .copied()
+            .map(|path| self.folder(path))
             .unwrap_or(usize::MAX);
         self.rebuild();
         current
@@ -262,10 +294,9 @@ impl Sidebar {
             ))
     }
     fn folder_name<'a>(&'a self, dir: &'a str) -> &'a str {
-        self.projects
-            .iter()
-            .find(|p| p.canonical == dir)
-            .map(Project::title)
+        self.by_folder
+            .get(dir)
+            .map(|&i| self.projects[i].title())
             .unwrap_or_else(|| {
                 Path::new(dir)
                     .file_name()
@@ -274,7 +305,7 @@ impl Sidebar {
             })
     }
     fn folder_icon(&self, dir: &str, t: Theme) -> El {
-        if let Some(i) = self.projects.iter().position(|p| p.canonical == dir) {
+        if let Some(&i) = self.by_folder.get(dir) {
             self.icon(i, t, 16.)
         } else {
             Self::initial(
@@ -285,11 +316,23 @@ impl Sidebar {
         }
     }
     pub fn replace_project(&mut self, i: usize, p: Project) {
+        self.catalog_read.cancel();
+        self.metadata(i, p);
+        self.rebuild()
+    }
+    fn metadata(&mut self, i: usize, p: Project) {
+        self.by_id.insert(p.id.clone(), i);
+        if self.projects[i].id != p.id || self.projects[i].vcs != p.vcs {
+            let group = &mut self.groups[i];
+            group.epoch += 1;
+            group.loading = false;
+            group.page = None;
+            group.error = None;
+        }
         if self.projects[i].image() != p.image() {
             self.icons.invalidate(i)
         }
         self.projects[i] = p;
-        self.rebuild()
     }
     pub fn upsert(&mut self, i: usize, thread: Thread) {
         let g = &mut self.groups[i];
@@ -302,7 +345,8 @@ impl Sidebar {
         self.rebuild();
     }
     pub fn load(api: &Api) -> Result<(Self, Option<(usize, Thread)>)> {
-        let projects: Vec<Project> = api.get("/projects", &[])?;
+        let mut sidebar = Self::default();
+        sidebar.catalog(api.get("/projects", &[])?);
         let mut selected = None;
         if let Ok(id) = std::env::var("OPENCODEX_SESSION") {
             if !id.starts_with("ses_")
@@ -311,18 +355,9 @@ impl Sidebar {
                 return Err("Invalid OPENCODEX_SESSION".into());
             }
             let info: serde_json::Value = api.get(&format!("/sessions/{id}"), &[])?;
-            let index = projects
-                .iter()
-                .position(|p| info["projectID"] == p.id)
-                .ok_or("Thread project not available")?;
-            selected = Some((index, crate::composer::thread_info(info)?));
+            let thread = crate::composer::thread_info(info)?;
+            selected = Some((sidebar.thread_folder(&thread), thread));
         }
-        let groups: Vec<_> = projects.iter().map(|_| Group::default()).collect();
-        let mut sidebar = Self {
-            projects,
-            groups,
-            ..Self::default()
-        };
         sidebar.rebuild();
         Ok((sidebar, selected))
     }
@@ -361,7 +396,11 @@ impl Sidebar {
         }
         for &i in &self.opened {
             let g = &self.groups[i];
-            let id = &self.projects[i].id;
+            let id = if self.projects[i].id.is_empty() {
+                format!("folder-{i}")
+            } else {
+                self.projects[i].id.clone()
+            };
             let mut push = |key, item| {
                 self.rows.push(Entry {
                     key,
@@ -449,20 +488,33 @@ impl State {
         }
     }
     pub fn register_project(&mut self, project: Project) -> usize {
-        if let Some(index) = self
-            .sidebar
-            .projects
-            .iter()
-            .position(|p| p.id == project.id)
-        {
-            self.sidebar.replace_project(index, project);
-            return index;
-        }
-        let index = self.sidebar.projects.len();
-        self.sidebar.projects.push(project);
-        self.sidebar.groups.push(Group::default());
-        self.sidebar.rebuild();
+        let index = self.sidebar.folder(&project.canonical);
+        self.sidebar.replace_project(index, project);
+        self.load_open_groups();
         index
+    }
+    fn load_open_groups(&mut self) {
+        for i in self.sidebar.opened.clone() {
+            let g = &self.sidebar.groups[i];
+            if g.open && !g.loading && g.page.is_none() && g.error.is_none() {
+                self.refresh_group(i)
+            }
+        }
+    }
+    pub fn refresh_projects(&mut self) {
+        self.latest(
+            |s| &s.sidebar.catalog_read,
+            |api| api.get("/projects", &[]),
+            |s, r| match r {
+                Ok(items) => {
+                    s.sidebar.catalog(items);
+                    s.sidebar.rebuild();
+                    s.load_open_groups();
+                    s.check_checkout()
+                }
+                Err(e) => s.sidebar.notice = Some(e),
+            },
+        )
     }
     pub fn refresh_threads(&mut self) {
         self.refresh_group(self.project);

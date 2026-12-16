@@ -210,6 +210,7 @@ impl Sidebar {
             .projects
             .iter()
             .enumerate()
+            .filter(|(i, v)| !v.id.is_empty() || self.opened.contains(i))
             .filter(|(_, v)| {
                 q.is_empty()
                     || v.title().to_lowercase().contains(&q)
@@ -342,10 +343,25 @@ impl State {
         p.error = None;
         p.pending = true;
         let epoch = p.epoch;
+        let register = self.settings.active();
+        #[derive(Deserialize)]
+        struct Folder {
+            directory: String,
+        }
         self.request(
             move |api| {
-                let value = api.post("/projects", serde_json::json!({"directory":path}))?;
-                serde_json::from_value::<Project>(value).map_err(|e| e.to_string())
+                let body = serde_json::json!({"directory":path});
+                if register {
+                    let value = api.post("/projects", body)?;
+                    let project =
+                        serde_json::from_value::<Project>(value).map_err(|e| e.to_string())?;
+                    Ok((project.canonical.clone(), Some(project)))
+                } else {
+                    let value = api.post("/projects/resolve", body)?;
+                    let folder =
+                        serde_json::from_value::<Folder>(value).map_err(|e| e.to_string())?;
+                    Ok((folder.directory, None))
+                }
             },
             move |s, res| {
                 let p = &mut s.sidebar.picker;
@@ -354,9 +370,15 @@ impl State {
                 }
                 p.pending = false;
                 match res {
-                    Ok(project) => {
-                        let i = s.register_project(project);
-                        s.new_thread(i)
+                    Ok((directory, project)) => {
+                        let i = match project {
+                            Some(p) => s.register_project(p),
+                            None => s.sidebar.folder(&directory),
+                        };
+                        s.new_thread(i);
+                        if register {
+                            s.settings("projects")
+                        }
                     }
                     Err(e) => p.error = Some(e),
                 }

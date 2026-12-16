@@ -117,7 +117,7 @@ struct Link {
     target: Target,
 }
 enum Target {
-    Thread(String, Box<crate::Thread>),
+    Thread(Box<crate::Thread>),
     Page(Page),
 }
 fn string(v: &Value, k: &str) -> Result<String> {
@@ -219,7 +219,6 @@ impl State {
                     .as_array()
                     .ok_or("Missing search results")?
                 {
-                    let project = string(v, "projectID")?;
                     let thread: crate::Thread =
                         serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
                     let name = thread.title.clone();
@@ -231,7 +230,7 @@ impl State {
                     entries.push(Link {
                         name,
                         note,
-                        target: Target::Thread(project, Box::new(thread)),
+                        target: Target::Thread(Box::new(thread)),
                     });
                 }
                 if let Some(next) = response["nextCursor"].as_str() {
@@ -502,15 +501,9 @@ fn line(s: &State, n: usize, t: Theme) -> El {
                         return;
                     };
                     match &items[n].target {
-                        Target::Thread(project, thread) => {
-                            if let Some(i) =
-                                s.sidebar.projects.iter().position(|p| &p.id == project)
-                            {
-                                s.open(i, thread.as_ref().clone())
-                            } else {
-                                s.panel.notice =
-                                    Some("Open the project folder to load this thread.".into())
-                            }
+                        Target::Thread(thread) => {
+                            let i = s.sidebar.thread_folder(thread);
+                            s.open(i, thread.as_ref().clone())
                         }
                         Target::Page(p) => s.show(p.clone()),
                     }

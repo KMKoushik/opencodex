@@ -53,6 +53,11 @@ fn options(s: &State, t: Theme, menu: Menu) -> El {
     };
     for i in 0..n {
         let project = i.checked_sub(1 + usize::from(menu == Menu::Filter));
+        if matches!(menu, Menu::Filter | Menu::Project)
+            && project.is_some_and(|j| s.sidebar.projects[j].id.is_empty())
+        {
+            continue;
+        }
         let name = match menu {
             Menu::Assignee => ASSIGNEES[i + 1],
             Menu::Bucket => NAMES[i],

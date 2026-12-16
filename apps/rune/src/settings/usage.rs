@@ -211,6 +211,9 @@ pub(super) fn view(s: &State, t: Theme, mut out: El, w: f32) -> El {
             });
         for i in 0..=s.sidebar.projects.len() {
             let project = i.checked_sub(1);
+            if project.is_some_and(|i| s.sidebar.projects[i].id.is_empty()) {
+                continue;
+            }
             let name = project.map_or("All projects", |i| s.sidebar.projects[i].title());
             menu = menu.child(
                 t.button(&format!("usage-project-{i}"), name)

@@ -395,6 +395,7 @@ fn read(
                     s.load_permissions();
                     s.load_inbox();
                     s.sidebar.recheck_pins = true;
+                    s.refresh_projects();
                     s.refresh_threads();
                     s.tasks_changed();
                     s.refresh_sides();
@@ -431,6 +432,13 @@ fn read(
                 let Ok(mut event) = serde_json::from_str::<Event>(body) else {
                     continue;
                 };
+                if event.kind == "project.updated" {
+                    if tx.send(Box::new(State::refresh_projects)).is_err() {
+                        return false;
+                    }
+                    wake();
+                    continue;
+                }
                 if event.kind.starts_with("rpc.opencodex.tasks.") {
                     if tx.send(Box::new(State::tasks_changed)).is_err() {
                         return false;

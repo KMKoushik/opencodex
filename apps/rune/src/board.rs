@@ -311,17 +311,11 @@ impl State {
         )
     }
     fn open_session(&mut self, session: Value) {
-        let Some(i) = self
-            .sidebar
-            .projects
-            .iter()
-            .position(|p| session["projectID"] == p.id)
-        else {
-            self.board.action_error = Some("Open the task project first".into());
-            return;
-        };
         match crate::composer::thread_info(session) {
-            Ok(t) => self.open(i, t),
+            Ok(t) => {
+                let i = self.sidebar.thread_folder(&t);
+                self.open(i, t)
+            }
             Err(e) => self.board.action_error = Some(e),
         }
     }
