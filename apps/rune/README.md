@@ -138,8 +138,10 @@ thread at startup, also useful with `--snap`.
   in unified or split view. Expand gaps separately, up to 20 lines at a time.
   Select lines in either gutter and use the comment button to attach a review
   to the draft. Click a note in the diff to edit it, or × to remove it.
-  Switch Markdown to source,
-  zoom images or play video in-window. PDF pages scroll continuously. Enter a
+  Search rendered Markdown with ⌘F, follow heading links, or select an excerpt
+  to quote or comment. Switching to source shows the note beside its original
+  lines, even if the selection crossed bold or italic text.
+  Zoom images or play video in-window. PDF pages scroll continuously. Enter a
   page number, use the arrows, zoom, rotate or download the original. Rasterization
   runs one page at a time, with a 48 MiB cache target and a 64 MiB input limit.
   The virtual DOCX preview

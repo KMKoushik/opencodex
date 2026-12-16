@@ -3,7 +3,9 @@ use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, row, text_input};
 use rune_kit::{CodeEditor, GutterPhase, Kit, syntax::lang_for_path};
 use serde_json::json;
 use std::collections::HashMap;
+mod markdown;
 mod notes;
+pub use markdown::markdown_view;
 
 const MAX: usize = 2 * 1024 * 1024;
 const ROW: f32 = 20.4;
@@ -28,6 +30,7 @@ pub struct Draft {
     markdown: bool,
     preview: bool,
     starts: std::cell::OnceCell<Vec<usize>>,
+    rendered: std::cell::OnceCell<markdown::Index>,
 }
 impl Draft {
     pub fn new(src: &str, version: String, path: &str) -> Self {
@@ -53,6 +56,7 @@ impl Draft {
             markdown,
             preview: markdown,
             starts: Default::default(),
+            rendered: Default::default(),
             revision: 0,
             saving: false,
             stale: false,
@@ -129,7 +133,35 @@ impl Edits {
 struct Find {
     query: TextEdit,
     ranges: Vec<std::ops::Range<usize>>,
+    rendered: Vec<Vec<std::ops::Range<usize>>>,
+    dirty: bool,
     index: usize,
+}
+impl Find {
+    fn count(&self) -> usize {
+        self.ranges.len() + self.rendered.len()
+    }
+    fn search_source(&mut self, text: &str, caret: usize) {
+        self.dirty = false;
+        self.ranges.clear();
+        let q = &self.query.text;
+        if !q.is_empty()
+            && q.len() <= 128 * 1024
+            && let Ok(re) = regex::RegexBuilder::new(&regex::escape(q))
+                .case_insensitive(true)
+                .size_limit(1024 * 1024)
+                .build()
+        {
+            self.ranges
+                .extend(re.find_iter(text).take(2001).map(|m| m.range()))
+        }
+        self.index = self
+            .ranges
+            .iter()
+            .take(2000)
+            .position(|r| r.start >= caret)
+            .unwrap_or(0)
+    }
 }
 impl State {
     fn save_file(&mut self) {
@@ -231,48 +263,61 @@ impl State {
             return;
         };
         let d = &self.edits.drafts[key];
-        let q = &find.query.text;
-        find.ranges.clear();
-        if !q.is_empty()
-            && q.len() <= 128 * 1024
-            && let Ok(re) = regex::RegexBuilder::new(&regex::escape(q))
-                .case_insensitive(true)
-                .size_limit(1024 * 1024)
-                .build()
-        {
-            find.ranges
-                .extend(re.find_iter(&d.text.text).take(2001).map(|m| m.range()))
+        if d.preview {
+            find.rendered = d.index().rendered.find(
+                &d.text.text,
+                &find.query.text,
+                rune_kit::Case::Insensitive,
+            );
+            find.rendered.truncate(2001);
+            find.index = 0;
+        } else {
+            find.search_source(&d.text.text, d.text.anchor.min(d.text.focus));
         }
-        let caret = d.text.anchor.min(d.text.focus);
-        find.index = find
-            .ranges
-            .iter()
-            .position(|r| r.start >= caret)
-            .unwrap_or(0);
         self.file_step(0, tx)
     }
+    pub fn refresh_file_find(&mut self) -> bool {
+        let Some(f) = &mut self.edits.find else {
+            return false;
+        };
+        if !f.dirty {
+            return false;
+        }
+        let d = &self.edits.drafts[self.edits.visible.as_ref().unwrap()];
+        f.search_source(&d.text.text, d.text.focus);
+        true
+    }
     fn file_step(&mut self, delta: isize, tx: &mut Tx) {
+        self.refresh_file_find();
         let Some(f) = &mut self.edits.find else {
             return;
         };
-        let n = f.ranges.len().min(2000);
+        let n = f.count().min(2000);
         if n == 0 {
             return;
         }
         f.index = (f.index as isize + delta).rem_euclid(n as isize) as usize;
+        if let Some(hit) = f.rendered.get(f.index).and_then(|v| v.first()) {
+            let byte = hit.start;
+            self.edits.current().index().reveal(byte, tx);
+            return;
+        }
         let r = f.ranges[f.index].clone();
         let height = self.edits.height;
         let d = self.edits.current();
         d.text.set_selection(r.start, r.end);
-        let before = &d.text.text[..r.start];
-        let line = before.bytes().filter(|&c| c == b'\n').count();
-        let col = before.rsplit('\n').next().unwrap_or("").chars().count();
+        let line = d.starts().partition_point(|&i| i <= r.start) - 1;
+        let col = d.text.text[d.starts()[line]..r.start].chars().count();
         tx.scroll_to_y("scroll", (line as f32 * ROW - height / 2.).max(0.));
         tx.scroll_to_x("scroll-x", (col as f32 * 7.5 - 100.).max(0.))
     }
     fn close_file_find(&mut self, tx: &mut Tx) {
         self.edits.find = None;
-        tx.focus("input", false)
+        if self.edits.markdown().is_some() {
+            tx.focus("file-markdown", false)
+        } else {
+            tx.focus("input", false)
+        }
     }
     pub fn editor_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         if !self.edits.active()
@@ -288,7 +333,6 @@ impl State {
             Key::Command('s') => self.save_file(),
             Key::Command('m') if e.mods.shift => self.comment_lines(None, tx),
             Key::Command('f') => {
-                self.edits.current().preview = false;
                 self.edits.notes.editing = true;
                 self.edits.find.get_or_insert_with(Default::default);
                 tx.focus_when_shown("file-find", true)
@@ -308,22 +352,29 @@ impl State {
 pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
     let d = &s.edits.drafts[s.edits.visible.as_ref().unwrap()];
     if d.markdown {
-        let label_text = if d.preview { "Source" } else { "Preview" };
-        bar = bar.child(
-            t.button("source", label_text)
-                .h(26.)
-                .child(label(label_text, 12., 450., t.secondary))
-                .on_press(|s: &mut State| {
+        let mut modes = row().padding(2.).gap(2.).radius(7.).fill(t.under);
+        for (preview, key, title, icon) in [
+            (false, "source", "Edit source", &glyph::SourceCode),
+            (true, "preview", "Preview Markdown", &glyph::View),
+        ] {
+            let mut control = t.icon(key, title, icon);
+            if preview == d.preview {
+                control = control.fill(t.hover)
+            } else if !d.saving {
+                control = control.on_press(move |s: &mut State| {
                     let d = s.edits.current();
                     if !d.preview && d.text.text.encode_utf16().count() > 200_000 {
                         d.error = Some("This Markdown document is too large to preview.".into());
                         return;
                     }
-                    d.preview = !d.preview;
+                    d.preview = preview;
                     s.edits.find = None;
                     s.sync_source_notes()
-                }),
-        );
+                })
+            }
+            modes = modes.child(control)
+        }
+        bar = bar.child(modes);
     }
     if d.preview {
         return bar.child(
@@ -366,8 +417,13 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
     }
     bar.child(discard).child(save)
 }
-fn find_bar(t: Theme, f: &Find) -> El {
-    let n = f.ranges.len();
+fn find_bar(t: Theme, f: &Find, preview: bool) -> El {
+    let n = f.count();
+    let title = if preview {
+        "Find in document"
+    } else {
+        "Find in file"
+    };
     let count = if n == 0 {
         "0 / 0".into()
     } else {
@@ -394,7 +450,8 @@ fn find_bar(t: Theme, f: &Find) -> El {
         .child(
             text_input(&f.query, TextStyle::new(13., 400.))
                 .key("file-find")
-                .placeholder("Find in file", t.muted)
+                .label(title)
+                .placeholder(title, t.muted)
                 .color(t.ink)
                 .w(0.)
                 .grow(1.)
@@ -524,12 +581,14 @@ pub fn view(s: &State, t: Theme) -> El {
             let d = s.edits.current();
             d.revision += 1;
             d.starts.take();
+            d.rendered.take();
             d.error = None;
             s.edits.notes.invalidate();
             s.panel.files.pin_edit();
             if let Some(f) = &mut s.edits.find {
                 f.ranges.clear();
                 f.index = 0;
+                f.dirty = !f.query.text.is_empty();
             }
             tx.follow_edge()
         })
@@ -572,7 +631,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 .w_full()
                 .px(10.)
                 .items_end()
-                .child(find_bar(t, f)),
+                .child(find_bar(t, f, false)),
         )
     }
     out

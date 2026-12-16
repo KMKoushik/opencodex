@@ -20,6 +20,8 @@ struct SourceLocation {
     version: String,
     first: usize,
     last: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_quote: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct DiffAnchor {
@@ -44,8 +46,21 @@ impl Comment {
             version: version.into(),
             first,
             last,
+            source_quote: None,
         });
         self.lines(first + 1, last + 1)
+    }
+    pub fn preview_quote(mut self, source: &str, rendered: &str) -> Self {
+        if let Some(at) = self.location.as_mut() {
+            at.source_quote = Some(source.to_owned())
+        }
+        self.quoted(rendered.to_owned())
+    }
+    fn anchor_quote(&self) -> &str {
+        self.location
+            .as_ref()
+            .and_then(|at| at.source_quote.as_deref())
+            .unwrap_or(&self.quote)
     }
     pub fn anchored(
         mut self,
@@ -216,6 +231,16 @@ pub fn selectable(view: El, target: Comment) -> El {
         )
 }
 impl State {
+    pub fn preview_selection(&mut self, target: Comment) {
+        if !self
+            .drafts
+            .review
+            .as_ref()
+            .is_some_and(|r| r.editor.is_some())
+        {
+            self.drafts.review = Some(Review::new(target, false))
+        }
+    }
     pub fn page_comment(
         &mut self,
         url: &str,
@@ -386,7 +411,7 @@ pub fn overlay(s: &State, t: Theme, cx: &Cx<State>, root: El) -> El {
     let (w, h) = cx.window_size();
     let width = if r.editor.is_some() {
         340.
-    } else if s.chat.info["metadata"]["opencodexSideChat"].is_object() {
+    } else if r.target.file || s.chat.info["metadata"]["opencodexSideChat"].is_object() {
         166.
     } else {
         265.
@@ -429,7 +454,13 @@ fn review_panel(s: &State, t: Theme, r: &Review, mut panel: El) -> El {
             .padding(10.)
             .gap(7.)
             .child(label(&r.target.label, 11., 400., t.secondary));
-        if !r.target.quote.is_empty() && !r.target.file {
+        if !r.target.quote.is_empty()
+            && (!r.target.file
+                || r.target
+                    .location
+                    .as_ref()
+                    .is_some_and(|a| a.source_quote.is_some()))
+        {
             panel = panel.child(
                 col()
                     .key("review-excerpt")
@@ -527,7 +558,7 @@ fn review_panel(s: &State, t: Theme, r: &Review, mut panel: El) -> El {
                     .child(label("Comment", 12., 500., t.ink))
                     .on_press(State::edit_review),
             );
-        if !s.chat.info["metadata"]["opencodexSideChat"].is_object() {
+        if !r.target.file && !s.chat.info["metadata"]["opencodexSideChat"].is_object() {
             actions = actions.child(
                 t.button("ask-side", "Ask in side chat")
                     .child(label("Ask in side chat", 12., 500., t.ink))
@@ -678,14 +709,14 @@ pub fn source_annotations(
             continue;
         }
         if let Some((first, last)) = slot(c)
-            && matches(first, last, &c.quote)
+            && matches(first, last, c.anchor_quote())
         {
             notes.push((first, last, Some(i)))
         }
     }
     if let Some(r) = pending
         && let Some((first, last)) = slot(&r.target)
-        && matches(first, last, &r.target.quote)
+        && matches(first, last, r.target.anchor_quote())
     {
         notes.push((first, last, None))
     }

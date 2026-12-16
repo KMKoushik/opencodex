@@ -366,6 +366,7 @@ impl State {
         changed |= self.poll_suggestions(tx);
         changed |= self.poll_side(tx);
         changed |= self.poll_files(tx);
+        changed |= self.refresh_file_find();
         changed |= self.poll_children(tx);
         changed |= self.poll_sidebar(tx);
         changed |= self.poll_activity(tx);

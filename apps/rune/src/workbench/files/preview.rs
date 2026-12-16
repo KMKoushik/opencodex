@@ -2,10 +2,7 @@ use super::*;
 use crate::docx::Word;
 use base64::prelude::*;
 use rune::{Pixels, Player, PlayerState, SurfaceFit};
-use rune_kit::{
-    Markdown, MarkdownStyle,
-    syntax::{Highlighter, SyntaxTheme, lang_for_path},
-};
+use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
 
 pub enum Document {
     Text(Box<crate::editor::Draft>),
@@ -177,6 +174,10 @@ pub fn list_view(s: &State, count: usize, render: impl Fn(&State, usize) -> El +
         )
 }
 fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
+    if let Some(id) = url.strip_prefix('#') {
+        s.edits.markdown_anchor(id, tx);
+        return;
+    }
     if s.session_link(url) {
         return;
     }
@@ -226,33 +227,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         return diff::view(s, t);
     }
     if let Some(src) = s.edits.markdown() {
-        let pad = if width > 380. { 32. } else { 16. };
-        return col()
-            .key("file-markdown")
-            .w_full()
-            .h(0.)
-            .grow(1.)
-            .padding(pad)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(
-                Markdown::new(src.to_owned())
-                    .key(format!("preview-{}", s.panel.revision))
-                    .on_link_tx(markdown_link)
-                    .selectable(true)
-                    .tasks_read_only()
-                    .windowed(true)
-                    .render(
-                        &MarkdownStyle::neutral(t.dark)
-                            .text(t.ink)
-                            .muted(t.muted)
-                            .body_font(TextStyle::new(14., 400.).lh(24.))
-                            .heading_font(1, TextStyle::new(25., 600.).lh(34.))
-                            .heading_margin(1, 0., 20.)
-                            .prose_width(width - pad * 2.),
-                    ),
-            );
+        return crate::editor::markdown_view(s, t, width, src, s.panel.revision, markdown_link);
     }
     let Some(doc) = s.document() else {
         return label("Loading…", 13., 400., t.muted).padding(12.);
