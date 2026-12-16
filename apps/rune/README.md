@@ -45,6 +45,9 @@ thread at startup, also useful with `--snap`.
   comment or ask in a side chat. File selections and image points can also
   be attached to the next message. Review chips above the composer let you
   edit or remove these comments before sending.
+  Select a sent comment chip to inspect quotes and notes. Select an image
+  in the draft or transcript for a larger preview; Escape dismisses it.
+  Other attachments open the system save dialog.
 - Type to compose, `/` for local and server commands and skills, or `@` for
   file, skill, thread and canvas references. Use the plus button, drop files
   on the composer or paste an image. Limits match the gateway contract.

@@ -196,6 +196,8 @@ impl State {
             r.target
                 .source
                 .truncate(r.target.source.len() - image_note.len());
+        } else if attached {
+            self.thumbnails()
         }
     }
     pub fn side_quote(&mut self, quote: String) {

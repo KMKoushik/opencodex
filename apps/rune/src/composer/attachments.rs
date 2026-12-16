@@ -9,6 +9,8 @@ pub(super) struct Attachment {
     mime: String,
     #[serde(with = "encoded")]
     bytes: Arc<[u8]>,
+    #[serde(skip)]
+    thumbnail: Option<Option<rune::Pixels>>,
 }
 mod encoded {
     use super::*;
@@ -79,6 +81,7 @@ impl Attachment {
             name,
             mime: mime.into(),
             bytes: bytes.into(),
+            thumbnail: None,
         })
     }
     pub fn payload(&self) -> Value {
@@ -97,6 +100,7 @@ impl Draft {
             name: format!("page-{}.png", count + 1),
             mime: "image/png".into(),
             bytes: bytes.into(),
+            thumbnail: None,
         }]);
         self.files.len() > count
     }
@@ -122,6 +126,50 @@ impl Draft {
     }
 }
 impl State {
+    pub fn thumbnails(&mut self) {
+        self.drafts.thumbs.cancel();
+        let pending = self
+            .drafts
+            .current
+            .files
+            .iter()
+            .filter(|file| file.mime.starts_with("image/") && file.thumbnail.is_none())
+            .map(|file| file.bytes.clone())
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
+        }
+        self.latest(
+            |s| &s.drafts.thumbs,
+            move |_| {
+                Ok(pending
+                    .into_iter()
+                    .map(|bytes| {
+                        let pixels =
+                            rune::raster_rgba_contain(&bytes, 112, 112, Default::default())
+                                .ok()
+                                .map(|(w, h, data)| rune::Pixels::from_rgba(w, h, data));
+                        (bytes, pixels)
+                    })
+                    .collect::<Vec<_>>())
+            },
+            |s, r| {
+                if let Ok(items) = r {
+                    for (bytes, pixels) in items {
+                        if let Some(file) = s
+                            .drafts
+                            .current
+                            .files
+                            .iter_mut()
+                            .find(|file| Arc::ptr_eq(&bytes, &file.bytes))
+                        {
+                            file.thumbnail = Some(pixels)
+                        }
+                    }
+                }
+            },
+        )
+    }
     pub(super) fn attach(&mut self, paths: &[PathBuf], _: &mut Tx) {
         let d = &mut self.drafts.current;
         if paths.len() + d.files.len() > 100 {
@@ -158,6 +206,9 @@ impl State {
                     Ok(files) => d.add(files),
                     Err(e) => d.error = Some(e),
                 }
+                if s.drafts.key == key {
+                    s.thumbnails()
+                }
             },
         )
     }
@@ -179,7 +230,9 @@ impl State {
                 name: format!("image-{}.png", d.files.len() + 1),
                 mime: "image/png".into(),
                 bytes: Arc::from(bytes),
+                thumbnail: None,
             }]);
+            self.thumbnails();
         } else {
             d.editor.paste(content.text());
             self.prompt_changed(tx)
@@ -225,11 +278,29 @@ pub(super) fn chips(d: &Draft, t: Theme) -> El {
                 .border(1., t.hover)
                 .gap(8.)
                 .center_y()
-                .child(row().size(40., 42.).center().child(symbol(
-                    &glyph::Link01,
-                    18.,
-                    t.secondary,
-                )))
+                .child({
+                    let thumb = row()
+                        .key(format!("draft-file-{i}"))
+                        .size(40., 42.)
+                        .radius(6.)
+                        .center()
+                        .label(f.name.clone())
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            if let Some(file) = s.drafts.current.files.get(i) {
+                                s.draft_file(
+                                    file.name.clone(),
+                                    file.bytes.clone(),
+                                    file.mime.starts_with("image/"),
+                                    tx,
+                                )
+                            }
+                        });
+                    if let Some(Some(image)) = &f.thumbnail {
+                        thumb.pixels_fit(image, rune::SurfaceFit::Fit)
+                    } else {
+                        thumb.child(symbol(&glyph::Link01, 18., t.secondary))
+                    }
+                })
                 .child(
                     col()
                         .w(0.)

@@ -294,6 +294,7 @@ impl State {
                 .unwrap_or_else(|| format!("new:{}", self.directory().unwrap_or_default())),
         );
         self.select_stream();
+        self.thumbnails();
         self.check_checkout();
         self.load_inbox();
         self.load_permissions();
@@ -309,6 +310,8 @@ impl State {
         let mut changed = self.poll_terminal(tx);
         changed |= self.poll_browser(tx);
         for update in [
+            self.chat.image_read.take(),
+            self.drafts.thumbs.take(),
             self.apps.read.take(),
             self.apps.detail_read.take(),
             self.apps.preview.take(),
@@ -633,6 +636,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         return root.child(dialog);
     }
     let root = composer::checkout::overlay(s, t, root);
+    if let Some(preview) = chat::prompt::overlay(s, t, cx.window_size()) {
+        return root.child(preview);
+    }
     sidebar::overlay(s, t, cx, composer::review::overlay(s, t, cx, root))
 }
 fn main() {
@@ -646,6 +652,12 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.preview_open() {
+            if e.key == rune::Key::Escape {
+                s.dismiss_preview()
+            }
+            return true;
+        }
         if s.app_key(e) {
             return true;
         }

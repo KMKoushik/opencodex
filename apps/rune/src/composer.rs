@@ -95,6 +95,7 @@ pub struct Drafts {
     variants: Vec<Model>,
     suggestions: Suggestions,
     pub lookup: rune::Latest<crate::Update>,
+    pub thumbs: rune::Latest<crate::Update>,
     search: TextEdit,
     selection: Vec<usize>,
     changing: bool,

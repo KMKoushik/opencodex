@@ -8,14 +8,17 @@ use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod forms;
-mod prompt;
+pub mod prompt;
 mod timeline;
 use timeline::{Display, Find};
 
 #[derive(Default)]
 pub struct Chat {
+    pub image_read: rune::Latest<crate::Update>,
+    preview: Option<prompt::Preview>,
     pub inbox: rune::Latest<crate::Update>,
     waiting: Vec<Pending>,
     inbox_error: Option<String>,
@@ -64,7 +67,7 @@ struct Permission {
     save: Vec<Value>,
 }
 enum Kind {
-    User(i64, Box<prompt::Context>),
+    User(i64, Arc<prompt::Context>),
     End(i64, bool),
     Reply,
     Reasoning,
@@ -89,7 +92,13 @@ struct Pending {
     text: String,
     files: Vec<String>,
 }
-fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
+fn page(
+    api: &Api,
+    id: &str,
+    cursor: Option<&str>,
+    since: i64,
+    mut cached: HashMap<String, Arc<prompt::Context>>,
+) -> Result<Page> {
     let query = cursor.map(|c| [("cursor", c)]);
     let raw: Value = api.get(
         &format!("/sessions/{id}/messages"),
@@ -114,7 +123,9 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
                 key: id.into(),
                 kind: Kind::User(
                     m["time"]["created"].as_i64().unwrap_or_default(),
-                    Box::new(prompt::Context::read(m, &mut thumbnails)),
+                    cached.remove(id).unwrap_or_else(|| {
+                        Arc::new(prompt::Context::read(m, &mut thumbnails, cursor))
+                    }),
                 ),
                 body: m["text"].as_str().unwrap_or_default().to_owned(),
                 complete: true,
@@ -449,6 +460,17 @@ impl State {
             return;
         }
         self.chat.loading = true;
+        // V2 user messages are immutable. Reuse only the newest page, so a
+        // streaming refresh never decodes already-visible images again.
+        let cached = self
+            .chat
+            .rows
+            .iter()
+            .filter_map(|block| match &block.kind {
+                Kind::User(_, context) => Some((block.key.clone(), context.clone())),
+                _ => None,
+            })
+            .collect();
         let id = thread.id.clone();
         let generation = self.generation;
         self.latest(
@@ -456,7 +478,7 @@ impl State {
             move |api| {
                 let info: Value = api.get(&format!("/sessions/{id}"), &[])?;
                 let since = side_start(&info);
-                let mut page = page(api, &id, None, since)?;
+                let mut page = page(api, &id, None, since, cached)?;
                 if let Some(revert) = info["revert"]["messageID"].as_str()
                     && let Some(index) = page.blocks.iter().position(|b| b.key == revert)
                 {
@@ -516,7 +538,7 @@ impl State {
         let since = side_start(&self.chat.info);
         let generation = self.generation;
         self.request(
-            move |api| page(api, &id, Some(&cursor), since),
+            move |api| page(api, &id, Some(&cursor), since, HashMap::new()),
             move |s, res| {
                 if s.generation != generation {
                     return;
@@ -609,7 +631,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
                         .py(8.)
                         .radius(16.)
                         .fill(t.user);
-                    let own = context.own(body, expanded);
+                    let own = context.own(body);
                     if !own.is_empty() {
                         bubble = bubble.child(
                             text(own.to_owned())
