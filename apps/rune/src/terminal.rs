@@ -50,6 +50,7 @@ impl Drop for Paste {
 }
 enum Input {
     Reconnect,
+    Exited,
     Select(pointer::Select),
     Copy,
     Pointer(pointer::Report),
@@ -179,6 +180,10 @@ fn run(
                             link.reconnect();
                             continue;
                         }
+                        Input::Exited => {
+                            link.mark_exited();
+                            continue;
+                        }
                         Input::Select(op) => {
                             // A stale cell can leave the grid during resize.
                             if op.apply(&vt).is_ok() {
@@ -306,6 +311,7 @@ struct Tab {
 #[derive(Default)]
 pub struct Drawer {
     due: Option<Instant>,
+    offline_due: Option<Instant>,
     grid: (u16, u16),
     pub directory: String,
     pub visible: bool,
@@ -316,7 +322,17 @@ pub struct Drawer {
     revision: u64,
     focus: bool,
     busy: bool,
+    opening: bool,
+    list_error: Option<String>,
     error: Option<String>,
+}
+impl Drawer {
+    pub fn focused(&self, tx: &Tx) -> bool {
+        self.visible
+            && tx
+                .focused()
+                .is_some_and(|k| k == "terminal" || k.starts_with("terminal-tab-"))
+    }
 }
 impl State {
     // Rune routes non-field pastes to the window root, not to a focused
@@ -351,6 +367,7 @@ impl State {
     pub fn hide_terminal(&mut self) {
         let d = &mut self.terminal;
         d.due = None;
+        d.offline_due = None;
         d.read.cancel();
         d.visible = false;
         d.session = None;
@@ -374,44 +391,105 @@ impl State {
             d.active = 0;
             d.tabs.clear()
         }
-        d.directory = dir.clone();
+        d.directory = dir;
         d.visible = true;
+        d.opening = true;
         d.error = None;
-        d.busy = true;
+        d.list_error = None;
+        self.load_terminals()
+    }
+    fn load_terminals(&mut self) {
+        let d = &mut self.terminal;
+        if d.busy || !d.visible {
+            return;
+        }
+        let dir = d.directory.clone();
+        d.due = None;
+        d.busy = d.opening;
         self.latest(
             |s| &s.terminal.read,
             move |api| api.get::<Vec<Tab>>("/terminals", &[("directory", &dir)]),
             |s, r| {
                 let d = &mut s.terminal;
                 d.busy = false;
-                match r {
-                    Err(e) => d.error = Some(e),
-                    Ok(tabs) => {
-                        let index = d
-                            .tabs
-                            .get(d.active)
-                            .and_then(|t| tabs.iter().position(|v| v.id == t.id))
-                            .unwrap_or_default();
-                        d.tabs = tabs;
-                        if d.tabs.is_empty() {
-                            s.create_terminal()
-                        } else {
-                            s.select_terminal(index)
-                        }
+                let tabs = match r {
+                    Ok(tabs) => tabs,
+                    Err(e) => {
+                        d.list_error = Some(e);
+                        return;
                     }
+                };
+                d.list_error = None;
+                let opening = std::mem::take(&mut d.opening);
+                let current = d
+                    .tabs
+                    .get(d.active)
+                    .and_then(|t| tabs.iter().position(|v| v.id == t.id));
+                let was_running = d
+                    .tabs
+                    .get(d.active)
+                    .is_some_and(|tab| tab.status != "exited");
+                d.tabs = tabs;
+                if d.tabs.is_empty() {
+                    d.session = None;
+                    d.active = 0;
+                    if opening {
+                        s.create_terminal()
+                    }
+                } else if let Some(i) = current
+                    && let Some(session) = &mut d.session
+                {
+                    if was_running && d.tabs[i].status == "exited" {
+                        session.send(Input::Exited)
+                    }
+                    d.active = i
+                } else {
+                    let index = current.unwrap_or_else(|| d.active.min(d.tabs.len() - 1));
+                    s.select_terminal(index)
                 }
             },
         )
+    }
+    fn focus_terminal_tab(&mut self, index: usize, tx: &mut Tx) {
+        if index != self.terminal.active {
+            self.select_terminal(index);
+        }
+        self.terminal.focus = false;
+        let key = format!("terminal-tab-{index}");
+        tx.scroll_into_view(key.clone());
+        tx.focus_when_shown(key, false);
+    }
+    pub fn terminal_tab_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        let d = &self.terminal;
+        let len = d.tabs.len();
+        if !d.visible
+            || len == 0
+            || e.mods.cmd
+            || !tx.focused().is_some_and(|k| k.starts_with("terminal-tab-"))
+        {
+            return false;
+        }
+        let next = match e.key {
+            Key::Left => (d.active + len - 1) % len,
+            Key::Right => (d.active + 1) % len,
+            Key::Home => 0,
+            Key::End => len - 1,
+            Key::Enter if d.session.is_some() => {
+                tx.focus("terminal", false);
+                return true;
+            }
+            _ => return false,
+        };
+        self.focus_terminal_tab(next, tx);
+        true
     }
     fn select_terminal(&mut self, index: usize) {
         let d = &mut self.terminal;
         let Some(tab) = d.tabs.get(index) else { return };
         d.active = index;
+        d.focus = false;
         d.session = None;
         d.error = None;
-        if tab.status == "exited" {
-            return;
-        }
         match Session::connect(
             self.api.as_ref().unwrap(),
             &d.directory,
@@ -420,6 +498,9 @@ impl State {
         ) {
             Ok(mut session) => {
                 session.wanted = d.grid;
+                if tab.status == "exited" {
+                    session.send(Input::Exited)
+                }
                 d.session = Some(session);
                 d.focus = true
             }
@@ -433,6 +514,7 @@ impl State {
         }
         let path = format!("/terminals?{}", query(&d.directory));
         d.read.cancel();
+        d.opening = false;
         let revision = d.revision;
         d.busy = true;
         self.request(
@@ -448,6 +530,8 @@ impl State {
                 d.busy = false;
                 match r {
                     Ok(tab) => {
+                        d.list_error = None;
+                        d.error = None;
                         let i = d.tabs.len();
                         d.tabs.push(tab);
                         s.select_terminal(i)
@@ -504,61 +588,53 @@ impl State {
     }
     // PTY updates include resize acknowledgments. Keep the attached VT
     // and its scrollback intact when a tab has only moved or changed title.
-    fn sync_terminals(&mut self, tx: &mut Tx) {
+    fn sync_terminals(&mut self, tx: &mut Tx) -> bool {
         let d = &mut self.terminal;
-        let Some(due) = d.due else { return };
+        if !d.visible {
+            return false;
+        }
+        if self.stream.offline {
+            let now = Instant::now();
+            let due = d.offline_due.get_or_insert(now + Duration::from_secs(5));
+            if *due <= now {
+                *due = now + Duration::from_secs(5);
+                if !d.busy && !d.read.is_pending() {
+                    d.due = Some(now)
+                }
+            }
+            tx.wake_after(due.saturating_duration_since(now));
+        } else {
+            d.offline_due = None
+        }
+        let Some(due) = d.due else { return false };
         let remaining = due.saturating_duration_since(Instant::now());
         if !remaining.is_zero() {
             tx.wake_after(remaining);
-            return;
+            return false;
         }
-        if d.busy {
-            return;
+        if d.busy || d.read.is_pending() {
+            return false;
         }
-        d.due = None;
-        let dir = d.directory.clone();
-        self.latest(
-            |s| &s.terminal.read,
-            move |api| api.get::<Vec<Tab>>("/terminals", &[("directory", &dir)]),
-            |s, r| {
-                let d = &mut s.terminal;
-                if !d.visible || d.busy {
-                    return;
-                }
-                let tabs = match r {
-                    Ok(tabs) => tabs,
-                    Err(e) => {
-                        d.error = Some(e);
-                        return;
-                    }
-                };
-                let current = d
-                    .tabs
-                    .get(d.active)
-                    .and_then(|t| tabs.iter().position(|v| v.id == t.id));
-                d.tabs = tabs;
-                if let Some(i) = current {
-                    d.active = i
-                } else if d.tabs.is_empty() {
-                    d.session = None;
-                    d.active = 0
-                } else {
-                    let index = d.active.min(d.tabs.len() - 1);
-                    s.select_terminal(index)
-                }
-            },
-        )
+        self.load_terminals();
+        self.headless
     }
     pub fn poll_terminal(&mut self, tx: &mut Tx) -> bool {
-        self.sync_terminals(tx);
+        let refreshed = self.sync_terminals(tx);
         let d = &mut self.terminal;
         let Some(session) = &mut d.session else {
-            return false;
+            return refreshed;
         };
         if std::mem::take(&mut d.focus) {
+            tx.scroll_into_view(format!("terminal-tab-{}", d.active));
             tx.focus_when_shown("terminal", false)
         }
-        let changed = session.poll(tx);
+        let was_live = session.status.is_empty();
+        let changed = session.poll(tx) || refreshed;
+        if was_live && !session.status.is_empty() {
+            d.due
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
+            tx.wake_after(Duration::from_millis(180))
+        }
         let distance = session.scroll.load(std::sync::atomic::Ordering::Relaxed);
         if distance != session.distance {
             session.distance = distance;
@@ -567,9 +643,12 @@ impl State {
         if !session.resizing && session.wanted != session.size {
             let (cols, rows) = session.wanted;
             session.size = session.wanted;
-            session.resizing = true;
             session.send(Input::Resize(cols, rows));
             let tab = &d.tabs[d.active];
+            if tab.status == "exited" {
+                return changed;
+            }
+            session.resizing = true;
             let path = format!("/terminals/{}?{}", tab.id, query(&d.directory));
             let handle = session.scroll.clone();
             self.request(
@@ -706,31 +785,43 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
     let mut tabs = row().center_y().gap(4.);
     for (n, tab) in d.tabs.iter().enumerate() {
         let name = format!("Terminal {}", n + 1);
-        let mut item = row().h(28.).center_y().radius(7.);
+        let mut item = row().h(28.).center_y().radius(8.).gap(2.).pr(4.);
         if n == d.active {
-            item = item.fill(t.hover)
+            item = item.fill(t.glaze).shadow(1., 3., t.shadow)
+        }
+        let tone = if n == d.active { t.ink } else { t.muted };
+        let mut tab_button = t
+            .button(&format!("terminal-tab-{n}"), &name)
+            .role("tab")
+            .h(28.)
+            .pl(10.)
+            .pr(6.)
+            .gap(7.)
+            .child(symbol(&glyph::CommandLine, 14., tone))
+            .child(label(&name, 12.5, 400., tone));
+        if tab.status == "exited" {
+            tab_button = tab_button.child(label("Exited", 10., 400., t.muted))
         }
         tabs = tabs.child(
             item.child(
-                t.button(&format!("terminal-tab-{n}"), &name)
-                    .h(28.)
-                    .child(symbol(&glyph::CommandLine, 14., t.secondary))
-                    .child(label(&name, 12.5, 400., t.ink))
-                    .on_press(move |s: &mut State| s.select_terminal(n)),
+                tab_button.on_press(move |s: &mut State, tx: &mut Tx| s.focus_terminal_tab(n, tx)),
             )
             .child(
-                t.icon(
-                    &format!("end-{n}"),
-                    &format!("Close {name} and end shell"),
-                    &glyph::Cancel01,
-                )
-                .size(24., 24.)
-                .on_press(move |s: &mut State| s.end_terminal(n)),
+                t.button(&format!("end-{n}"), &format!("Close {name}"))
+                    .help("Close terminal and end shell")
+                    .size(18., 18.)
+                    .px(0.)
+                    .center()
+                    .radius(5.)
+                    .disabled(d.busy)
+                    .child(symbol(&glyph::Cancel01, 12., t.muted))
+                    .on_press(move |s: &mut State| s.end_terminal(n)),
             )
             .key(format!("tab-{}", tab.id)),
         )
     }
     let mut out = col()
+        .key("terminal-drawer")
         .fill(t.surface)
         .border(1., t.hover)
         .child(
@@ -738,11 +829,13 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
                 .w_full()
                 .h(40.)
                 .px(10.)
-                .pl(inset + 12.)
+                .pl(inset + 10.)
                 .gap(8.)
                 .center_y()
                 .child(
                     el().key("terminal-tabs")
+                        .role("tablist")
+                        .label("Terminals")
                         .scroll_x()
                         .w(0.)
                         .grow(1.)
@@ -750,6 +843,7 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
                 )
                 .child(
                     t.icon("new-terminal", "New terminal", &glyph::Add01)
+                        .disabled(d.busy)
                         .on_press(State::create_terminal),
                 )
                 .child(
@@ -758,62 +852,88 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
                 ),
         )
         .child(el().w_full().h(1.).fill(t.hover));
-    if let Some(error) = &d.error {
-        out = out.child(label(error, 12., 400., t.error).wrap_anywhere().padding(6.))
+    if let Some(error) = &d.list_error {
+        out = out.child(
+            row()
+                .key("terminal-list-error")
+                .w_full()
+                .center_y()
+                .role("alert")
+                .gap(3.)
+                .px(12.)
+                .py(8.)
+                .child(label(error, 11., 400., t.error).wrap_anywhere())
+                .child(
+                    t.button("retry-terminals", "Retry")
+                        .h(28.)
+                        .disabled(d.busy || d.read.is_pending())
+                        .child(label("Retry", 12., 500., t.secondary))
+                        .on_press(State::load_terminals),
+                ),
+        )
+    } else if let Some(error) = &d.error {
+        out = out.child(
+            label(error, 12., 400., t.error)
+                .key("terminal-error")
+                .wrap_anywhere()
+                .padding(6.),
+        )
     }
     let Some(session) = &d.session else {
+        if let Some(tab) = d.tabs.get(d.active).filter(|tab| tab.status == "exited") {
+            return out.child(toolbar(t, tab, ""));
+        }
         return out.child(
             col()
+                .key("terminal-empty")
                 .w_full()
                 .h(0.)
                 .grow(1.)
                 .center()
-                .gap(8.)
+                .px(12.)
+                .child(symbol(&glyph::CommandLine, 28., t.muted))
+                .child(el().h(16.))
                 .child(label(
                     if d.busy {
-                        "Opening…"
-                    } else if d.tabs.is_empty() {
-                        "Your project terminal"
+                        "Loading terminals…"
                     } else {
-                        "Terminal exited"
+                        "Your project terminal"
                     },
                     14.,
                     500.,
-                    t.secondary,
+                    t.ink,
                 ))
+                .child(el().h(8.))
+                .child(
+                    label(
+                        "Open a shell in this project. Add tabs to run commands side by side.",
+                        12.,
+                        400.,
+                        t.secondary,
+                    )
+                    .wrap(),
+                )
+                .child(el().h(12.))
                 .child(
                     t.button("start-terminal", "New terminal")
+                        .h(32.)
+                        .px(14.)
+                        .fill(t.glaze)
+                        .border(1., t.border)
+                        .disabled(d.busy)
                         .child(label("New terminal", 13., 500., t.ink))
                         .on_press(State::create_terminal),
                 ),
         );
     };
     let tab = &d.tabs[d.active];
-    let status = if tab.status == "exited" {
-        tab.exit_code
-            .map_or_else(|| "Exited".into(), |n| format!("Exited ({n})"))
-    } else {
-        session.status.clone()
-    };
-    let disconnected = status.starts_with("Disconnected");
-    let toolbar = row()
-        .h(34.)
-        .w_full()
-        .center_y()
-        .px(12.)
-        .gap(8.)
-        .child(label(&d.tabs[d.active].cwd, 11., 400., t.muted).grow(1.))
-        .child(label(
-            if disconnected {
-                "Disconnected"
-            } else {
-                &status
-            },
-            11.,
-            400.,
-            t.muted,
-        ));
-    out = out.child(toolbar);
+    let status = &session.status;
+    let disconnected = tab.status != "exited" && status.starts_with("Disconnected");
+    out = out.child(toolbar(
+        t,
+        tab,
+        if disconnected { "Disconnected" } else { status },
+    ));
     if let Some(message) = session.warning {
         out = out.child(
             label(message, 12., 400., t.error)
@@ -825,6 +945,7 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
     if disconnected {
         out = out.child(
             row()
+                .key("terminal-disconnected")
                 .w_full()
                 .h(44.)
                 .px(12.)
@@ -837,7 +958,7 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
                         400.,
                         t.error,
                     )
-                    .help(status),
+                    .help(status.clone()),
                 )
                 .child(
                     t.button("reconnect", "Reconnect")
@@ -901,4 +1022,24 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
             .pb(9.)
             .child(viewport),
     )
+}
+fn toolbar(t: Theme, tab: &Tab, status: &str) -> El {
+    let exit;
+    let status = if tab.status == "exited" {
+        exit = tab
+            .exit_code
+            .map_or_else(|| "Exited".to_string(), |n| format!("Exited ({n})"));
+        &exit
+    } else {
+        status
+    };
+    row()
+        .key("terminal-toolbar")
+        .h(34.)
+        .w_full()
+        .center_y()
+        .px(12.)
+        .gap(12.)
+        .child(label(&tab.cwd, 11., 400., t.muted).grow(1.))
+        .child(label(status, 11., 400., t.muted).role("status"))
 }

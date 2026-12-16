@@ -290,8 +290,7 @@ impl State {
             "sidebar.toggle" => self.hidden = !self.hidden,
             "sidebar.focus" => self.focus_thread(tx),
             "tab.close"
-                if self.terminal.visible
-                    && (tx.focused() == Some("terminal") || !self.panel.active()) =>
+                if self.terminal.visible && (self.terminal.focused(tx) || !self.panel.active()) =>
             {
                 self.close_terminal()
             }

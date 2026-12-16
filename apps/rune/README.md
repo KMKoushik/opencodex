@@ -193,8 +193,11 @@ thread at startup, also useful with `--snap`.
 - ⌘J opens a resizable terminal drawer (bottom or right under Appearance).
   Ghostty VT decodes styles, graphemes, cursor position and scrollback and
   encodes special keys and paste. Hiding the drawer or switching tabs detaches
-  without ending the shell. The visible drawer follows PTY changes from
-  other clients. Closing a terminal tab ends that PTY. The first
+  without ending the shell. Click a tab, use ←/→ or Home/End to switch,
+  then Return to focus terminal input. Exited tabs show their exit code
+  and any replay still available. The visible drawer follows PTY changes
+  from other clients and retries list reads on request. Closing a terminal
+  tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
   If the socket drops, the terminal resumes from its output cursor after
   1, 2 and 4 seconds. **Reconnect** retries manually after that. Pasting up to

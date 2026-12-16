@@ -16,6 +16,7 @@ pub(super) struct Transport<'a> {
     failures: u8,
     deadline: Option<Instant>,
     flush: bool,
+    exited: bool,
 }
 pub(super) enum ReadState {
     Idle,
@@ -38,6 +39,7 @@ impl<'a> Transport<'a> {
             failures: 0,
             deadline: Some(Instant::now()),
             flush: false,
+            exited: false,
         }
     }
     fn status(&self, msg: &str) {
@@ -59,15 +61,28 @@ impl<'a> Transport<'a> {
         Ok(ws)
     }
     pub fn reconnect(&mut self) {
-        if self.socket.is_none() {
+        if !self.exited && self.socket.is_none() {
             self.failures = 0;
             self.deadline = Some(Instant::now());
             self.status("Connecting…")
         }
     }
+    // A completed tab may still have replayable output. Keep draining that
+    // connection for selection and copy, but never send input or reconnect.
+    pub fn mark_exited(&mut self) {
+        self.exited = true;
+        if self.socket.is_none() && self.failures > 0 {
+            self.deadline = None;
+        }
+    }
     fn fail(&mut self, reason: &str) {
         self.socket = None;
         self.flush = false;
+        if self.exited {
+            self.deadline = None;
+            self.status("Shell exited");
+            return;
+        }
         self.failures += 1;
         if self.failures > 3 {
             self.deadline = None;
@@ -78,7 +93,7 @@ impl<'a> Transport<'a> {
         }
     }
     pub fn live(&self) -> bool {
-        self.socket.is_some() && self.deadline.is_none()
+        !self.exited && self.socket.is_some() && self.deadline.is_none()
     }
     pub fn send(&mut self, mut data: &str) {
         if !self.live() {
