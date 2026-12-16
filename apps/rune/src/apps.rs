@@ -51,6 +51,9 @@ enum Modal {
     Run,
 }
 impl Apps {
+    pub fn showing(&self, id: &str) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.id == id)
+    }
     pub fn reset(&mut self) {
         self.preview.cancel();
         self.detail_read.cancel();
@@ -279,35 +282,58 @@ impl State {
                 },
             ),
             1 => self.refresh_runs(&id),
-            _ => self.latest(
-                |s| &s.apps.preview,
-                move |api| {
-                    let files: Value = api.get(&format!("/canvases/{id}/files"), &[])?;
-                    let mut result: Vec<(String, Vec<String>)> = list(&files["files"])
-                        .iter()
-                        .map(|v| {
-                            (
-                                field(v, "name").into(),
-                                field(v, "text").split('\n').map(str::to_owned).collect(),
-                            )
-                        })
-                        .collect();
-                    result.sort_by_key(|file| file.0 != "server.ts");
-                    Ok(result)
-                },
-                |s, result| {
-                    if let Some(d) = &mut s.apps.detail {
-                        match result {
-                            Ok(files) => {
-                                d.files = files;
-                                d.file = 0
-                            }
-                            Err(e) => d.error = Some(e),
-                        }
-                    }
-                },
-            ),
+            _ => self.load_app_code(id),
         }
+    }
+    pub fn refresh_app_detail(&mut self, runs: bool, source: bool) {
+        let Some(d) = &self.apps.detail else { return };
+        let id = d.id.clone();
+        let code = d.tab == 2;
+        if runs {
+            self.refresh_runs(&id)
+        }
+        if source && code {
+            self.load_app_code(id)
+        }
+    }
+    fn load_app_code(&mut self, id: String) {
+        self.latest(
+            |s| &s.apps.preview,
+            move |api| {
+                let files: Value = api.get(&format!("/canvases/{id}/files"), &[])?;
+                let mut result: Vec<(String, Vec<String>)> = list(&files["files"])
+                    .iter()
+                    .map(|v| {
+                        (
+                            field(v, "name").into(),
+                            field(v, "text").split('\n').map(str::to_owned).collect(),
+                        )
+                    })
+                    .collect();
+                result.sort_by_key(|file| match file.0.as_str() {
+                    "app.tsx" => 0,
+                    "server.ts" => 1,
+                    _ => 2,
+                });
+                Ok(result)
+            },
+            |s, result| {
+                if let Some(d) = &mut s.apps.detail {
+                    match result {
+                        Ok(files) => {
+                            let active = d.files.get(d.file).map(|(name, _)| name);
+                            d.file = files
+                                .iter()
+                                .position(|(name, _)| Some(name) == active)
+                                .unwrap_or(0);
+                            d.files = files;
+                            s.apps.version += 1;
+                        }
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+            },
+        );
     }
     pub fn refresh_runs(&mut self, id: &str) {
         let Some(d) = &self.apps.detail else { return };
@@ -602,7 +628,7 @@ fn detail(s: &State, t: Theme, d: &Detail, a: &Value, width: f32) -> El {
             .grow(1.)
             .child(label("Loading…", 13., 400., t.muted).padding(20.)),
         1 => controls::settings(s, t, d, a),
-        _ => code(t, d),
+        _ => code(s, t, d),
     });
     out = out.child(el().w_full().h(1.).fill(t.border)).child(
         t.button("app-runs", "Runs")
@@ -806,7 +832,7 @@ fn run_row(s: &State, t: Theme, i: usize) -> El {
     }
     out
 }
-fn code(t: Theme, d: &Detail) -> El {
+fn code(s: &State, t: Theme, d: &Detail) -> El {
     let mut bar = row().h(38.).w_full().center_y().px(12.).gap(4.);
     for (i, (name, _)) in d.files.iter().enumerate() {
         bar = bar.child(
@@ -837,20 +863,26 @@ fn code(t: Theme, d: &Detail) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(col().w_full().growth(Default::default()).virtual_rows(
-                    lines.len(),
-                    20.,
-                    |_: &State, n| format!("code-{n}").into(),
-                    move |s: &State, n| {
-                        let d = s.apps.detail.as_ref().unwrap();
-                        let (name, lines) = &d.files[d.file];
-                        row()
-                            .w_full()
-                            .px(10.)
-                            .child(label(&(n + 1).to_string(), 11., 400., t.muted).w(28.))
-                            .child(crate::workbench::code_line(name, &lines[n], t))
-                    },
-                )),
+                .child(
+                    col()
+                        .w_full()
+                        .growth(Default::default())
+                        .virtual_rows(
+                            lines.len(),
+                            20.,
+                            |_: &State, n| format!("code-{n}").into(),
+                            move |s: &State, n| {
+                                let d = s.apps.detail.as_ref().unwrap();
+                                let (name, lines) = &d.files[d.file];
+                                row()
+                                    .w_full()
+                                    .px(10.)
+                                    .child(label(&(n + 1).to_string(), 11., 400., t.muted).w(28.))
+                                    .child(crate::workbench::code_line(name, &lines[n], t))
+                            },
+                        )
+                        .virtual_rows_version(s.apps.version),
+                ),
         )
     }
     out

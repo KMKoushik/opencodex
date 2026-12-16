@@ -365,7 +365,7 @@ impl State {
                 tx.wake_after(std::time::Duration::ZERO)
             }
         }
-        self.poll_stream(tx);
+        changed |= self.poll_stream(tx);
         changed |= self.poll_suggestions(tx);
         changed |= self.poll_side(tx);
         changed |= self.poll_files(tx);

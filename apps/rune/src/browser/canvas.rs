@@ -8,7 +8,6 @@ const SOURCE: u8 = 1;
 const DATA: u8 = 2;
 const RUNNING: u8 = 4;
 const TASKS: u8 = 8;
-const ALL: u8 = SOURCE | DATA | RUNNING | TASKS;
 
 const MAX_MESSAGE: usize = 2 * 1024 * 1024 + 4096;
 // The runtime uses parent.postMessage. In this top-level sandbox parent is
@@ -556,17 +555,19 @@ impl Browser {
     }
 }
 impl State {
-    pub fn sync_canvas(&self, id: Option<&str>, kind: &str) {
-        if let Some(c) = self.browser.as_ref().and_then(|b| b.canvas.as_ref())
-            && id.is_none_or(|id| c.id == id)
+    pub fn showing_canvas(&self, id: &str) -> bool {
+        self.browser
+            .as_ref()
+            .and_then(|b| b.canvas.as_ref())
+            .is_some_and(|c| c.id == id)
+    }
+    pub fn sync_canvas(&self, source: bool, data: bool, tasks: bool) {
+        let flags =
+            (SOURCE * u8::from(source)) | (DATA * u8::from(data)) | (TASKS * u8::from(tasks));
+        if flags != 0
+            && let Some(c) = self.browser.as_ref().and_then(|b| b.canvas.as_ref())
         {
-            c.invalidate(match kind {
-                "app" => RUNNING,
-                "data" => DATA,
-                "source" => SOURCE,
-                "tasks" => TASKS,
-                _ => ALL,
-            })
+            c.invalidate(flags)
         }
     }
     pub(super) fn poll_canvas(&mut self, tx: &mut Tx) -> bool {

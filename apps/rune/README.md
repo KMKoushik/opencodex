@@ -210,6 +210,8 @@ thread at startup, also useful with `--snap`.
   Open a canvas tab to interact with its saved data, run app functions, use
   the task board where enabled, comment, or inspect its source. Canvas writes
   include the last known revision and conflicts adopt the gateway value.
+  The visible frame, code, canvas list and run log refresh on gateway
+  events. A burst of file or task changes shares one refresh per view.
   For scripted `--snap` runs, opt in with
   `OPENCODEX_RUNE_WEBKIT_SNAP=1` to include WebKit page content. This runs the
   page in a never-shown host and reads only its view through WebKit.

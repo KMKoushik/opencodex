@@ -12,6 +12,17 @@ pub struct Stream {
     selected: Arc<RwLock<(String, Option<String>)>>,
     pub files: Arc<crate::workbench::FileEvents>,
     pub offline: bool,
+    canvas: Changes,
+}
+#[derive(Default)]
+struct Changes {
+    due: Option<Instant>,
+    catalog: bool,
+    list: bool,
+    runs: bool,
+    source: bool,
+    data: bool,
+    tasks: bool,
 }
 #[derive(Deserialize)]
 struct Event {
@@ -178,20 +189,77 @@ impl State {
             .due
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(120));
     }
-    pub fn poll_stream(&mut self, tx: &mut Tx) {
+    pub fn poll_stream(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if let Some(due) = self.stream.canvas.due {
+            let wait = due.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                let changes = std::mem::take(&mut self.stream.canvas);
+                if changes.catalog {
+                    self.refresh_apps()
+                }
+                if changes.runs || changes.source {
+                    self.refresh_app_detail(changes.runs, changes.source)
+                }
+                if changes.source || changes.list {
+                    self.refresh_canvas_panel(changes.list, changes.source)
+                }
+                self.sync_canvas(changes.source, changes.data, changes.tasks);
+                changed = self.headless;
+            } else {
+                tx.wake_after(wait)
+            }
+        }
         if let Some(due) = self.chat.due {
             let wait = due.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
                 tx.wake_after(wait);
-                return;
+                return changed;
             }
             self.chat.due = None;
             self.refresh();
+            changed = self.headless;
             if self.stream.offline {
                 self.chat.due = Some(Instant::now() + Duration::from_secs(3));
                 tx.wake_after(Duration::from_secs(3));
             }
         }
+        changed
+    }
+    pub fn canvas_changed(&mut self, kind: &str, id: Option<&str>) {
+        // Only the foreground app, canvas and code view hold live snapshots.
+        // A burst needs one refresh of each, regardless of the number of files.
+        let selected = id.is_none_or(|id| {
+            self.apps.showing(id) || self.showing_canvas(id) || self.panel.showing_source(id)
+        });
+        let c = &mut self.stream.canvas;
+        match kind {
+            "source" => {
+                c.catalog = true;
+                c.source |= selected
+            }
+            "data" if selected => c.data = true,
+            "app" => {
+                c.catalog = true;
+                c.runs |= selected
+            }
+            "list" => {
+                c.catalog = true;
+                c.list = true
+            }
+            "tasks" => c.tasks = true,
+            "reconnect" => {
+                c.catalog = true;
+                c.list = true;
+                c.runs = true;
+                c.source = true;
+                c.data = true;
+                c.tasks = true
+            }
+            _ => return,
+        }
+        c.due
+            .get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
     }
     fn event(&mut self, event: Event) {
         let d = event.data;
@@ -399,8 +467,7 @@ fn read(
                     s.refresh_threads();
                     s.tasks_changed();
                     s.refresh_sides();
-                    s.sync_canvas(None, "reconnect");
-                    s.refresh_apps();
+                    s.canvas_changed("reconnect", None);
                     s.children.invalidate(None);
                     s.stream.files.changed(None, None);
                 }
@@ -416,16 +483,7 @@ fn read(
                     if kind == "tasks" {
                         s.tasks_changed()
                     }
-                    if matches!(kind, "source" | "app" | "list") {
-                        s.refresh_apps()
-                    }
-                    if let Some(id) = event["id"].as_str() {
-                        if kind == "app" {
-                            s.refresh_runs(id)
-                        } else {
-                            s.sync_canvas(Some(id), kind)
-                        }
-                    }
+                    s.canvas_changed(kind, event["id"].as_str())
                 })
             }
             "opencode" => {

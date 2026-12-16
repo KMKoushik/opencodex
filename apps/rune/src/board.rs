@@ -156,7 +156,7 @@ impl State {
         false
     }
     pub fn tasks_changed(&mut self) {
-        self.sync_canvas(None, "tasks");
+        self.canvas_changed("tasks", None);
         if self.board.title == Some("Tasks") {
             self.board
                 .invalidated

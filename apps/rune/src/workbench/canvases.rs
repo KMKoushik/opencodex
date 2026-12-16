@@ -1,7 +1,30 @@
 use super::*;
 use rune::{Key, KeyEvent, Tx, el};
 
+impl Panel {
+    pub fn showing_source(&self, id: &str) -> bool {
+        matches!(&self.page,Some(Page::Source(key,_)) if key==id)
+    }
+}
 impl State {
+    pub fn refresh_canvas_panel(&mut self, list: bool, source: bool) {
+        let Some(page) = self.panel.page.as_ref() else {
+            return;
+        };
+        if !(list && page == &Page::Canvases || source && matches!(page, Page::Source(_, _))) {
+            return;
+        }
+        let page = page.clone();
+        let id = self.drafts.key.clone();
+        self.latest(
+            |s| &s.panel_read,
+            move |api| read(api, page, id),
+            |s, result| {
+                s.panel.revision += 1;
+                s.panel.data = Some(result);
+            },
+        );
+    }
     pub fn reset_canvas_tabs(&mut self) {
         self.panel.canvas_tabs.clear();
         self.panel.deleting = false;
