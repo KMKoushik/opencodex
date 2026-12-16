@@ -386,6 +386,7 @@ fn read(
                     s.load_models();
                     s.load_permissions();
                     s.load_inbox();
+                    s.sidebar.recheck_pins = true;
                     s.refresh_threads();
                     s.tasks_changed();
                     s.refresh_sides();

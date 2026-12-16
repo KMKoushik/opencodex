@@ -73,9 +73,10 @@ thread at startup, also useful with `--snap`.
   Removed checkouts leave a read-only conversation. ⌘[ and ⌘] navigate thread history.
   Right-click a thread to pin, mark done or unread, mute, regenerate its
   title, copy a link or export Markdown/JSON without switching chats.
-  In Focus, filter projects and ⌘-click or Shift-click to select multiple
+  In Focus, filter projects and worktrees independently and ⌘-click or Shift-click to select multiple
   threads. Mark finished threads done together or undo the change. Drag
-  pinned threads to reorder. The title-bar menu adds rename, fork, compact
+  pinned threads to reorder. The sidebar remembers up to 50 pinned IDs,
+  fetching older pins outside the recent pages on reconnect. The title-bar menu adds rename, fork, compact
   and undo/redo. `/undo` stages the last turn and restores its text, mentions
   and attachments in the composer. `/redo` restores the conversation; sending
   a replacement prompt instead applies the staged undo.

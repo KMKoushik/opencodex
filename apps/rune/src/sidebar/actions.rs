@@ -2,12 +2,20 @@ use super::*;
 use rune::{Key, Mods, Tx};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+fn active_since() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+        - 259_200_000
+}
 
 #[derive(Default)]
 pub(super) struct Live {
     pub running: HashSet<String>,
     pub pins: HashSet<String>,
     attention: HashMap<String, String>,
+    dirs: Vec<String>,
 }
 #[derive(Default)]
 pub(super) struct Bulk {
@@ -45,11 +53,7 @@ impl Sidebar {
     pub(super) fn focus_rows(&mut self) {
         self.live.pins.clear();
         let Some(all) = &self.all else { return };
-        let cutoff = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64
-            - 259_200_000;
+        let cutoff = active_since();
         let projects: HashMap<_, _> = self
             .projects
             .iter()
@@ -99,8 +103,23 @@ impl Sidebar {
         }
         rows.sort_by_key(|v| v.0);
         let split = rows.partition_point(|v| v.0.0 < 2);
+        let limit = split + self.inactive_limit.max(10);
+        self.hidden_inactive = rows.len() > limit;
+        rows.truncate(limit);
         self.rows.extend(rows.into_iter().map(|v| v.1));
         if self.focus && !self.groups.is_empty() {
+            let mut split = split;
+            if split == self.live.pins.len() {
+                self.rows.insert(
+                    split,
+                    Entry {
+                        key: "focus-empty".into(),
+                        group: 0,
+                        item: Item::EmptyFocus,
+                    },
+                );
+                split += 1;
+            }
             self.rows.insert(
                 split,
                 Entry {
@@ -109,11 +128,17 @@ impl Sidebar {
                     item: Item::Inactive,
                 },
             );
-            if self.inactive && all.next.is_some() {
+            if self.inactive && (self.hidden_inactive || all.next.is_some()) {
                 self.rows.push(Entry {
                     key: "focus-more".into(),
                     group: 0,
                     item: Item::FocusMore,
+                })
+            } else if self.inactive && self.rows.len() == split + 1 {
+                self.rows.push(Entry {
+                    key: "inactive-empty".into(),
+                    group: 0,
+                    item: Item::EmptyInactive,
                 })
             }
         }
@@ -161,13 +186,174 @@ impl Sidebar {
     fn dismiss(&mut self) {
         self.brand_menu = None;
         self.menu = None;
-        self.filtering = false;
+        self.filter = None;
+    }
+    pub(super) fn show_filter(&mut self, tx: &mut Tx) {
+        let mut dirs: Vec<_> = self
+            .all
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .map(|v| &v.directory)
+            .chain(&self.excluded)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect();
+        dirs.sort_by_cached_key(|dir| (self.folder_name(dir).to_lowercase(), dir.clone()));
+        if !dirs.is_empty() {
+            tx.focus_when_shown("filter-0", false)
+        }
+        self.filter = Some(dirs)
     }
 }
 impl State {
+    // Keep only IDs in preferences. A pin can outlive the newest page of
+    // sessions; only those absent from that page need a separate info read.
+    fn remember_pin(&mut self, id: &str, pinned: bool) {
+        let ids = &mut self.prefs.pinned_ids;
+        if pinned {
+            if !ids.iter().any(|v| v == id) {
+                ids.insert(0, id.to_owned());
+                ids.truncate(50);
+            }
+        } else {
+            ids.retain(|v| v != id);
+        }
+    }
+    pub(super) fn index_pins(&mut self) {
+        let sb = &mut self.sidebar;
+        let Some(all) = &mut sb.all else { return };
+        let known: HashSet<_> = all.sessions.iter().map(|v| &v.id).collect();
+        let extra: Vec<_> = sb
+            .groups
+            .iter()
+            .filter_map(|g| g.page.as_ref())
+            .flat_map(|p| &p.sessions)
+            .filter(|v| v.pinned.is_some() && !known.contains(&v.id))
+            .cloned()
+            .collect();
+        if !extra.is_empty() {
+            all.sessions.extend(extra);
+            sb.rebuild()
+        }
+        let ids = &mut self.prefs.pinned_ids;
+        for key in sb
+            .rows
+            .iter()
+            .skip(1)
+            .take(sb.live.pins.len())
+            .map(|e| &e.key)
+            .rev()
+        {
+            if !ids.contains(key) {
+                ids.insert(0, key.clone());
+                ids.truncate(50)
+            }
+        }
+    }
+    fn missing_pins(&mut self, fresh: &Page) -> Vec<String> {
+        let ids = &mut self.prefs.pinned_ids;
+        ids.truncate(50);
+        let recheck = std::mem::take(&mut self.sidebar.recheck_pins);
+        if recheck {
+            self.sidebar.pin_read.cancel()
+        }
+        if ids.is_empty() {
+            return vec![];
+        }
+        let current: HashMap<_, _> = fresh
+            .sessions
+            .iter()
+            .map(|v| (v.id.as_str(), v.pinned.is_some()))
+            .collect();
+        ids.retain(|v| {
+            v.starts_with("ses_")
+                && v.len() <= 256
+                && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && current.get(v.as_str()) != Some(&false)
+        });
+        if !recheck {
+            return vec![];
+        }
+        ids.iter()
+            .filter(|id| !current.contains_key(id.as_str()))
+            .cloned()
+            .collect()
+    }
+    fn fetch_pins(&mut self, missing: Vec<String>) {
+        if missing.is_empty() {
+            return;
+        }
+        self.latest(
+            |s| &s.sidebar.pin_read,
+            move |api| {
+                let mut loaded = vec![];
+                let mut failure = None;
+                for id in missing {
+                    let info = api
+                        .pinned_session(&id)
+                        .and_then(|v| v.map(crate::composer::thread_info).transpose());
+                    match info {
+                        Ok(thread) => loaded.push((id, thread)),
+                        Err(e) => {
+                            failure = Some(e);
+                            break;
+                        }
+                    }
+                }
+                Ok((loaded, failure))
+            },
+            |s, r| {
+                let Ok((loaded, failure)) = r else { return };
+                if let Some(e) = failure {
+                    s.sidebar.notice = Some(format!("Could not refresh pinned threads: {e}"))
+                }
+                for (id, thread) in loaded {
+                    if !s.prefs.pinned_ids.contains(&id) {
+                        continue;
+                    }
+                    let Some(thread) = thread else {
+                        s.remember_pin(&id, false);
+                        if let Some(page) = &mut s.sidebar.all {
+                            page.sessions.retain(|v| v.id != id)
+                        }
+                        continue;
+                    };
+                    if thread.pinned.is_none() {
+                        s.remember_pin(&thread.id, false)
+                    }
+                    if let Some(page) = &mut s.sidebar.all {
+                        if let Some(prev) = page.sessions.iter_mut().find(|v| v.id == thread.id) {
+                            if prev.updated <= thread.updated {
+                                *prev = thread
+                            }
+                        } else if thread.pinned.is_some() {
+                            page.sessions.push(thread)
+                        }
+                    }
+                }
+                s.sidebar.rebuild()
+            },
+        )
+    }
+    fn filter_directory(&mut self, dir: Option<&str>) {
+        if let Some(dir) = dir {
+            if !self.sidebar.excluded.remove(dir) {
+                self.sidebar.excluded.insert(dir.to_owned());
+            }
+        } else {
+            self.sidebar.excluded.clear()
+        }
+        self.prefs.excluded = self.sidebar.excluded.iter().cloned().collect();
+        self.sidebar.clear();
+        self.sidebar.rebuild()
+    }
     // Apply native events to every loaded copy, including older pages that
     // a refresh of the first page cannot reach.
     pub fn session_markers(&mut self, id: &str, metadata: Option<&Value>, idle: Option<i64>) {
+        if let Some(m) = metadata {
+            self.remember_pin(id, m["opencodexPinned"].is_number())
+        }
         let sb = &mut self.sidebar;
         let mut changed = false;
         let pages = sb
@@ -197,21 +383,51 @@ impl State {
         if changed {
             sb.rebuild()
         }
+        if metadata.is_some_and(|m| m["opencodexPinned"].is_number()) && !sb.live.pins.contains(id)
+        {
+            self.sidebar_due()
+        }
     }
-    fn drop_pin(&mut self, id: &str, dy: f32) {
+    fn drag_pin(&mut self, id: &str, d: &rune::Drag) {
+        let sb = &mut self.sidebar;
+        let gap = sb.rows.iter().position(|r| r.key == id).and_then(|n| {
+            let y = (n as f32 - 1.) * 32. + d.y;
+            (d.x >= 0. && d.x <= d.w && y >= 0. && y <= (sb.live.pins.len() * 32) as f32)
+                .then(|| (y / 32.).round() as usize)
+        });
+        if d.phase == rune::Phase::Up || d.cancelled() {
+            sb.pin_drag = None;
+            sb.version += 1;
+            if !d.cancelled()
+                && let Some(gap) = gap
+            {
+                self.drop_pin(id, gap)
+            }
+        } else if !sb
+            .pin_drag
+            .as_ref()
+            .is_some_and(|(key, prev)| key == id && *prev == gap)
+        {
+            sb.pin_drag = Some((id.to_owned(), gap));
+            sb.version += 1
+        }
+    }
+    fn drop_pin(&mut self, id: &str, gap: usize) {
         let sb = &self.sidebar;
-        let Some(from) = sb.rows.iter().position(|v| v.key == id) else {
+        let Some(from) = sb
+            .rows
+            .iter()
+            .skip(1)
+            .take(sb.live.pins.len())
+            .position(|v| v.key == id)
+        else {
             return;
         };
-        let Some(to) = from.checked_add_signed((dy / 32.).round() as isize) else {
-            return;
-        };
-        if to == from || to >= sb.live.pins.len() {
+        if gap == from || gap == from + 1 || gap > sb.live.pins.len() {
             return;
         }
-        let gap = if to > from { to + 1 } else { to };
-        let above = gap.checked_sub(1).and_then(|i| sb.row(i)?.pinned);
-        let below = sb.row(gap).and_then(|t| t.pinned);
+        let above = sb.row(gap).and_then(|t| t.pinned);
+        let below = sb.row(gap + 1).and_then(|t| t.pinned);
         let pinned = match (above, below) {
             (Some(a), Some(b)) => (a + b) / 2.,
             (None, Some(b)) => b + 1.,
@@ -229,48 +445,86 @@ impl State {
             .due
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(180));
     }
-    pub fn poll_sidebar(&mut self, tx: &mut Tx) {
+    pub fn poll_sidebar(&mut self, tx: &mut Tx) -> bool {
+        let sb = &mut self.sidebar;
+        let mut changed = false;
+        if sb.focus && !self.hidden {
+            let now = Instant::now();
+            if sb.next_minute.is_some_and(|t| now >= t) {
+                sb.rebuild();
+                sb.next_minute = None;
+                changed = true
+            }
+            let next = *sb.next_minute.get_or_insert(now + Duration::from_secs(60));
+            tx.wake_after(next.saturating_duration_since(now))
+        }
         if let Some(due) = self.sidebar.due {
             let wait = due.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
                 tx.wake_after(wait);
-                return;
+                return changed;
             }
             self.sidebar.due = None;
             self.sync_sidebar()
         }
+        changed
     }
     pub fn sync_sidebar(&mut self) {
         self.load_focus(false);
-        let dirs = self
-            .sidebar
-            .projects
-            .iter()
-            .map(|p| p.canonical.clone())
-            .take(32)
-            .collect::<Vec<_>>();
         self.latest(
             |s| &s.sidebar.live_read,
             move |api| {
                 let active: HashMap<String, Value> = api.get("/sessions/active", &[])?;
-                let query = dirs
-                    .iter()
-                    .map(|d| ("directory", d.as_str()))
-                    .collect::<Vec<_>>();
-                let attention = api.get("/attention", &query)?;
-                Ok((active.into_keys().collect(), attention))
+                Ok(active.into_keys().collect())
             },
             |s, result| match result {
-                Ok((running, attention)) => {
+                Ok(running) => {
                     s.sidebar.live.running = running;
-                    s.sidebar.live.attention = attention;
+                    s.refresh_attention(true);
                     s.sidebar.rebuild()
                 }
                 Err(e) => s.sidebar.notice = Some(e),
             },
         )
     }
+    fn refresh_attention(&mut self, force: bool) {
+        let sb = &mut self.sidebar;
+        let mut dirs: Vec<_> = sb
+            .all
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .filter(|v| sb.live.running.contains(&v.id))
+            .map(|v| v.directory.clone())
+            .collect();
+        dirs.sort_unstable();
+        dirs.dedup();
+        dirs.truncate(32);
+        if !force && dirs == sb.live.dirs {
+            return;
+        }
+        sb.live.dirs.clone_from(&dirs);
+        if dirs.is_empty() {
+            sb.attention_read.cancel();
+            sb.live.attention.clear();
+            return;
+        }
+        self.latest(
+            |s| &s.sidebar.attention_read,
+            move |api| {
+                let q: Vec<_> = dirs.iter().map(|d| ("directory", d.as_str())).collect();
+                api.get("/attention", &q)
+            },
+            |s, r| match r {
+                Ok(attention) => {
+                    s.sidebar.live.attention = attention;
+                    s.sidebar.rebuild()
+                }
+                Err(e) => s.sidebar.notice = Some(e),
+            },
+        );
+    }
     pub(super) fn load_focus(&mut self, more: bool) {
+        let focus = self.sidebar.focus;
         let cursor = if more {
             self.sidebar.all.as_ref().and_then(|p| p.next.clone())
         } else {
@@ -283,10 +537,32 @@ impl State {
                 if let Some(cursor) = &cursor {
                     q.push(("cursor", cursor))
                 }
-                api.get::<Page>("/session-search", &q)
+                let mut page = api.get::<Page>("/session-search", &q)?;
+                // Updated times are descending. A page ending before the
+                // active cutoff means all later pages are inactive too.
+                if focus && !more {
+                    let cutoff = active_since();
+                    for _ in 1..4 {
+                        let Some(next) = page.next.as_deref() else {
+                            break;
+                        };
+                        if page.sessions.last().is_none_or(|t| t.updated < cutoff) {
+                            break;
+                        }
+                        let mut extra = api
+                            .get::<Page>("/session-search", &[("search", ""), ("cursor", next)])?;
+                        if extra.next == page.next {
+                            return Err("OpenCode repeated a thread page.".into());
+                        }
+                        page.next = extra.next;
+                        append(&mut page, &mut extra.sessions)
+                    }
+                }
+                Ok(page)
             },
             move |s, res| match res {
                 Ok(mut page) => {
+                    let missing = if more { vec![] } else { s.missing_pins(&page) };
                     let sb = &mut s.sidebar;
                     if more && let Some(prev) = &mut sb.all {
                         prev.next = page.next;
@@ -311,7 +587,10 @@ impl State {
                         }
                         sb.all = Some(merge(sb.all.take(), page));
                     }
-                    sb.rebuild()
+                    sb.rebuild();
+                    s.fetch_pins(missing);
+                    s.index_pins();
+                    s.refresh_attention(false)
                 }
                 Err(e) => s.sidebar.notice = Some(e),
             },
@@ -483,15 +762,40 @@ impl State {
             self.sidebar.menu.as_mut().unwrap().cursor = Some(next);
             return true;
         }
-        if e.key == Key::Escape {
-            if self.sidebar.filtering {
-                self.sidebar.dismiss();
-                return true;
-            }
-            if !self.sidebar.bulk.picked.is_empty() {
-                self.sidebar.clear();
-                return true;
-            }
+        if let Some(dirs) = &self.sidebar.filter {
+            let n = dirs.len() + usize::from(!self.sidebar.excluded.is_empty());
+            let i = tx
+                .focused()
+                .and_then(|k| k.strip_prefix("filter-")?.parse::<usize>().ok())
+                .unwrap_or_default()
+                .min(n.saturating_sub(1));
+            let next = match e.key {
+                Key::Escape | Key::Tab => {
+                    self.sidebar.dismiss();
+                    tx.focus("filter-projects", false);
+                    return e.key != Key::Tab;
+                }
+                _ if n == 0 => return true,
+                Key::Down => (i + 1) % n,
+                Key::Up => (i + n - 1) % n,
+                Key::Home => 0,
+                Key::End => n - 1,
+                _ if e.key == Key::Enter || matches!(&e.key,Key::Text(v) if v==" ") => {
+                    let dir = dirs.get(i).cloned();
+                    self.filter_directory(dir.as_deref());
+                    if dir.is_none() {
+                        tx.focus_when_shown("filter-0", false)
+                    }
+                    return true;
+                }
+                _ => return true,
+            };
+            tx.focus(format!("filter-{next}"), false);
+            return true;
+        }
+        if e.key == Key::Escape && !self.sidebar.bulk.picked.is_empty() {
+            self.sidebar.clear();
+            return true;
         }
         if e.key == Key::Enter && e.mods.cmd && !self.sidebar.bulk.picked.is_empty() {
             self.bulk_done();
@@ -529,7 +833,7 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
         } else if picking {
             el().size(16., 16.).radius(4.).border(1., t.border)
         } else {
-            sb.icon(i, t, 16.)
+            sb.folder_icon(&thread.directory, t)
         });
     } else {
         b = b.pl(32.)
@@ -537,7 +841,7 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
     if thread.fork.is_some() {
         b = b.child(symbol(&glyph::GitBranch, 13., t.muted))
     }
-    if !Path::new(&thread.directory).starts_with(&sb.projects[i].canonical) {
+    if !focus && !Path::new(&thread.directory).starts_with(&sb.projects[i].canonical) {
         b = b.child(
             label(
                 Path::new(&thread.directory)
@@ -562,14 +866,26 @@ pub(super) fn thread(s: &State, t: Theme, n: usize) -> El {
         .grow(1.)
         .shrink(),
     );
-    if thread.pinned.is_some() {
+    if focus && thread.pinned.is_some() && !picking {
         let id = thread.id.clone();
-        b = b.drag_threshold(5.).on_drag(move |s: &mut State, d, _| {
-            if d.phase == rune::Phase::Up && d.x >= 0. && d.x <= d.w {
-                s.drop_pin(&id, d.dy)
+        b = b
+            .drag_threshold(5.)
+            .on_drag(move |s: &mut State, d, _| s.drag_pin(&id, d));
+        if let Some((id, gap)) = &sb.pin_drag {
+            if id == &thread.id {
+                b = b.opacity(0.4)
             }
-        });
-        b = b.child(symbol(&glyph::Pin, 13., t.muted))
+            let after = *gap == Some(n) && n == sb.live.pins.len();
+            if after || *gap == Some(n - 1) {
+                b = b.child(
+                    el().absolute(6., if after { 30. } else { 0. })
+                        .w(268.)
+                        .h(2.)
+                        .radius(1.)
+                        .fill(t.accent),
+                )
+            }
+        }
     }
     if thread.settled() {
         b = b.child(symbol(&glyph::Tick02, 14., t.muted))
@@ -772,27 +1088,71 @@ pub fn overlay(s: &State, t: Theme, cx: &rune::Cx<State>, root: El) -> El {
             }
             panel = panel.child(b)
         }
-    } else if sb.filtering {
-        panel = panel.absolute(32., 262.).w(252.).max_h((h - 270.).max(80.));
-        for (i, p) in sb.projects.iter().enumerate() {
-            let dir = p.canonical.clone();
+    } else if let Some(dirs) = &sb.filter {
+        let [x, y, width, height] = cx
+            .window_layout("filter-projects")
+            .unwrap_or([228., 264., 28., 28.]);
+        let max = (h - 80.).clamp(54., 360.);
+        let size =
+            (38. + 30. * dirs.len().max(1) as f32 + if sb.excluded.is_empty() { 0. } else { 34. })
+                .min(max);
+        panel = panel
+            .absolute(
+                (x + width - 220.).max(4.),
+                (y + height + 4.).min(h - size - 8.).max(4.),
+            )
+            .w(220.)
+            .max_h(max)
+            .role("menu")
+            .label("Projects shown in Focus")
+            .child(row().h(28.).pl(8.).center_y().child(label(
+                "Show in Focus",
+                12.,
+                500.,
+                t.muted,
+            )));
+        if dirs.is_empty() {
+            panel = panel.child(label("No recent projects", 12., 500., t.muted).pl(8.))
+        }
+        for (i, dir) in dirs.iter().enumerate() {
+            let shown = !sb.excluded.contains(dir);
+            let name = sb.folder_name(dir);
+            let key = format!("filter-{i}");
             let mut b = t
-                .button(&format!("filter-{i}"), p.title())
-                .h(32.)
+                .button(&key, name)
+                .h(30.)
+                .role("menuitemcheckbox")
+                .focusable(true)
+                .help(dir.clone())
+                .gap(8.)
+                .px(8.)
                 .w_full()
-                .child(sb.icon(i, t, 16.))
-                .child(label(p.title(), 13., 400., t.ink).grow(1.).shrink());
-            if !sb.excluded.contains(&dir) {
+                .child(sb.folder_icon(dir, t).opacity(if shown { 1. } else { 0.5 }))
+                .child(
+                    label(name, 13., 400., if shown { t.ink } else { t.muted })
+                        .grow(1.)
+                        .shrink(),
+                );
+            if shown {
                 b = b.child(symbol(&glyph::Tick02, 14., t.secondary))
             }
-            panel = panel.child(b.on_press(move |s: &mut State| {
-                if !s.sidebar.excluded.remove(&dir) {
-                    s.sidebar.excluded.insert(dir.clone());
-                }
-                s.prefs.excluded = s.sidebar.excluded.iter().cloned().collect();
-                s.sidebar.clear();
-                s.sidebar.rebuild()
-            }))
+            let dir = dir.clone();
+            panel = panel.child(b.on_press(move |s: &mut State| s.filter_directory(Some(&dir))))
+        }
+        if !sb.excluded.is_empty() {
+            let key = format!("filter-{}", dirs.len());
+            let reset = t
+                .button(&key, "Show all projects")
+                .h(30.)
+                .w_full()
+                .px(8.)
+                .focusable(true)
+                .child(label("Show all projects", 13., 400., t.secondary))
+                .on_press(|s: &mut State| s.filter_directory(None));
+            panel = panel
+                .child(el().h(3.))
+                .child(el().h(1.).w_full().fill(t.border))
+                .child(reset)
         }
     } else {
         return root;

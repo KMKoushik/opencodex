@@ -117,6 +117,10 @@ struct Group {
     page: Option<Page>,
 }
 enum Item {
+    Heading,
+    Pinned,
+    EmptyFocus,
+    EmptyInactive,
     Project,
     Thread(usize),
     Focus(usize),
@@ -134,14 +138,21 @@ struct Entry {
 pub struct Sidebar {
     pub live_read: rune::Latest<crate::Update>,
     pub focus_read: rune::Latest<crate::Update>,
+    pub pin_read: rune::Latest<crate::Update>,
+    pub attention_read: rune::Latest<crate::Update>,
+    pub recheck_pins: bool,
     pub due: Option<std::time::Instant>,
     live: Live,
     menu: Option<Menu>,
     bulk: actions::Bulk,
     all: Option<Page>,
     inactive: bool,
+    inactive_limit: usize,
+    hidden_inactive: bool,
+    pin_drag: Option<(String, Option<usize>)>,
+    next_minute: Option<std::time::Instant>,
     excluded: HashSet<String>,
-    filtering: bool,
+    filter: Option<Vec<String>>,
     brand_menu: Option<usize>,
     icons: HashMap<String, rune::Pixels>,
     busy: bool,
@@ -178,10 +189,11 @@ impl Sidebar {
     }
     pub fn restore(&mut self, prefs: &crate::composer::Preferences) {
         self.focus = prefs.focus;
+        self.recheck_pins = true;
         self.excluded = prefs.excluded.iter().cloned().collect();
         self.rebuild()
     }
-    pub fn icon(&self, i: usize, t: Theme, size: f32) -> El {
+    pub fn icon(&self, i: usize, _t: Theme, size: f32) -> El {
         let p = &self.projects[i];
         if let Some(pixels) = self.icons.get(&p.id) {
             return el()
@@ -189,19 +201,53 @@ impl Sidebar {
                 .radius(size * 0.25)
                 .pixels_fit(pixels, rune::SurfaceFit::Fit);
         }
-        let initial = p
-            .title()
+        Self::initial(
+            p.title(),
+            size,
+            p.color(rune::Color::srgb(crate::settings::COLORS[0].1)),
+        )
+    }
+    fn initial(name: &str, size: f32, color: rune::Color) -> El {
+        let initial = name
+            .trim()
             .chars()
             .next()
             .unwrap_or('?')
             .to_uppercase()
             .to_string();
-        let color = p.color(t.secondary);
         el().size(size, size)
             .radius(size * 0.25)
-            .fill(color.alpha(0.16))
+            .fill(color)
             .center()
-            .child(label(&initial, size * 0.6, 550., color))
+            .child(label(
+                &initial,
+                size * 0.625,
+                500.,
+                rune::Color::srgb(0xffffff),
+            ))
+    }
+    fn folder_name<'a>(&'a self, dir: &'a str) -> &'a str {
+        self.projects
+            .iter()
+            .find(|p| p.canonical == dir)
+            .map(Project::title)
+            .unwrap_or_else(|| {
+                Path::new(dir)
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or(dir)
+            })
+    }
+    fn folder_icon(&self, dir: &str, t: Theme) -> El {
+        if let Some(i) = self.projects.iter().position(|p| p.canonical == dir) {
+            self.icon(i, t, 16.)
+        } else {
+            Self::initial(
+                self.folder_name(dir),
+                16.,
+                rune::Color::srgb(crate::settings::COLORS[0].1),
+            )
+        }
     }
     pub fn replace_project(&mut self, i: usize, p: Project) {
         self.icons.remove(&p.id);
@@ -259,6 +305,25 @@ impl Sidebar {
         self.version += 1;
         self.rows.clear();
         self.focus_rows();
+        let pins = self.live.pins.len();
+        if pins > 0 {
+            self.rows.insert(
+                0,
+                Entry {
+                    key: "pinned-heading".into(),
+                    group: 0,
+                    item: Item::Pinned,
+                },
+            );
+        }
+        self.rows.insert(
+            pins + usize::from(pins > 0),
+            Entry {
+                key: "thread-heading".into(),
+                group: 0,
+                item: Item::Heading,
+            },
+        );
         if self.focus {
             return;
         }
@@ -283,7 +348,7 @@ impl Sidebar {
                     .sessions
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| t.pinned.is_none() || !self.live.pins.contains(&t.id))
+                    .filter(|(_, t)| !self.live.pins.contains(&t.id))
                     .collect::<Vec<_>>();
                 items.sort_by_key(|(_, t)| {
                     std::cmp::Reverse(if self.live.running.contains(&t.id) {
@@ -314,9 +379,15 @@ impl Sidebar {
 }
 impl State {
     pub fn quick_thread(&mut self, n: usize) {
-        if let Some(e) = self.sidebar.rows.get(n)
-            && matches!(e.item, Item::Focus(_))
-            && let Some(v) = self.sidebar.row(n)
+        if let Some((index, e)) = self
+            .sidebar
+            .rows
+            .iter()
+            .enumerate()
+            .take_while(|(_, e)| !matches!(e.item, Item::Inactive))
+            .filter(|(_, e)| matches!(e.item, Item::Focus(_)))
+            .nth(n)
+            && let Some(v) = self.sidebar.row(index)
         {
             self.open(e.group, v.clone())
         }
@@ -380,7 +451,8 @@ impl State {
                     }
                     Err(error) => g.error = Some(error),
                 }
-                s.sidebar.rebuild()
+                s.sidebar.rebuild();
+                s.index_pins()
             },
         )
     }
@@ -428,6 +500,7 @@ impl State {
                     Err(e) => group.error = Some(e),
                 }
                 s.sidebar.rebuild();
+                s.index_pins()
             },
         );
     }
@@ -435,10 +508,31 @@ impl State {
 fn entry(s: &State, n: usize, t: Theme) -> El {
     let e = &s.sidebar.rows[n];
     let i = e.group;
-    let group = &s.sidebar.groups[i];
     let button = |name: &str| t.button(&e.key, name).w_full().h(32.);
     match e.item {
+        Item::Pinned => row()
+            .h(35.)
+            .pb(7.)
+            .pl(8.)
+            .center_y()
+            .child(label("Pinned", 12., 500., t.muted)),
+        Item::Heading => heading(s, t),
+        Item::EmptyInactive => {
+            row()
+                .h(32.)
+                .pl(8.)
+                .center_y()
+                .child(label("No inactive threads", 13., 400., t.muted))
+        }
+        Item::EmptyFocus => {
+            row()
+                .h(32.)
+                .pl(8.)
+                .center_y()
+                .child(label("Nothing needs focus", 13., 400., t.muted))
+        }
         Item::Project => {
+            let group = &s.sidebar.groups[i];
             let name = s.sidebar.projects[i].title();
             row()
                 .w_full()
@@ -503,12 +597,20 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
             }),
         Item::FocusMore => button("Show more")
             .child(label("Show more", 12., 500., t.muted))
-            .on_press(|s: &mut State| s.load_focus(true)),
+            .on_press(|s: &mut State| {
+                s.sidebar.inactive_limit = s.sidebar.inactive_limit.max(10) + 10;
+                if s.sidebar.hidden_inactive {
+                    s.sidebar.rebuild()
+                } else {
+                    s.load_focus(true)
+                }
+            }),
         Item::More => button("Show more")
             .pl(32.)
             .child(label("Show more", 12., 500., t.muted))
             .on_press(move |s: &mut State| s.expand(i, false)),
         Item::Status => {
+            let group = &s.sidebar.groups[i];
             if let Some(err) = &group.error {
                 return button("Retry")
                     .child(label(&format!("Retry · {err}"), 12., 500., t.error))
@@ -672,40 +774,7 @@ pub fn view(s: &State, t: Theme, leading: f32) -> El {
                 .on_press(|s: &mut State| s.board("Apps")),
         )
         .child(crate::apps::sidebar(s, t))
-        .child(el().h(12.))
-        .child(
-            row()
-                .h(38.)
-                .w_full()
-                .pl(8.)
-                .center_y()
-                .child(label(
-                    if s.sidebar.focus { "Focus" } else { "Projects" },
-                    12.,
-                    550.,
-                    t.muted,
-                ))
-                .child(spacer())
-                .child(if s.sidebar.focus {
-                    t.icon("filter-projects", "Filter projects", &glyph::Settings02)
-                        .on_press(|s: &mut State| s.sidebar.filtering = true)
-                } else {
-                    el()
-                })
-                .child(
-                    t.icon("focus", "Focus view", &glyph::Inbox)
-                        .fill(if s.sidebar.focus { t.selected } else { t.under })
-                        .on_press(|s: &mut State| {
-                            s.sidebar.focus = !s.sidebar.focus;
-                            s.prefs.focus = s.sidebar.focus;
-                            s.sidebar.bulk = Default::default();
-                            if s.sidebar.all.is_none() {
-                                s.load_focus(false)
-                            }
-                            s.sidebar.rebuild()
-                        }),
-                ),
-        )
+        .child(el().h(18.))
         .child(
             col()
                 .key("threads")
@@ -746,5 +815,56 @@ pub fn view(s: &State, t: Theme, leading: f32) -> El {
                     t.icon("usage", "Usage", &glyph::DashboardSpeed01)
                         .on_press(|s: &mut State| s.settings("usage")),
                 ),
+        )
+}
+fn heading(s: &State, t: Theme) -> El {
+    let offset = if s.sidebar.live.pins.is_empty() {
+        0.
+    } else {
+        14.
+    };
+    row()
+        .h(35. + offset)
+        .pt(offset)
+        .pb(7.)
+        .w_full()
+        .pl(8.)
+        .center_y()
+        .child(label(
+            if s.sidebar.focus { "Focus" } else { "Projects" },
+            12.,
+            500.,
+            t.muted,
+        ))
+        .child(spacer())
+        .child(if s.sidebar.focus {
+            t.icon(
+                "filter-projects",
+                "Filter projects",
+                &glyph::FilterHorizontal,
+            )
+            .fill(if s.sidebar.excluded.is_empty() {
+                t.under
+            } else {
+                t.selected
+            })
+            .on_press(|s: &mut State, tx: &mut rune::Tx| s.sidebar.show_filter(tx))
+        } else {
+            el()
+        })
+        .child(
+            t.icon("focus", "Focus view", &glyph::Inbox)
+                .fill(if s.sidebar.focus { t.selected } else { t.under })
+                .on_press(|s: &mut State| {
+                    s.sidebar.focus = !s.sidebar.focus;
+                    s.prefs.focus = s.sidebar.focus;
+                    s.sidebar.bulk = Default::default();
+                    s.sidebar.inactive = false;
+                    s.sidebar.inactive_limit = 10;
+                    s.sidebar.rebuild();
+                    if s.sidebar.focus {
+                        s.load_focus(false)
+                    }
+                }),
         )
 }

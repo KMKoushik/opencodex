@@ -322,6 +322,8 @@ impl State {
             self.snapshot.take(),
             self.sidebar.live_read.take(),
             self.sidebar.focus_read.take(),
+            self.sidebar.pin_read.take(),
+            self.sidebar.attention_read.take(),
             self.link_read.take(),
             self.models.take(),
             self.panel_read.take(),
@@ -357,7 +359,7 @@ impl State {
         changed |= self.poll_side(tx);
         changed |= self.poll_files(tx);
         changed |= self.poll_children(tx);
-        self.poll_sidebar(tx);
+        changed |= self.poll_sidebar(tx);
         changed |= self.poll_board(tx);
         self.persist(tx);
         self.poll_sign_in(tx);

@@ -95,6 +95,17 @@ impl Api {
         decode(req.call())
     }
 
+    pub fn pinned_session(&self, id: &str) -> Result<Option<Value>> {
+        let response = self
+            .agent
+            .get(format!("{}/api/sessions/{id}", self.origin))
+            .call()
+            .map_err(|e| e.to_string())?;
+        if response.status() == 404 {
+            return Ok(None);
+        }
+        decode(Ok(response)).map(Some)
+    }
     pub fn post(&self, path: &str, body: Value) -> Result<Value> {
         decode(
             self.agent

@@ -1,12 +1,12 @@
 use super::*;
 use base64::prelude::*;
 pub const COLORS: [(&str, u32); 6] = [
-    ("gray", 0x676767),
-    ("blue", 0x397be5),
-    ("green", 0x32815d),
-    ("orange", 0xcf713c),
-    ("pink", 0xc74795),
-    ("purple", 0x7250d8),
+    ("gray", 0x5e5e5e),
+    ("blue", 0x356fcd),
+    ("green", 0x2f7555),
+    ("orange", 0xb96738),
+    ("pink", 0xb24287),
+    ("purple", 0x674ac2),
 ];
 #[derive(Default)]
 pub(super) struct Projects {
