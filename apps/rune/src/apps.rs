@@ -6,6 +6,7 @@ use rune::{
 use serde_json::{Value, json};
 mod controls;
 pub use controls::dialog;
+pub(crate) use controls::icon;
 
 #[derive(Default)]
 pub struct Apps {
@@ -91,14 +92,15 @@ fn project<'a>(s: &'a State, a: &Value) -> &'a str {
 }
 pub(crate) fn ago(ms: i64) -> String {
     let delta = ms.saturating_sub(chrono::Utc::now().timestamp_millis());
-    let age = delta.unsigned_abs() / 1000;
-    let (size, unit) = match age {
+    // Intl.RelativeTimeFormat callers round signed values toward +∞ at ties.
+    let seconds = delta.saturating_add(500).div_euclid(1000);
+    let (size, unit) = match seconds.unsigned_abs() {
         ..60 => return "just now".into(),
         60..3600 => (60, "min"),
         3600..86400 => (3600, "hr"),
         _ => (86400, "days"),
     };
-    let count = (age + size / 2) / size;
+    let count = (seconds + size / 2).div_euclid(size).unsigned_abs();
     match (delta > 0, count, unit) {
         (true, 1, "days") => "tomorrow".into(),
         (false, 1, "days") => "yesterday".into(),

@@ -47,6 +47,7 @@ struct State {
     children: chat::children::Children,
     chat: chat::Chat,
     pictures: chat::images::Pictures,
+    cards: chat::cards::Cards,
     drafts: composer::Drafts,
     stream: events::Stream,
     generation: u64,
@@ -100,6 +101,7 @@ impl State {
             children: Default::default(),
             chat: Default::default(),
             pictures: Default::default(),
+            cards: Default::default(),
             drafts: Default::default(),
             stream: Default::default(),
             generation: 0,
@@ -299,6 +301,7 @@ impl State {
         let catalog = std::mem::take(&mut self.chat.catalog);
         self.chat = Default::default();
         self.pictures.reset();
+        self.cards.reset();
         self.drafts.switch(
             self.thread
                 .as_ref()

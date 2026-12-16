@@ -20,7 +20,7 @@ fn color(a: &Value, v: &Value) -> usize {
             (hash % 5 + 1) as usize
         })
 }
-pub(super) fn icon(a: &Value, v: &Value, size: f32) -> El {
+pub(crate) fn icon(a: &Value, v: &Value, size: f32) -> El {
     let white = rune::Color::srgb(0xffffff);
     let item = v["glyph"].as_str().and_then(|name| {
         glyph::APP_GROUPS

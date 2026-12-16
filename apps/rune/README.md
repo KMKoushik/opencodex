@@ -55,6 +55,8 @@ thread at startup, also useful with `--snap`.
   Standalone Markdown images load as they enter view. Click a project image
   or file link to pin the file, or click a remote or embedded picture to
   enlarge it. Failed image loads can be retried in place.
+  A standalone canvas link shows the app or canvas title, icon and last
+  update. Open the card or an inline link to run the page in the panel.
   Scrolling near the beginning loads earlier messages. If a page fails, retry
   it in place. **Jump to latest** resumes following the reply. Hover over a
   response to copy its original Markdown. Select part of a response to quote it, add a

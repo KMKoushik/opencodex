@@ -195,6 +195,7 @@ impl State {
             let wait = due.saturating_duration_since(Instant::now());
             if wait.is_zero() {
                 let changes = std::mem::take(&mut self.stream.canvas);
+                let cards_changed = self.refresh_cards();
                 if changes.catalog {
                     self.refresh_apps()
                 }
@@ -205,7 +206,7 @@ impl State {
                     self.refresh_canvas_panel(changes.list, changes.source)
                 }
                 self.sync_canvas(changes.source, changes.data, changes.tasks);
-                changed = self.headless;
+                changed = self.headless || cards_changed;
             } else {
                 tx.wake_after(wait)
             }
@@ -218,7 +219,7 @@ impl State {
             }
             self.chat.due = None;
             self.refresh();
-            changed = self.headless;
+            changed |= self.headless;
             if self.stream.offline {
                 self.chat.due = Some(Instant::now() + Duration::from_secs(3));
                 tx.wake_after(Duration::from_secs(3));
@@ -227,6 +228,9 @@ impl State {
         changed
     }
     pub fn canvas_changed(&mut self, kind: &str, id: Option<&str>) {
+        if matches!(kind, "source" | "list" | "reconnect") {
+            self.cards.invalidate(id);
+        }
         // Only the foreground app, canvas and code view hold live snapshots.
         // A burst needs one refresh of each, regardless of the number of files.
         let selected = id.is_none_or(|id| {

@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub mod activity;
+pub(crate) mod cards;
 pub mod children;
 mod forms;
 pub(crate) mod images;
@@ -740,7 +741,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
         b.key.as_str(),
         (
             c.version,
-            s.pictures.version,
+            (s.pictures.version, s.cards.version),
             body.len(),
             expanded,
             (
@@ -805,6 +806,9 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     let heading =
                         |scale: f32| TextStyle::new(size * scale, 600.).lh(size * scale * 1.4);
                     let mut md = Markdown::new(body.clone());
+                    if body.contains("canvas:") {
+                        md = cards::attach(s, md, width, t);
+                    }
                     if body.contains("![")
                         && let Some(dir) = s.directory()
                     {
@@ -971,7 +975,7 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
             s.generation,
             c.version,
             c.feedback_version,
-            s.pictures.version,
+            (s.pictures.version, s.cards.version),
         ));
     let mut scroll = col()
         .key(format!("timeline-{id}"))
