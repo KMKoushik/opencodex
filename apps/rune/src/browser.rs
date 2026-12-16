@@ -271,6 +271,7 @@ pub fn view(s: &State, t: Theme) -> El {
         && !s.apps.dialog_open()
         && !s.preview_open()
         && !s.review_group_open()
+        && !s.launcher.open()
         && !s.chat.activity.dialog_open()
     {
         slot = slot.native_view(host)

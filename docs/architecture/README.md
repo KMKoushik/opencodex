@@ -59,7 +59,7 @@ OpenCode remains the same externally owned service across UI reconnects and app 
 
   The build reads the web shortcut catalog and theme presets into native tables. Rune settings use the existing instructions, projects, plugin, usage and remote routes. With notification opt-in and the window in the background, completion and request events resolve their root chat through the gateway, respect thread mute metadata and route macOS notification clicks through the session-link handler.
 
-  The workbench reads the same workspace, usage, child-session and side-chat routes. In-memory file drafts save with the gateway's content version. The visible terminal alone attaches to the same-origin gateway WebSocket; a worker decodes replay and live output with Ghostty VT and publishes the latest screen. Detaching never terminates the OpenCode-owned PTY.
+  The workbench reads the same workspace, usage, child-session and side-chat routes. In-memory file drafts save with the gateway's content version. Open in discovers a fixed catalog of macOS bundle IDs through `NSWorkspace` and sends a project directory to the selected app. File reveal uses the gateway's local-only `/workspace/file-location` and Rune's reveal operation. Both require an interactive window. The visible terminal alone attaches to the same-origin gateway WebSocket; a worker decodes replay and live output with Ghostty VT and publishes the latest screen. Detaching never terminates the OpenCode-owned PTY.
 
   Rune keeps the most recent 64 panel layouts in `workspace.json`. Each is scoped to a thread and its directory, and stores geometry, selections, document paths and canvas tab identities. Restoring re-reads content through the gateway. Unsaved editor buffers stay in memory.
 

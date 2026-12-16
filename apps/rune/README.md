@@ -165,6 +165,9 @@ thread at startup, also useful with `--snap`.
   Search rendered Markdown with ⌘F, follow heading links, or select an excerpt
   to quote or comment. Switching to source shows the note beside its original
   lines, even if the selection crossed bold or italic text.
+  **Open in…** on the right rail copies the project path or opens the current
+  checkout in an installed app. **File actions** copies the full path or asks
+  Finder to reveal the file. Offscreen runs never launch other applications.
   Zoom images or play video in-window. PDF pages scroll continuously. Enter a
   page number, use the arrows, zoom, rotate or download the original. Rasterization
   runs one page at a time, with a 48 MiB cache target and a 64 MiB input limit.

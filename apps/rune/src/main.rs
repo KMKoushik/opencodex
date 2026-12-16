@@ -39,6 +39,7 @@ struct State {
     edits: editor::Edits,
     browser: Option<browser::Browser>,
     pages: browser::Pages,
+    launcher: workbench::launcher::Launcher,
     terminal: terminal::Drawer,
     panel: workbench::Panel,
     panel_read: rune::Latest<Update>,
@@ -90,6 +91,7 @@ impl State {
             edits: Default::default(),
             browser: None,
             pages: Default::default(),
+            launcher: Default::default(),
             terminal: Default::default(),
             panel: Default::default(),
             panel_read: Default::default(),
@@ -272,6 +274,10 @@ impl State {
         }
     }
     fn navigate(&mut self) {
+        self.launcher.dismiss();
+        if self.thread.is_some() && (!self.headless || self.show_chrome) {
+            self.discover_apps()
+        }
         self.last_escape = None;
         self.select_folder();
         self.sidebar.dismiss();
@@ -662,6 +668,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     root = root.child(workspace);
+    if s.launcher.open() {
+        return workbench::launcher::overlay(s, t, root, cx.window_size().1);
+    }
     root = chat::title::error(s, t, cx, root);
     if s.panel.details() {
         let popover = details::view(s, t)
@@ -726,7 +735,11 @@ fn main() {
             }
             return true;
         }
-        if s.fork_key(e, tx) || s.project_key(e, tx) || s.activity_key(e, tx) {
+        if s.launcher_key(e, tx)
+            || s.fork_key(e, tx)
+            || s.project_key(e, tx)
+            || s.activity_key(e, tx)
+        {
             return true;
         }
         if s.word_key(e, tx) {

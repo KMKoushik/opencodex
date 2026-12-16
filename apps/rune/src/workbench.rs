@@ -8,6 +8,7 @@ use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, icon, row, text};
 use serde_json::Value;
 mod canvases;
 mod files;
+pub mod launcher;
 mod layout;
 mod side;
 pub use canvases::delete_dialog;
@@ -79,6 +80,16 @@ pub struct Panel {
     revision: u64,
 }
 impl Panel {
+    fn selected(&self, page: &Page) -> bool {
+        self.page.as_ref() == Some(page)
+            || matches!(
+                (&self.page, page),
+                (Some(Page::Document(_, false)), Page::Files(_))
+                    | (Some(Page::Document(_, true)), Page::Changes)
+                    | (Some(Page::Canvas(..)), Page::Canvases)
+                    | (Some(Page::Children(_)), Page::Children(None))
+            )
+    }
     pub fn side_active(&self) -> bool {
         self.page == Some(Page::Side)
     }
@@ -285,15 +296,7 @@ impl State {
         self.panel.data = None;
     }
     pub fn toggle(&mut self, page: Page) {
-        if self.panel.page.as_ref() == Some(&page)
-            || matches!(
-                (&self.panel.page, &page),
-                (Some(Page::Document(_, false)), Page::Files(_))
-                    | (Some(Page::Document(_, true)), Page::Changes)
-                    | (Some(Page::Canvas(..)), Page::Canvases)
-                    | (Some(Page::Children(_)), Page::Children(None))
-            )
-        {
+        if self.panel.selected(&page) {
             self.close_panel()
         } else {
             let page = self.resume_tab(page);
@@ -394,9 +397,16 @@ pub fn rail(s: &State, t: Theme) -> El {
         .gap(4.)
         .fill(t.surface)
         .child(
-            t.icon("open-folder", "Open project", &glyph::FolderOpen)
-                .size(36., 40.)
-                .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
+            col()
+                .w_full()
+                .items_center()
+                .child(
+                    row()
+                        .h(39.)
+                        .center_y()
+                        .child(launcher::trigger(s, t, false)),
+                )
+                .child(rune::el().h(1.).w_full().fill(t.border)),
         );
     for (key, page, svg) in [
         ("files", Page::Files(String::new()), &glyph::Folder01),
@@ -416,24 +426,24 @@ pub fn rail(s: &State, t: Theme) -> El {
         if page == Page::Side && s.chat.info["metadata"]["opencodexSideChat"].is_object() {
             continue;
         }
+        let selected = s.panel.selected(&page) || page == Page::Terminals && s.terminal.visible;
         let mut button = t
             .button(key, page.title())
             .help(page.title().to_owned())
             .size(36., 36.)
+            .radius(10.)
             .px(0.)
-            .center();
-        if Some(&page) == s.panel.page.as_ref()
-            || page == Page::Terminals && s.terminal.visible
-            || page == Page::Canvases && matches!(s.panel.page, Some(Page::Canvas(..)))
-            || page == Page::Children(None) && matches!(s.panel.page, Some(Page::Children(_)))
-        {
-            button = button.fill(t.selected)
+            .center()
+            .child(icon(svg, 18.).color(if selected { t.ink } else { t.muted }));
+        if selected {
+            button = button.fill(t.glaze).shadow(1., 3., t.shadow)
         }
-        result = result.child(
-            button
-                .child(icon(svg, 18.).color(t.secondary))
-                .on_press(move |s: &mut State| s.toggle(page.clone())),
-        );
+        if page == Page::Children(None)
+            && let Some(badge) = s.chat.activity.rail_badge(t)
+        {
+            button = button.child(badge);
+        }
+        result = result.child(button.on_press(move |s: &mut State| s.toggle(page.clone())));
     }
     row()
         .h_full()

@@ -44,6 +44,7 @@ pub struct Theme {
     pub error: Color,
     pub warning: Color,
     pub accent: Color,
+    pub project_blue: Color,
     pub glaze: Color,
     pub shadow: Color,
 }
@@ -169,6 +170,7 @@ impl Theme {
             glaze,
             warning,
             border: ink.alpha(if dark { 0.035 } else { 0.25 }),
+            project_blue: Self::new(dark).project_blue,
             hover: ink.alpha(if dark { 0.012 } else { 0.13 }),
             selected: ink.alpha(if dark { 0.022 } else { 0.19 }),
             shadow: Self::new(dark).shadow,
@@ -192,7 +194,8 @@ impl Theme {
             success: pair(0x1e7a3a, 0x5fd47f),
             error: pair(0xc0392b, 0xff7b72),
             warning: Color::srgb(Self::presets(dark)[0].1[11]),
-            accent: pair(0x2464c0, 0x356fcd),
+            accent: Color::srgb(Self::presets(dark)[0].1[8]),
+            project_blue: pair(0x2464c0, 0x356fcd),
             glaze: pair(0xffffff, 0x29292c),
             shadow: Color::srgb(0).alpha(if dark { 0.28 } else { 0.085 }),
         }

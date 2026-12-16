@@ -18,6 +18,7 @@ pub struct Preferences {
     pub contrast: [Option<u8>; 2],
     pub font: u8,
     pub terminal_right: bool,
+    pub open_in_app: Option<String>,
     pub notifications: [bool; 3],
     pub sidebar_hidden: bool,
     pub focus: bool,

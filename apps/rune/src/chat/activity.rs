@@ -73,6 +73,47 @@ pub struct Tray {
     reader: Option<Reader>,
 }
 impl Tray {
+    pub fn rail_badge(&self, t: Theme) -> Option<El> {
+        let (value, name, fill, color) = if self.agent_error.is_some() {
+            (
+                "!".to_owned(),
+                "Could not load running subagent count".to_owned(),
+                t.surface,
+                t.error,
+            )
+        } else if self.agent_read.is_pending() || self.agents.is_empty() {
+            return None;
+        } else {
+            let n = self.agents.len();
+            (
+                if n > 99 {
+                    "99+".to_owned()
+                } else {
+                    n.to_string()
+                },
+                format!("{n} subagent{} running", if n == 1 { "" } else { "s" }),
+                t.accent,
+                rune::Color::srgb(if t.accent.luminance() > 0.179 {
+                    0
+                } else {
+                    0xffffff
+                }),
+            )
+        };
+        let width = 13. + 5. * (value.len() - 1) as f32;
+        Some(
+            row()
+                .role("img")
+                .label(name.clone())
+                .help(name)
+                .absolute(37. - width, 0.)
+                .size(width, 13.)
+                .center()
+                .fill(fill)
+                .radius(7.)
+                .child(label(&value, 9., 600., color)),
+        )
+    }
     pub(super) fn question_owner(&self) -> Option<&str> {
         self.agents
             .iter()

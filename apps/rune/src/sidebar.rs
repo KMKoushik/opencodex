@@ -758,7 +758,7 @@ pub fn brand(s: &State, t: Theme, wordmark: bool) -> El {
             .size(29., 16.)
             .center()
             .radius(4.)
-            .fill(t.accent)
+            .fill(t.project_blue)
             .child(label("Dev", 10., 600., rune::Color::srgb(0xffffff))),
     );
     if wordmark {

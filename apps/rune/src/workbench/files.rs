@@ -862,7 +862,11 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
             ))
         }
     }
-    bar = preview::toolbar(s, t, bar).child(
+    bar = preview::toolbar(s, t, bar);
+    if s.panel.file_active() {
+        bar = bar.child(row().pr(4.).child(launcher::trigger(s, t, true)))
+    }
+    bar = bar.child(
         t.icon(
             "toggle-tree",
             if show {

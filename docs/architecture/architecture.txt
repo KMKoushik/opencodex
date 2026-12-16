@@ -61,7 +61,7 @@
 ││   ┌─────────────── NATIVE DESKTOP / apps/rune (DEV) ────────────────┐    │
 ││   │ Rune + Ghostty; workspace.json: drafts, folders, prefs, layouts │    │            ┌──── OPENCODE SQLITE ─────┐
 │└───┤ Node /api + remote web assets; PTY via WS; SSE → UI, alerts     │    │            │                          │
-│    │ Pipe EOF → child exits; attached gateway stays running          │    └───────────▶│  Read-only local search  │
+│    │ EOF → child exits, attached stays; open/reveal → macOS apps     │    └───────────▶│  Read-only local search  │
 └───▶│ Web + local HTML, canvas ↔ /api; icons ← public HTTP(S)         │                 │  + active usage sign-ins │
      └─────────────────────────────────────────────────────────────────┘                 └──────────────────────────┘
 
