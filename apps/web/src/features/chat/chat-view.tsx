@@ -6,7 +6,6 @@ import { Dialog } from '../../components/ui/dialog';
 import { api } from '../../lib/api';
 import { useChat } from './use-chat';
 import { PermissionCard } from './requests';
-import { QuestionDock } from './question-dock';
 import { Composer } from './composer';
 import { Timeline, type TimelineHandle } from './timeline';
 import { useFindScope } from '../find/find-scope';
@@ -26,7 +25,7 @@ import { Starters } from './starters';
 import { sessionUnread } from '@opencodex/contracts';
 import { ProjectSwitcher } from '../projects/project-switcher';
 import { undoDraft } from './undo-draft';
-import { ActivityTray } from './activity-tray';
+import { ChatDock } from './activity-tray';
 import { blockingWork, NO_BLOCKING_WORK } from './blocking-work';
 import { PermissionControl } from './permission-control';
 import { useCheckout } from '../worktrees/checkout';
@@ -516,22 +515,16 @@ export function ChatView({
             {stop.error.message}
           </p>
         )}
-        <ActivityTray
+        <ChatDock
           directory={chat.info.data?.location.directory}
           sessionID={sessionID}
           live={live}
+          forms={chat.forms.data}
           blocking={blocking}
           moving={toBackground.isPending}
           onBackground={() => toBackground.mutate()}
           onOpenSubagent={onOpenSubagent}
-        />
-        {chat.forms.data?.[0] ? (
-          <QuestionDock
-            key={chat.forms.data[0].id}
-            form={chat.forms.data[0]}
-            pendingCount={chat.forms.data.length}
-          />
-        ) : (
+        >
           <Composer
             focusRequest={focusRequest}
             onFocusHandled={onFocusHandled}
@@ -591,7 +584,7 @@ export function ChatView({
               </>
             }
           />
-        )}
+        </ChatDock>
         <WorkspaceBar
           checkout={checkout}
           choice={workspace}

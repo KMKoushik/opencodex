@@ -43,7 +43,7 @@ export function useEvents(enabled: boolean) {
     };
     const changed = new Set<string>();
     const costChanged = new Set<string>();
-    let requestsChanged = false;
+    const requestsChanged = new Set<string>();
     const refreshSubagents = (ids: ReadonlySet<string>) =>
       client.invalidateQueries({
         queryKey: ['subagents'],
@@ -94,11 +94,7 @@ export function useEvents(enabled: boolean) {
         void client.invalidateQueries({ queryKey: ['sessions'] });
         void client.invalidateQueries({ queryKey: ['projects'] });
         void client.invalidateQueries({ queryKey: ['active'] });
-        if (requestsChanged) {
-          void client.invalidateQueries({ queryKey: ['attention'] });
-          void client.invalidateQueries({ queryKey: ['subagent-attention'] });
-        }
-        requestsChanged = false;
+        if (requestsChanged.size) void client.invalidateQueries({ queryKey: ['attention'] });
         void refreshSubagents(changed);
         if (costChanged.size)
           void client.invalidateQueries({
@@ -114,8 +110,11 @@ export function useEvents(enabled: boolean) {
         for (const id of changed)
           void client.invalidateQueries({
             queryKey: ['chat', id],
-            predicate: (query) => query.queryKey[2] !== 'stream',
+            predicate: ({ queryKey: [, , resource] }) =>
+              resource !== 'stream' &&
+              (requestsChanged.has(id) || (resource !== 'forms' && resource !== 'permissions')),
           });
+        requestsChanged.clear();
         changed.clear();
         costChanged.clear();
       }, 250);
@@ -170,7 +169,6 @@ export function useEvents(enabled: boolean) {
       void client.invalidateQueries({ queryKey: ['side-chats'] });
       void client.invalidateQueries({ queryKey: ['session-cost'] });
       void client.invalidateQueries({ queryKey: ['attention'] });
-      void client.invalidateQueries({ queryKey: ['subagent-attention'] });
       // Subscriptions are live-only. Refetch after every reconnect to recover missed changes.
       void client.invalidateQueries({ queryKey: ['connection'] });
       void client.invalidateQueries({ queryKey: ['models'] });
@@ -301,8 +299,6 @@ export function useEvents(enabled: boolean) {
             ),
         });
       }
-      if (event.type.startsWith('permission.') || event.type.startsWith('form.'))
-        requestsChanged = true;
       if (event.type === 'session.execution.succeeded' || event.type === 'session.execution.failed')
         void notifySession(
           client,
@@ -322,6 +318,8 @@ export function useEvents(enabled: boolean) {
             ? event.data.form.sessionID
             : undefined;
       if (id) {
+        if (event.type.startsWith('permission.') || event.type.startsWith('form.'))
+          requestsChanged.add(id);
         const key = ['chat', id, 'stream'];
         const query = client.getQueryCache().find({ queryKey: key, exact: true });
         if (query?.getObserversCount()) {

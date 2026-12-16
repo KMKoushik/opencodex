@@ -1,4 +1,5 @@
-import { useId, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useId, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import type { FormInfo } from '@opencodex/contracts';
 import { ArrowRight01Icon, BotIcon, CommandLineIcon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Button } from '../../components/ui/button';
@@ -12,6 +13,7 @@ import { ShellOutput } from '../shell/shell-output';
 import { shortcutProps } from '../shortcuts/commands';
 import { useCommand } from '../shortcuts/use-command';
 import { blocksReply, type BlockingWork } from './blocking-work';
+import { QuestionDock } from './question-dock';
 import './activity-tray.css';
 
 type Tab = 'subagents' | 'shell';
@@ -37,11 +39,13 @@ function setTrayOpen(open: boolean) {
   for (const listener of trayListeners) listener();
 }
 
-/** Shared activity chrome; query updates and row timers never render the transcript. */
-export function ActivityTray({
+/** Keep child request updates local to the dock, even with the tray collapsed. */
+export function ChatDock({
   directory,
   sessionID,
   live,
+  forms = [],
+  children,
   blocking,
   moving,
   onBackground,
@@ -51,6 +55,8 @@ export function ActivityTray({
   directory?: string;
   sessionID: string;
   live: boolean;
+  forms?: FormInfo[];
+  children: ReactNode;
   /** Work the current reply waits on; everything else here runs in the background. */
   blocking: BlockingWork;
   moving: boolean;
@@ -59,6 +65,7 @@ export function ActivityTray({
   className?: string;
 }) {
   const subagents = useSubagentActivity(sessionID, live);
+  const form = forms[0] ?? subagents.forms[0];
   const shells = useRunningShells(directory, sessionID, live);
   const items = shells.data ?? [];
   const [selected, setSelected] = useState<Tab>();
@@ -273,6 +280,15 @@ export function ActivityTray({
           live={live}
           onClose={() => setShellID(undefined)}
         />
+      )}
+      {form ? (
+        <QuestionDock
+          key={form.id}
+          form={form}
+          pendingCount={forms.length + subagents.forms.length}
+        />
+      ) : (
+        children
       )}
     </>
   );

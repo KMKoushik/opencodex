@@ -36,7 +36,6 @@ export function PermissionControl({
     onSettled: () => {
       void client.invalidateQueries({ queryKey: ['chat', sessionID, 'info'] });
       void client.invalidateQueries({ queryKey: ['chat', sessionID, 'permissions'] });
-      void client.invalidateQueries({ queryKey: ['subagent-attention', sessionID] });
       void client.invalidateQueries({ queryKey: ['attention'] });
     },
   });

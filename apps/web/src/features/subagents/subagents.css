@@ -134,6 +134,10 @@
 .subagent-reader .user-message-bubble {
   max-width: 100%;
 }
+.subagent-reader .question-dock {
+  flex: none;
+  margin: 0 12px 12px;
+}
 @media (hover: hover) {
   .subagent-row:hover {
     background: var(--hover);

@@ -7,6 +7,7 @@ import { useChat } from '../chat/use-chat';
 import { Timeline } from '../chat/timeline';
 import { MessageAttachments } from '../chat/message-attachments';
 import { PermissionCard } from '../chat/requests';
+import { QuestionDock } from '../chat/question-dock';
 import { Button } from '../../components/ui/button';
 import { api } from '../../lib/api';
 import { ProviderLogo } from '../chat/provider-logo';
@@ -146,6 +147,13 @@ export function SubagentSession({
           )}
           {footer}
         </div>
+      )}
+      {chat.forms.data?.[0] && (
+        <QuestionDock
+          key={chat.forms.data[0].id}
+          form={chat.forms.data[0]}
+          pendingCount={chat.forms.data.length}
+        />
       )}
     </>
   );

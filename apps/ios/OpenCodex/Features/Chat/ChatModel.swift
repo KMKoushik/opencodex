@@ -311,16 +311,24 @@ final class ChatModel {
   func answer(_ form: FormInfo, _ answer: [String: JSONValue]) async {
     do {
       _ = try await client.reply(form.sessionID, form: form.id, answer: answer)
-      forms.removeAll { $0.id == form.id }
-      schedule([.requests])
+      removeForm(form)
     } catch { self.error = error.localizedDescription }
   }
 
   func dismiss(_ form: FormInfo) async {
     do {
       _ = try await client.cancel(form.sessionID, form: form.id)
-      forms.removeAll { $0.id == form.id }
+      removeForm(form)
     } catch { self.error = error.localizedDescription }
+  }
+
+  private func removeForm(_ form: FormInfo) {
+    if form.sessionID == sessionID {
+      forms.removeAll { $0.id == form.id }
+      schedule([.requests])
+    } else {
+      activity.removeForm(form)
+    }
   }
 
   func setFullAccess(_ full: Bool) async {

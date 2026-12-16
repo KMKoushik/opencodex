@@ -41,6 +41,16 @@ final class ActivityModel {
   private(set) var subagentStatus: Status = .pending
   /// Pending requests per running child; missing means none.
   private(set) var attention: [String: Attention] = [:]
+  private var forms: [String: [FormInfo]] = [:]
+
+  var pendingForms: [FormInfo] { subagents.flatMap { forms[$0.id] ?? [] } }
+
+  func removeForm(_ form: FormInfo) {
+    forms[form.sessionID]?.removeAll { $0.id == form.id }
+    if forms[form.sessionID]?.isEmpty == true, attention[form.sessionID] == .question {
+      attention[form.sessionID] = nil
+    }
+  }
 
   @ObservationIgnored private var subscriptions: [Subscription] = []
   @ObservationIgnored private var runners = 0
@@ -200,6 +210,9 @@ final class ActivityModel {
       if attention.keys.contains(where: { !ids.contains($0) }) {
         attention = attention.filter { ids.contains($0.key) }
       }
+      if forms.keys.contains(where: { !ids.contains($0) }) {
+        forms = forms.filter { ids.contains($0.key) }
+      }
       await refreshAttention(all ? children.map(\.id) : Array(added))
     } catch {
       if !Self.cancelled(error) { subagentStatus = .failed }
@@ -214,19 +227,25 @@ final class ActivityModel {
   private func refreshAttention(_ ids: [String]) async {
     guard !ids.isEmpty else { return }
     let client = client
-    let results = await Concurrently.map(ids) { id -> (String, Attention?) in
+    let results = await Concurrently.map(ids) { id -> (String, Attention?, [FormInfo]) in
       do {
-        if try await !client.permissions(id).isEmpty { return (id, .permission) }
-        return (id, try await !client.forms(id).isEmpty ? .question : nil)
+        async let permissions = client.permissions(id)
+        let forms = try await client.forms(id)
+        let status: Attention? = try await !permissions.isEmpty
+          ? .permission : forms.isEmpty ? nil : .question
+        return (id, status, forms)
       } catch {
-        return (id, Self.cancelled(error) ? nil : .error)
+        return (id, Self.cancelled(error) ? nil : .error, [])
       }
     }
     guard !Task.isCancelled else { return }
     var next = attention
-    for (id, value) in results where subagents.contains(where: { $0.id == id }) {
+    var nextForms = forms
+    for (id, value, pending) in results where subagents.contains(where: { $0.id == id }) {
       next[id] = value
+      nextForms[id] = pending.isEmpty ? nil : pending
     }
     if next != attention { attention = next }
+    if nextForms != forms { forms = nextForms }
   }
 }

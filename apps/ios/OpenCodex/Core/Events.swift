@@ -9,7 +9,9 @@ nonisolated struct GatewayEvent: Decodable, Sendable {
   var data: JSONValue?
 
   /// The session the event belongs to, when it has one.
-  var sessionID: String? { data?["sessionID"]?.string }
+  var sessionID: String? {
+    type == "form.created" ? data?["form"]?["sessionID"]?.string : data?["sessionID"]?.string
+  }
 }
 
 /// Parses `text/event-stream` lines into (event name, data) pairs.

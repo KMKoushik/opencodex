@@ -17,6 +17,12 @@ struct SubagentReader: View {
         VStack(spacing: 0) {
           RequestsView(model: chat)
           footer
+          if let form = chat.forms.first {
+            QuestionDock(model: chat, form: form, pendingCount: chat.forms.count)
+              .id(form.id)
+              .padding(.horizontal, 12)
+              .padding(.bottom, 8)
+          }
         }
       }
       .background(palette.color("surface"))

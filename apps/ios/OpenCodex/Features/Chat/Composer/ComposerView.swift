@@ -76,10 +76,11 @@ private struct ComposerBody: View {
   }
 
   var body: some View {
+    let forms = model.forms + model.activity.pendingForms
     VStack(spacing: 6) {
       ComposerStatus(pending: model.inbox.count, errors: notices)
-      if let form = model.forms.first {
-        QuestionDock(model: model, form: form, pendingCount: model.forms.count)
+      if let form = forms.first {
+        QuestionDock(model: model, form: form, pendingCount: forms.count)
           .id(form.id)
           .transition(.opacity)
       } else {
@@ -92,7 +93,7 @@ private struct ComposerBody: View {
     .animation(.snappy(duration: 0.2), value: notices.map(\.id))
     .animation(.snappy(duration: 0.2), value: draft.attachments.count + encoding)
     .animation(.snappy(duration: 0.2), value: draft.quotes.count)
-    .animation(.snappy(duration: 0.2), value: model.forms.first?.id)
+    .animation(.snappy(duration: 0.2), value: forms.first?.id)
     .sensoryFeedback(.impact(weight: .medium), trigger: sent)
     .task(id: model.projectDirectory) { await loadModels() }
     .sheet(isPresented: $picking) {
