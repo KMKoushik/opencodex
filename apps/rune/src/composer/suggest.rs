@@ -73,6 +73,7 @@ impl Mention {
 }
 #[derive(Default)]
 pub(super) struct Suggestions {
+    pub(super) pane: Pane,
     catalog: Vec<Mention>,
     loaded: bool,
     referenced: bool,
@@ -181,6 +182,9 @@ impl Suggestions {
         };
         if *prefix == '/' {
             for (name, note) in COMMANDS {
+                if self.pane == Pane::Side && !matches!(name, "undo" | "redo" | "compact") {
+                    continue;
+                }
                 if name.contains(q) || note.to_lowercase().contains(q) {
                     self.visible.push(Mention {
                         kind: "local".into(),
@@ -233,13 +237,21 @@ impl State {
     pub(super) fn suggesting(&self) -> bool {
         !self.drafts.suggestions.visible.is_empty()
     }
-    pub(super) fn prompt_changed(&mut self, tx: &mut Tx) {
-        self.drafts.current.revision += 1;
-        self.drafts.current.error = None;
+    pub(super) fn input_changed(&mut self, pane: Pane, tx: &mut Tx) {
+        let draft = pane.edit(self);
+        draft.revision += 1;
+        draft.error = None;
+        let input = token(&draft.editor);
         tx.follow_edge();
         self.drafts.menu = None;
-        let input = token(&self.drafts.current.editor);
         let suggestions = &mut self.drafts.suggestions;
+        if pane != suggestions.pane {
+            self.drafts.lookup.cancel();
+            *suggestions = Suggestions {
+                pane,
+                ..Default::default()
+            };
+        }
         if input == suggestions.trigger {
             return;
         }
@@ -261,7 +273,7 @@ impl State {
             self.search_files(q);
             return;
         }
-        let current = self.drafts.key.clone();
+        let current = pane.key(self).to_owned();
         let dir = self.directory().unwrap_or_default().to_owned();
         self.drafts.suggestions.loading = true;
         self.latest(
@@ -279,7 +291,7 @@ impl State {
                 let suggestions = &mut s.drafts.suggestions;
                 suggestions.loading = false;
                 match r {
-                    Err(e) => s.drafts.current.error = Some(e),
+                    Err(e) => pane.edit(s).error = Some(e),
                     Ok((commands, extra)) => {
                         suggestions.loaded = true;
                         suggestions.referenced |= refs;
@@ -300,6 +312,7 @@ impl State {
         }
         let dir = self.directory().unwrap_or_default().to_owned();
         let expected = q.clone();
+        let pane = self.drafts.suggestions.pane;
         self.latest(
             |s| &s.drafts.lookup,
             move |api| {
@@ -329,7 +342,7 @@ impl State {
                         menu.files = items;
                         menu.filter()
                     }
-                    Err(e) => s.drafts.current.error = Some(e),
+                    Err(e) => pane.edit(s).error = Some(e),
                 }
             },
         )
@@ -339,7 +352,9 @@ impl State {
         let Some(entry) = menu.visible.get(i).cloned() else {
             return;
         };
-        let d = &mut self.drafts.current;
+        let pane = menu.pane;
+        menu.hide();
+        let d = pane.edit(self);
         let Some((start, end, prefix, _)) = token(&d.editor) else {
             return;
         };
@@ -362,7 +377,6 @@ impl State {
                 return;
             }
         }
-        menu.hide();
         if prefix == '/' && entry.kind == "local" && entry.name == "agent" {
             d.editor.set_selection(start, end);
             d.editor.insert("");
@@ -376,7 +390,7 @@ impl State {
             d.mentions.push(entry)
         }
         d.revision += 1;
-        tx.focus(format!("draft-{}", self.drafts.key), false)
+        tx.focus(format!("draft-{}", pane.key(self)), false)
     }
     pub(super) fn suggest_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
         let m = &mut self.drafts.suggestions;
@@ -404,8 +418,8 @@ impl State {
         tx.scroll_into_view(format!("suggest-{}", m.selected));
         true
     }
-    pub(super) fn prompt_body(&self) -> Value {
-        let d = &self.drafts.current;
+    pub(super) fn prompt_body(&self, pane: Pane) -> Value {
+        let d = pane.draft(self);
         let mut text = &*d.editor.text;
         let mut out = json!({});
         if let Some((name, args)) = slash(text)
@@ -424,6 +438,10 @@ impl State {
             text = args;
         }
         super::review::encode(&mut out, text, &d.comments);
+        Self::add_mentions(d, text, &mut out);
+        out
+    }
+    fn add_mentions(d: &Draft, text: &str, out: &mut Value) {
         let mut mentions = vec![];
         let mut taken = std::collections::HashSet::new();
         for item in &d.mentions {
@@ -440,7 +458,65 @@ impl State {
         if !mentions.is_empty() {
             out["mentions"] = json!(mentions)
         }
-        out
+    }
+    pub(super) fn side_command(&mut self) -> bool {
+        let d = Pane::Side.draft(self);
+        let Some((name, args)) = slash(&d.editor.text) else {
+            return false;
+        };
+        let error = if !COMMANDS.iter().any(|(n, _)| *n == name) {
+            if self
+                .drafts
+                .suggestions
+                .catalog
+                .iter()
+                .any(|c| c.name == name && matches!(c.kind.as_str(), "command" | "skill"))
+            {
+                return false;
+            }
+            if self.drafts.suggestions.loading {
+                "Loading commands…".into()
+            } else {
+                format!("Unknown command /{name}. Type / to see available commands.")
+            }
+        } else if !matches!(name, "undo" | "redo" | "compact") {
+            format!("/{name} isn’t available in side chats. Use it in the main chat.")
+        } else if !args.trim().is_empty() {
+            format!("/{name} does not take arguments.")
+        } else if name != "compact" {
+            self.rewind_pane(Pane::Side, name == "undo", true);
+            return true;
+        } else if !d.files.is_empty() || !d.comments.is_empty() {
+            "Send or remove attached context before running a thread action.".into()
+        } else {
+            let revision = d.revision;
+            let key = Pane::Side.key(self).to_owned();
+            let path = format!("/sessions/{key}/action");
+            Pane::Side.edit(self).sending = true;
+            self.request(
+                move |api| api.post(&path, json!({"action":"compact"})),
+                move |s, r| {
+                    let d = s.drafts.get_mut(&key);
+                    d.sending = false;
+                    match r {
+                        Err(e) => d.error = Some(e),
+                        Ok(_) if revision == d.revision => {
+                            d.editor = Default::default();
+                            d.mentions.clear();
+                            d.revision += 1;
+                            s.store.dirty = true
+                        }
+                        _ => {}
+                    }
+                    if s.children.id() == Some(&key) {
+                        s.load_children(false)
+                    }
+                },
+            );
+            return true;
+        };
+        Pane::Side.edit(self).error = Some(error);
+        true
     }
     pub(super) fn local_command(&mut self, tx: &mut Tx) -> bool {
         let Some((name, args)) = slash(&self.drafts.current.editor.text) else {
@@ -495,11 +571,15 @@ impl State {
             self.rewind(name == "undo", true);
             return true;
         }
-        if name != "side"
-            && (!self.drafts.current.files.is_empty() || !self.drafts.current.comments.is_empty())
-        {
-            self.drafts.current.error =
-                Some("Send or remove attached context before running a thread action.".into());
+        if !self.drafts.current.files.is_empty() || !self.drafts.current.comments.is_empty() {
+            self.drafts.current.error = Some(
+                if name == "side" {
+                    "Send or remove attached context before starting a side chat."
+                } else {
+                    "Send or remove attached context before running a thread action."
+                }
+                .into(),
+            );
             return true;
         }
         let action = match name.as_str() {
@@ -527,6 +607,11 @@ impl State {
         };
         let key = self.drafts.key.clone();
         let revision = self.drafts.current.revision;
+        let question = (name == "side" && !args.is_empty()).then(|| {
+            let mut input = json!({"text":args});
+            Self::add_mentions(&self.drafts.current, &args, &mut input);
+            input
+        });
         let path = format!(
             "/sessions/{key}/{}",
             if name == "side" {
@@ -537,7 +622,17 @@ impl State {
         );
         self.drafts.current.sending = true;
         self.request(
-            move |api| api.post(&path, action),
+            move |api| {
+                let result = api.post(&path, action)?;
+                if let Some(input) = question {
+                    let id = result["id"].as_str().ok_or("Missing side chat ID")?;
+                    if let Err(e) = api.post(&format!("/sessions/{id}/prompt"), input) {
+                        let _ = api.delete(&format!("{path}/{id}"));
+                        return Err(e);
+                    }
+                }
+                Ok(result)
+            },
             move |s, r| {
                 let d = s.drafts.get_mut(&key);
                 d.sending = false;
@@ -560,15 +655,7 @@ impl State {
                 }
                 if matches!(name.as_str(), "fork" | "side") {
                     match thread_info(v) {
-                        Ok(t) if name == "side" => {
-                            s.side(t);
-                            if !args.is_empty() {
-                                s.drafts.current.editor = TextEdit::new(args);
-                                s.drafts.current.revision += 1;
-                                s.drafts.current.sending = true;
-                                s.admit(s.drafts.key.clone(), s.capture())
-                            }
-                        }
+                        Ok(t) if name == "side" => s.side(t),
                         Ok(t) => {
                             s.sidebar.upsert(s.project, t.clone());
                             s.open(s.project, t)

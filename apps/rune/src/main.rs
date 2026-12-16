@@ -41,7 +41,6 @@ struct State {
     terminal: terminal::Drawer,
     panel: workbench::Panel,
     panel_read: rune::Latest<Update>,
-    parent: Option<Thread>,
     child_reader: bool,
     children: chat::children::Children,
     chat: chat::Chat,
@@ -93,7 +92,6 @@ impl State {
             terminal: Default::default(),
             panel: Default::default(),
             panel_read: Default::default(),
-            parent: None,
             child_reader: false,
             children: Default::default(),
             chat: Default::default(),
@@ -224,7 +222,6 @@ impl State {
     }
     fn open(&mut self, i: usize, thread: Thread) {
         self.remember();
-        self.parent = None;
         self.child_reader = false;
         self.project = i;
         self.thread = Some(thread);
@@ -232,7 +229,6 @@ impl State {
     }
     fn new_thread(&mut self, i: usize) {
         self.remember();
-        self.parent = None;
         self.child_reader = false;
         self.thread = None;
         self.project = i;
@@ -273,7 +269,6 @@ impl State {
             to.push((self.project, self.thread.take()));
             self.project = project;
             self.thread = thread;
-            self.parent = None;
             self.child_reader = false;
             self.navigate()
         }
@@ -319,6 +314,7 @@ impl State {
         for update in [
             self.chat.image_read.take(),
             self.drafts.thumbs.take(),
+            self.drafts.side_thumbs.take(),
             self.apps.read.take(),
             self.apps.detail_read.take(),
             self.apps.preview.take(),
@@ -358,6 +354,7 @@ impl State {
             }
         }
         self.poll_stream(tx);
+        changed |= self.poll_side(tx);
         changed |= self.poll_files(tx);
         changed |= self.poll_children(tx);
         self.poll_sidebar(tx);
@@ -497,14 +494,6 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                     .child(label(project, 13., 400., t.secondary)),
             )
             .child(label("/", 13., 400., t.muted));
-    }
-    if let Some(parent) = &s.parent {
-        let parent = parent.clone();
-        bar = bar.child(
-            t.button("main-chat", "Return to main chat")
-                .child(label("‹  Main chat", 13., 500., t.secondary))
-                .on_press(move |s: &mut State| s.open(s.project, parent.clone())),
-        );
     }
     bar = bar.child(label(title, 13., 500., t.ink)).child(spacer());
     if s.thread.is_some() {
@@ -661,7 +650,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
-    if let Some(dialog) = workbench::delete_dialog(s, t).or_else(|| editor::discard_dialog(s, t)) {
+    if let Some(dialog) = workbench::delete_dialog(s, t)
+        .or_else(|| workbench::side_dialog(s, t))
+        .or_else(|| editor::discard_dialog(s, t))
+    {
         return root.child(dialog);
     }
     let root = composer::checkout::overlay(s, t, root);
@@ -699,7 +691,7 @@ fn main() {
         if s.task_key(e) {
             return true;
         }
-        if s.browser_key(e, tx) || s.canvas_key(e, tx) {
+        if s.side_key(e, tx) || s.browser_key(e, tx) || s.canvas_key(e, tx) {
             return true;
         }
         if s.sidebar_key(e, tx) {

@@ -7,6 +7,9 @@ mod attachments;
 pub mod checkout;
 pub mod review;
 mod rewind;
+mod side;
+use side::Pane;
+pub use side::side_view;
 mod storage;
 mod suggest;
 use attachments::Attachment;
@@ -110,6 +113,7 @@ enum Menu {
 }
 #[derive(Default)]
 pub struct Drafts {
+    picker: Pane,
     pub checkout: checkout::Checkout,
     review: Option<review::Review>,
     review_group: Option<usize>,
@@ -118,6 +122,7 @@ pub struct Drafts {
     suggestions: Suggestions,
     pub lookup: rune::Latest<crate::Update>,
     pub thumbs: rune::Latest<crate::Update>,
+    pub side_thumbs: rune::Latest<crate::Update>,
     search: TextEdit,
     selection: Vec<usize>,
     agent_index: usize,
@@ -132,6 +137,7 @@ impl Drafts {
         self.changing
     }
     pub fn switch(&mut self, key: String) {
+        self.picker = Pane::Main;
         self.checkout = Default::default();
         self.lookup.cancel();
         self.suggestions = Default::default();
@@ -232,6 +238,7 @@ impl State {
             .unwrap_or("build")
     }
     fn open_agents(&mut self) {
+        self.drafts.picker = Pane::Main;
         let agents = &self.chat.catalog.agents;
         if agents.is_empty() {
             self.drafts.current.error =
@@ -254,28 +261,10 @@ impl State {
         }
     }
     fn model(&self) -> Option<&Model> {
-        self.drafts
-            .current
-            .model
-            .as_ref()
-            .or(self.chat.model.as_ref())
-            .or_else(|| {
-                self.drafts
-                    .project_models
-                    .iter()
-                    .rev()
-                    .find(|(dir, _)| Some(dir.as_str()) == self.directory())
-                    .map(|(_, m)| m)
-            })
-            .or(self.chat.catalog.default.as_ref())
+        Pane::Main.model(self)
     }
     fn choice(&self) -> Option<&Choice> {
-        let model = self.model()?;
-        self.chat
-            .catalog
-            .data
-            .iter()
-            .find(|c| c.model.id == model.id && c.model.provider == model.provider)
+        self.drafts.picker.choice(self)
     }
     fn pick(&mut self, mut model: Model) {
         if self.drafts.menu == Some(Menu::Model)
@@ -301,14 +290,16 @@ impl State {
                 self.drafts.project_models.remove(0);
             }
         }
-        self.drafts.current.model = Some(model);
-        self.drafts.current.revision += 1;
+        let d = self.drafts.picker.edit(self);
+        d.model = Some(model);
+        d.revision += 1;
         self.drafts.menu = None;
     }
     pub fn confirming_access(&self) -> bool {
         self.drafts.menu == Some(Menu::Access)
     }
     pub fn confirm_access(&mut self, tx: &mut Tx) {
+        self.drafts.picker = Pane::Main;
         self.drafts.menu = Some(Menu::Access);
         tx.focus_when_shown("cancel-access", false)
     }
@@ -402,7 +393,7 @@ impl State {
                 if !tx.text_focused() && !e.mods.cmd && !e.mods.ctrl && !value.is_empty() =>
             {
                 self.drafts.current.editor.insert(value);
-                self.prompt_changed(tx);
+                self.input_changed(Pane::Main, tx);
                 tx.focus_when_shown(format!("draft-{}", self.drafts.key), false)
             }
             _ => return false,
@@ -487,7 +478,7 @@ impl State {
         );
     }
     fn capture(&self) -> Capture {
-        let mut input = self.prompt_body();
+        let mut input = self.prompt_body(Pane::Main);
         if self.agent() != "build" {
             input["agent"] = json!(self.agent())
         }
@@ -536,11 +527,14 @@ impl State {
                         s.load_inbox();
                     }
                     s.refresh()
+                } else if s.panel.side_active() && s.children.id() == Some(&id) {
+                    s.load_children(false)
                 }
             },
         );
     }
     pub fn choose_prompt(&mut self, action: &str, tx: &mut Tx) {
+        self.drafts.picker = Pane::Main;
         match action {
             "composer.focus" => tx.focus_when_shown(format!("draft-{}", self.drafts.key), false),
             "model.choose" => {
@@ -626,7 +620,7 @@ impl State {
     fn filter_models(&mut self) {
         let q = self.drafts.search.text.to_lowercase();
         self.drafts.selection.clear();
-        let current = self.model().cloned();
+        let current = self.drafts.picker.model(self).cloned();
         if q.is_empty()
             && let Some(m) = current
             && let Some(i) = self
@@ -780,7 +774,7 @@ fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
                     }
                     Menu::Access | Menu::Agent => unreachable!(),
                 };
-                let selected = s.model().is_some_and(|m| {
+                let selected = s.drafts.picker.model(s).is_some_and(|m| {
                     m.id == model.id
                         && m.provider == model.provider
                         && (menu == Menu::Model || m.variant == model.variant)
@@ -902,8 +896,23 @@ fn options(s: &State, t: Theme, menu: Menu, width: f32) -> El {
     picker
 }
 pub fn view(s: &State, t: Theme, width: f32) -> El {
-    let d = &s.drafts.current;
-    let mut outer = col().key("composer").w(width).gap(8.).pt(6.);
+    compose(s, t, width, Pane::Main)
+}
+fn compose(s: &State, t: Theme, width: f32, pane: Pane) -> El {
+    let side = pane == Pane::Side;
+    let d = pane.draft(s);
+    let submit = move |s: &mut State, tx: &mut Tx| {
+        if side {
+            s.submit_side(tx)
+        } else {
+            s.submit(tx)
+        }
+    };
+    let mut outer = col()
+        .key(if side { "side-composer" } else { "composer" })
+        .w(width)
+        .gap(8.)
+        .pt(6.);
     if let Some(e) = &s.chat.catalog.error {
         outer = outer.child(
             t.button("reload-models", "Retry models")
@@ -912,7 +921,12 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         )
     }
     if let Some(error) = &d.error {
-        outer = outer.child(label(error, 13., 450., t.error).wrap())
+        let message = if side {
+            format!("{error} Your draft is kept.")
+        } else {
+            error.clone()
+        };
+        outer = outer.child(label(&message, 13., 450., t.error).w_full().wrap())
     }
     if d.reading {
         outer = outer.child(label("Reading files…", 12., 400., t.muted))
@@ -921,27 +935,38 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         &d.editor,
         TextStyle::new(s.font_size(), 400.).lh(s.font_size() * 1.57),
     )
-    .key(format!("draft-{}", s.drafts.key))
-    .label("Prompt")
-    .placeholder("Ask anything, or describe what to build", t.muted)
+    .key(format!("draft-{}", pane.key(s)))
+    .label(if side { "Side question" } else { "Prompt" })
+    .placeholder(
+        if side {
+            "Ask a side question"
+        } else {
+            "Ask anything, or describe what to build"
+        },
+        t.muted,
+    )
     .color(t.ink)
     .w_full()
     .min_h(52.)
     .wrap()
-    .on_edit(|s: &mut State| &mut s.drafts.current.editor)
-    .on_input_change(State::prompt_changed)
-    .on_paste_content(State::paste_prompt)
-    .on_key(State::suggest_key)
-    .on_drop_files(State::attach)
-    .on_submit(State::submit);
+    .on_edit(move |s: &mut State| &mut pane.edit(s).editor)
+    .on_input_change(move |s: &mut State, tx| s.input_changed(pane, tx))
+    .on_paste_content(move |s: &mut State, content, tx| s.paste_prompt(pane, content, tx))
+    .on_key(move |s: &mut State, e, tx| s.drafts.suggestions.pane == pane && s.suggest_key(e, tx))
+    .on_drop_files(move |s: &mut State, files, _| s.attach(pane, files))
+    .on_submit(submit);
     let mut toolbar = row()
         .w_full()
         .center_y()
         .gap(4.)
         .child(
-            t.icon("attach", "Attach files", &glyph::PlusSign)
-                .size(34., 34.)
-                .on_press(State::choose_files),
+            t.icon(
+                if side { "side-attach" } else { "attach" },
+                "Attach files",
+                &glyph::PlusSign,
+            )
+            .size(34., 34.)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.choose_files(pane, tx)),
         )
         .child(spacer());
     let narrow = width < 360.;
@@ -953,18 +978,25 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     } else {
         None
     };
-    if s.thread.is_some() && width >= 430. {
-        toolbar = toolbar.child(
-            t.button("context", &s.context_label())
-                .help(s.context_label())
-                .size(32., 32.)
-                .px(0.)
-                .center()
-                .child(rune::el().size(17., 17.).radius(9.).border(2., t.border))
-                .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Details)),
-        )
+    if s.thread.is_some() && (width >= 430. || narrow) {
+        let hint = s.context_label(pane.chat(s));
+        let indicator = t
+            .button(if side { "side-context" } else { "context" }, &hint)
+            .help(hint)
+            .size(32., 32.)
+            .px(0.)
+            .center()
+            .child(rune::el().size(17., 17.).radius(9.).border(2., t.border));
+        toolbar = toolbar.child(if side {
+            indicator
+        } else {
+            indicator.on_press(|s: &mut State| s.toggle(crate::workbench::Page::Details))
+        })
     }
-    if s.chat.catalog.agents.len() > 1 || s.agent() != "build" || s.drafts.menu == Some(Menu::Agent)
+    if !side
+        && (s.chat.catalog.agents.len() > 1
+            || s.agent() != "build"
+            || s.drafts.menu == Some(Menu::Agent))
     {
         let name = s
             .chat
@@ -997,22 +1029,27 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         (
             "models",
             Menu::Model,
-            s.choice().map(|c| c.name.as_str()).unwrap_or("Model"),
+            pane.choice(s).map(|c| c.name.as_str()).unwrap_or("Model"),
         ),
         (
             "thinking",
             Menu::Thinking,
-            s.model()
+            pane.model(s)
                 .and_then(|m| m.variant.as_deref())
                 .unwrap_or("Default"),
         ),
     ] {
-        if menu == Menu::Thinking && s.choice().is_none_or(|c| c.variants.is_empty()) {
+        if menu == Menu::Thinking && pane.choice(s).is_none_or(|c| c.variants.is_empty()) {
             continue;
         }
-        let mut b = t.button(key, name).shrink().min_w(0.);
+        let key = if side {
+            format!("side-{key}")
+        } else {
+            key.to_string()
+        };
+        let mut b = t.button(&key, name).shrink().min_w(0.);
         if menu == Menu::Model
-            && let Some(m) = s.model()
+            && let Some(m) = pane.model(s)
         {
             b = t
                 .ceramic(b)
@@ -1032,6 +1069,10 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
             .child(symbol(&glyph::ArrowDown01, 12., t.muted))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.drafts.suggestions.hide();
+                if s.drafts.picker != pane {
+                    s.drafts.menu = None
+                }
+                s.drafts.picker = pane;
                 if menu == Menu::Model && s.drafts.menu != Some(menu) {
                     s.drafts.search = Default::default();
                     s.filter_models();
@@ -1046,50 +1087,52 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         );
     }
     let top = bottom.map(|b| std::mem::replace(&mut toolbar, b));
-    let full = s.full();
-    let name = if full { "Full access" } else { "Permissions" };
-    let mut permission = t.button("access", name).gap(6.).child(symbol(
-        if full {
-            &glyph::ShieldEnergy
-        } else {
-            &glyph::Shield01
-        },
-        16.,
-        if full { t.error } else { t.secondary },
-    ));
-    if width >= 470. {
-        permission = permission.child(label(
-            name,
-            12.5,
-            500.,
+    if !side {
+        let full = s.full();
+        let name = if full { "Full access" } else { "Permissions" };
+        let mut permission = t.button("access", name).gap(6.).child(symbol(
+            if full {
+                &glyph::ShieldEnergy
+            } else {
+                &glyph::Shield01
+            },
+            16.,
             if full { t.error } else { t.secondary },
-        ))
-    }
-    toolbar = toolbar.child(permission.on_press(|s: &mut State, tx: &mut Tx| {
-        if s.full() {
-            s.change_access(false)
-        } else {
-            s.confirm_access(tx)
+        ));
+        if width >= 470. {
+            permission = permission.child(label(
+                name,
+                12.5,
+                500.,
+                if full { t.error } else { t.secondary },
+            ))
         }
-    }));
-    if s.chat.active {
+        toolbar = toolbar.child(permission.on_press(|s: &mut State, tx: &mut Tx| {
+            if s.full() {
+                s.change_access(false)
+            } else {
+                s.confirm_access(tx)
+            }
+        }));
+    }
+    let active = pane.chat(s).active;
+    if active {
         toolbar = toolbar.child(label("Working…", 12., 450., t.muted)).child(
-            t.button("stop", "Stop")
+            t.button(if side { "side-stop" } else { "stop" }, "Stop")
                 .center()
                 .radius(16.)
                 .fill(t.ink)
                 .child(label("■", 13., 500., t.surface))
-                .on_press(State::stop),
+                .on_press(move |s: &mut State| if side { s.stop_side() } else { s.stop() }),
         );
     }
-    if !s.chat.active || !d.editor.text.is_empty() || !d.files.is_empty() || !d.comments.is_empty()
-    {
+    if !active || !d.editor.text.is_empty() || !d.files.is_empty() || !d.comments.is_empty() {
         let enabled = !s.drafts.checkout.removed
             && !d.sending
             && !d.reading
             && (!d.editor.text.trim().is_empty() || !d.files.is_empty() || !d.comments.is_empty());
         toolbar = toolbar.child(
-            t.button("send", "Send")
+            t.button(if side { "side-send" } else { "send" }, "Send")
                 .size(34., 34.)
                 .px(0.)
                 .center()
@@ -1105,12 +1148,12 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
                     16.,
                     if enabled { t.surface } else { t.muted },
                 ))
-                .on_press(State::submit),
+                .on_press(submit),
         );
     }
     let mut card = col()
         .w_full()
-        .on_drop_files(State::attach)
+        .on_drop_files(move |s: &mut State, files, _| s.attach(pane, files))
         .gradient(t.elevated, t.surface)
         .shadow(6., 20., t.shadow)
         .border_gradient(1., t.border, t.hover)
@@ -1119,14 +1162,18 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         .pt(14.)
         .gap(8.);
     if !d.files.is_empty() {
-        card = card.child(attachments::chips(d, t))
+        card = card.child(attachments::chips(d, t, pane))
     }
     if !d.comments.is_empty() {
         outer = outer.child(review::chips(s, t))
     }
     card = card.child(
         col()
-            .key("input-scroll")
+            .key(if side {
+                "side-input-scroll"
+            } else {
+                "input-scroll"
+            })
             .w_full()
             .max_h(160.)
             .px(5.)
@@ -1152,12 +1199,14 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
             .wrap(),
         );
     }
-    if let Some(bar) = checkout::bar(s, t, width) {
+    if !side && let Some(bar) = checkout::bar(s, t, width) {
         outer = outer.child(bar)
     }
-    if let Some(menu @ (Menu::Thinking | Menu::Model | Menu::Agent)) = s.drafts.menu {
+    if s.drafts.picker == pane
+        && let Some(menu @ (Menu::Thinking | Menu::Model | Menu::Agent)) = s.drafts.menu
+    {
         outer = outer.child(options(s, t, menu, width))
-    } else if s.suggesting() {
+    } else if s.drafts.suggestions.pane == pane && s.suggesting() {
         outer = outer.child(suggest::view(s, t, width))
     }
     outer

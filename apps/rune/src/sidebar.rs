@@ -96,6 +96,11 @@ impl Thread {
             || self.time.idle.unwrap_or_default() > self.time.viewed.unwrap_or_default()
     }
 }
+impl Sidebar {
+    pub fn running(&self, id: &str) -> bool {
+        self.live.running.contains(id)
+    }
+}
 #[derive(Deserialize)]
 struct Page {
     sessions: Vec<Thread>,

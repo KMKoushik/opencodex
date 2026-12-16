@@ -905,7 +905,7 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
         "Message accepted; waiting to run…"
     } else if c.info["outcome"] == "interrupted" {
         "Stopped"
-    } else if scope == Scope::Child && c.info["id"].is_string() {
+    } else if scope == Scope::Child && !s.panel.side_active() && c.info["id"].is_string() {
         children::outcome(&c.info)
     } else {
         ""
@@ -965,6 +965,77 @@ fn transcript(s: &State, t: Theme, width: f32, scope: Scope, mut center: El) -> 
         )
     }
     center
+}
+pub fn side_view(s: &State, t: Theme, viewport: f32) -> El {
+    let width = (viewport - 34.).clamp(160., 720.);
+    let c = &s.children.chat;
+    let main = &s.chat;
+    let mut body = col()
+        .w_full()
+        .h(0.)
+        .grow(1.)
+        .items_center()
+        .pb(12.)
+        .key(format!("side-{}", s.children.id().unwrap_or_default()));
+    if let Some(error) = c
+        .failure
+        .as_ref()
+        .or(c.permission_error.as_ref())
+        .or(c.form_error.as_ref())
+    {
+        body = body.child(
+            t.button("side-retry", "Retry")
+                .child(label(&format!("Retry · {error}"), 13., 400., t.error).wrap())
+                .on_press(|s: &mut State| s.load_children(false)),
+        )
+    }
+    if c.info.is_null() {
+        return body;
+    }
+    if c.empty() && c.pending.is_none() && c.info["revert"].is_null() {
+        let time = chrono::DateTime::from_timestamp_millis(side_start(&c.info))
+            .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .unwrap_or_else(|| "now".into());
+        let mut intro=col().w(width).grow(1.).pt(24.).gap(8.)
+            .child(label("Side chat",14.,500.,t.ink))
+            .child(text(format!("It knows the main chat up to {time}. Questions here don’t interrupt the main chat. Edits ask for approval first.")).font(TextStyle::new(14.,400.).lh(21.)).color(t.secondary).w_full().wrap());
+        if s.side_hint() {
+            intro=intro.child(label("To let side chats check the main chat’s latest progress, install the live context plugin in Settings → General.",12.,400.,t.muted).w_full().wrap())
+        }
+        body = body.child(intro)
+    } else {
+        body = transcript(s, t, width, Scope::Child, body)
+    }
+    body = permission(body, c, Scope::Child, t, width);
+    let (status, color) = if main.pending.is_some() {
+        ("Main chat needs approval", t.warning)
+    } else if main.form.is_some() {
+        ("Main chat has a question", t.warning)
+    } else if main.active {
+        ("Main chat is working", t.accent)
+    } else if main.info["outcome"] == "failed" {
+        ("Main chat’s last run failed", t.error)
+    } else {
+        ("Main chat is idle", t.muted)
+    };
+    body = body.child(
+        row()
+            .w(width)
+            .h(22.)
+            .center_y()
+            .gap(6.)
+            .child(el().size(6., 6.).radius(3.).fill(color))
+            .child(label(status, 12., 400., t.muted)),
+    );
+    body = if let Some(form) = &c.form {
+        body.child(form.view(t, width, Scope::Child))
+    } else {
+        body.child(composer::side_view(s, t, width))
+    };
+    if let Some(find) = &c.find {
+        body = body.child(find.view(t, viewport - 12., Scope::Child))
+    }
+    body
 }
 pub fn view(s: &State, t: Theme, viewport: f32) -> El {
     let width = (viewport - 48.).clamp(160., 720.);
@@ -1118,7 +1189,7 @@ pub fn view(s: &State, t: Theme, viewport: f32) -> El {
     if s.child_reader {
         center = center.child(label("Subagent · Read only", 13., 450., t.muted))
     } else if let Some(form) = &c.form {
-        center = center.child(form.view(t, width))
+        center = center.child(form.view(t, width, Scope::Main))
     } else {
         center = center.child(composer::view(s, t, width));
     }
@@ -1126,7 +1197,7 @@ pub fn view(s: &State, t: Theme, viewport: f32) -> El {
         center = center.child(spacer().key("below"))
     }
     if let Some(find) = &c.find {
-        center = center.child(find.view(t, viewport - 12.))
+        center = center.child(find.view(t, viewport - 12., Scope::Main))
     }
     center
 }

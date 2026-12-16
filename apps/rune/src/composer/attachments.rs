@@ -174,10 +174,17 @@ impl Draft {
 }
 impl State {
     pub fn thumbnails(&mut self) {
-        self.drafts.thumbs.cancel();
-        let pending = self
-            .drafts
-            .current
+        self.load_thumbs(Pane::Main)
+    }
+    pub(super) fn load_thumbs(&mut self, pane: Pane) {
+        let slot: fn(&State) -> &rune::Latest<crate::Update> = match pane {
+            Pane::Main => |s| &s.drafts.thumbs,
+            Pane::Side => |s| &s.drafts.side_thumbs,
+        };
+        slot(self).cancel();
+        let key = pane.key(self).to_owned();
+        let pending = pane
+            .draft(self)
             .files
             .iter()
             .filter(|file| file.mime.starts_with("image/") && file.thumbnail.is_none())
@@ -187,7 +194,7 @@ impl State {
             return;
         }
         self.latest(
-            |s| &s.drafts.thumbs,
+            slot,
             move |_| {
                 Ok(pending
                     .into_iter()
@@ -200,12 +207,14 @@ impl State {
                     })
                     .collect::<Vec<_>>())
             },
-            |s, r| {
+            move |s, r| {
+                if pane.key(s) != key {
+                    return;
+                }
                 if let Ok(items) = r {
                     for (bytes, pixels) in items {
-                        if let Some(file) = s
-                            .drafts
-                            .current
+                        if let Some(file) = pane
+                            .edit(s)
                             .files
                             .iter_mut()
                             .find(|file| Arc::ptr_eq(&bytes, &file.bytes))
@@ -217,8 +226,9 @@ impl State {
             },
         )
     }
-    pub(super) fn attach(&mut self, paths: &[PathBuf], _: &mut Tx) {
-        let d = &mut self.drafts.current;
+    pub(super) fn attach(&mut self, pane: Pane, paths: &[PathBuf]) {
+        let key = pane.key(self).to_owned();
+        let d = pane.edit(self);
         if paths.len() + d.files.len() > 100 {
             d.error = Some("Attach up to 100 files per message.".into());
             return;
@@ -228,7 +238,6 @@ impl State {
         }
         d.reading = true;
         let paths = paths.to_vec();
-        let key = self.drafts.key.clone();
         self.work(
             move || {
                 let mut files = vec![];
@@ -253,18 +262,23 @@ impl State {
                     Ok(files) => d.add(files),
                     Err(e) => d.error = Some(e),
                 }
-                if s.drafts.key == key {
-                    s.thumbnails()
+                if pane.key(s) == key {
+                    s.load_thumbs(pane)
                 }
             },
         )
     }
-    pub(super) fn paste_prompt(&mut self, content: &rune::ClipboardContent, tx: &mut Tx) {
+    pub(super) fn paste_prompt(
+        &mut self,
+        pane: Pane,
+        content: &rune::ClipboardContent,
+        tx: &mut Tx,
+    ) {
         if !content.files().is_empty() {
-            self.attach(content.files(), tx);
+            self.attach(pane, content.files());
             return;
         }
-        let d = &mut self.drafts.current;
+        let d = pane.edit(self);
         if let Some(img) = content.image()
             && content.text().is_empty()
         {
@@ -279,26 +293,26 @@ impl State {
                 bytes: Arc::from(bytes),
                 thumbnail: None,
             }]);
-            self.thumbnails();
+            self.load_thumbs(pane);
         } else {
             d.editor.paste(content.text());
-            self.prompt_changed(tx)
+            self.input_changed(pane, tx)
         }
     }
-    pub(super) fn choose_files(&mut self, tx: &mut Tx) {
-        let key = self.drafts.key.clone();
-        tx.open_files(Default::default(), move |s: &mut State, r, tx| {
-            if key == s.drafts.key {
+    pub(super) fn choose_files(&mut self, pane: Pane, tx: &mut Tx) {
+        let key = pane.key(self).to_owned();
+        tx.open_files(Default::default(), move |s: &mut State, r, _| {
+            if key == pane.key(s) {
                 match r {
-                    Ok(Some(files)) => s.attach(&files, tx),
+                    Ok(Some(files)) => s.attach(pane, &files),
                     Ok(None) => {}
-                    Err(e) => s.drafts.current.error = Some(e.to_string()),
+                    Err(e) => pane.edit(s).error = Some(e.to_string()),
                 }
             }
         })
     }
 }
-pub(super) fn chips(d: &Draft, t: Theme) -> El {
+pub(super) fn chips(d: &Draft, t: Theme, pane: Pane) -> El {
     let mut out = col()
         .key("attachments")
         .gap(5.)
@@ -333,7 +347,7 @@ pub(super) fn chips(d: &Draft, t: Theme) -> El {
                         .center()
                         .label(f.name.clone())
                         .on_press(move |s: &mut State, tx: &mut Tx| {
-                            if let Some(file) = s.drafts.current.files.get(i) {
+                            if let Some(file) = pane.draft(s).files.get(i) {
                                 s.draft_file(
                                     file.name.clone(),
                                     file.bytes.clone(),
@@ -363,7 +377,7 @@ pub(super) fn chips(d: &Draft, t: Theme) -> El {
                         &glyph::Cancel01,
                     )
                     .on_press(move |s: &mut State| {
-                        let d = &mut s.drafts.current;
+                        let d = pane.edit(s);
                         if i < d.files.len() {
                             d.files.remove(i);
                             d.revision += 1

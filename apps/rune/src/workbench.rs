@@ -9,11 +9,13 @@ use serde_json::Value;
 mod canvases;
 mod files;
 mod layout;
+mod side;
 pub use canvases::delete_dialog;
 pub use files::FileEvents;
 pub use files::inline::Patch;
 pub use files::preview::code_line;
 pub use layout::Layout;
+pub use side::side_dialog;
 
 #[derive(Clone, PartialEq)]
 pub enum Page {
@@ -68,6 +70,7 @@ impl Page {
 }
 #[derive(Default)]
 pub struct Panel {
+    sides: side::Sides,
     layouts: layout::Layouts,
     canvas_tabs: Vec<(String, String)>,
     remove_canvas: Option<(String, String)>,
@@ -81,6 +84,9 @@ pub struct Panel {
     revision: u64,
 }
 impl Panel {
+    pub fn side_active(&self) -> bool {
+        self.page == Some(Page::Side)
+    }
     pub fn file_active(&self) -> bool {
         matches!(self.page, Some(Page::Document(..)))
     }
@@ -90,7 +96,11 @@ impl Panel {
                 page.workspace()
                     || matches!(
                         page,
-                        Page::Browser | Page::Canvas(..) | Page::Canvases | Page::Children(_)
+                        Page::Browser
+                            | Page::Canvas(..)
+                            | Page::Canvases
+                            | Page::Children(_)
+                            | Page::Side
                     )
             })
     }
@@ -115,9 +125,8 @@ struct Link {
     target: Target,
 }
 enum Target {
-    Thread(String, crate::Thread),
+    Thread(String, Box<crate::Thread>),
     Page(Page),
-    Side(crate::Thread),
 }
 fn string(v: &Value, k: &str) -> Result<String> {
     v[k].as_str()
@@ -135,18 +144,7 @@ fn read(api: &Api, page: Page, id: String) -> Result<Content> {
         Page::Terminals => unreachable!(),
         Page::Details => unreachable!(),
         Page::Files(_) | Page::Changes | Page::Document(..) => unreachable!(),
-        Page::Side => {
-            let mut entries = vec![];
-            for v in list(api, &format!("/sessions/{id}/side-chats"), &[])? {
-                let thread = thread_info(v)?;
-                entries.push(Link {
-                    name: thread.title.clone(),
-                    note: "›".into(),
-                    target: Target::Side(thread),
-                });
-            }
-            Ok(Content::List(entries))
-        }
+        Page::Side => unreachable!(),
         Page::Canvases => {
             let mut entries = vec![];
             for v in list(api, "/canvases", &[])? {
@@ -269,7 +267,7 @@ impl State {
                     entries.push(Link {
                         name,
                         note,
-                        target: Target::Thread(project, thread),
+                        target: Target::Thread(project, Box::new(thread)),
                     });
                 }
                 if let Some(next) = response["nextCursor"].as_str() {
@@ -297,7 +295,11 @@ impl State {
             self.stream.files.clear();
             self.panel.files.review = Default::default();
         }
-        if matches!(self.panel.page, Some(Page::Children(_))) {
+        if self.panel.side_active() {
+            self.panel.sides = Default::default();
+            self.dismiss_side_controls();
+        }
+        if matches!(self.panel.page, Some(Page::Children(_) | Page::Side)) {
             self.children.hide();
             self.select_stream()
         }
@@ -352,6 +354,10 @@ impl State {
         self.panel.revision += 1;
         self.panel.layouts.select(&page);
         self.panel.page = Some(page.clone());
+        if page == Page::Side {
+            self.load_side_plugin();
+            return self.refresh_sides();
+        }
         if let Page::Children(id) = page {
             self.children.open(id);
             self.select_stream();
@@ -420,41 +426,6 @@ impl State {
             self.show(page)
         }
     }
-    pub fn side(&mut self, thread: crate::Thread) {
-        self.parent = self.thread.replace(thread);
-        self.navigate();
-    }
-    fn create_side(&mut self) {
-        self.ask_side(None)
-    }
-    pub fn ask_side(&mut self, quote: Option<String>) {
-        if self.panel.creating {
-            return;
-        }
-        self.panel.creating = true;
-        let generation = self.generation;
-        let path = format!("/sessions/{}/side-chats", self.drafts.key);
-        self.request(
-            move |api| thread_info(api.post(&path, serde_json::json!({}))?),
-            move |s, res| {
-                s.panel.creating = false;
-                if s.generation != generation || quote.is_none() && s.panel.page != Some(Page::Side)
-                {
-                    return;
-                }
-                match res {
-                    Ok(thread) => {
-                        s.side(thread);
-                        if let Some(text) = quote {
-                            s.side_quote(text)
-                        }
-                    }
-                    Err(e) if quote.is_some() => s.chat.failure = Some(e),
-                    Err(e) => s.panel.data = Some(Err(e)),
-                }
-            },
-        )
-    }
 }
 pub fn rail(s: &State, t: Theme) -> El {
     let mut result = col()
@@ -484,7 +455,7 @@ pub fn rail(s: &State, t: Theme) -> El {
         if s.directory().is_none() {
             continue;
         }
-        if page == Page::Side && s.parent.is_some() {
+        if page == Page::Side && s.chat.info["metadata"]["opencodexSideChat"].is_object() {
             continue;
         }
         let mut button = t
@@ -719,14 +690,13 @@ fn line(s: &State, n: usize, t: Theme) -> El {
                             if let Some(i) =
                                 s.sidebar.projects.iter().position(|p| &p.id == project)
                             {
-                                s.open(i, thread.clone())
+                                s.open(i, thread.as_ref().clone())
                             } else {
                                 s.panel.notice =
                                     Some("Open the project folder to load this thread.".into())
                             }
                         }
                         Target::Page(p) => s.show(p.clone()),
-                        Target::Side(thread) => s.side(thread.clone()),
                     }
                 })
         }
@@ -757,6 +727,9 @@ fn line(s: &State, n: usize, t: Theme) -> El {
 }
 pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
     let page = s.panel.page.as_ref().unwrap();
+    if *page == Page::Side {
+        return side::view(s, t, width, inset);
+    }
     if matches!(page, Page::Children(_)) {
         return crate::chat::children::view(s, t, width, inset);
     }
@@ -850,22 +823,6 @@ pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
             }
         }
         Page::Details => return crate::details::view(s, t).w(width),
-        Page::Side => {
-            out = out.child(
-                t.button("new-side", "New side chat")
-                    .child(label(
-                        if s.panel.creating {
-                            "Creating…"
-                        } else {
-                            "+  New side chat"
-                        },
-                        13.,
-                        500.,
-                        t.ink,
-                    ))
-                    .on_press(State::create_side),
-            )
-        }
         _ => {}
     }
     let (count, height) = match &s.panel.data {

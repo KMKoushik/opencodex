@@ -1,4 +1,5 @@
-//! A second, read-only timeline with its own disclosure state and scroll anchor.
+//! Delegated sessions and side chats share one visible reader and a
+//! single live subscription alongside the main thread.
 use super::*;
 use crate::workbench::Page as PanelPage;
 
@@ -19,7 +20,7 @@ pub(super) fn outcome(info: &Value) -> &'static str {
 
 #[derive(Default)]
 pub struct Children {
-    pub(super) chat: Chat,
+    pub(crate) chat: Chat,
     visible: bool,
     selected: Option<String>,
     items: Vec<Entry>,
@@ -117,16 +118,21 @@ impl State {
         }
         children.chat.loading = true;
         if let Some(id) = children.selected.clone() {
+            let parent = self.panel.side_active().then(|| self.drafts.key.clone());
             let cached = children.chat.cached_prompts();
             self.latest(
                 |s| &s.panel_read,
                 move |api| {
                     let path = format!("/sessions/{id}");
                     let info: Value = api.get(&path, &[])?;
-                    if !info["parentID"].is_string() {
+                    if let Some(parent) = parent {
+                        if info["metadata"]["opencodexSideChat"]["parentID"] != parent {
+                            return Err("This side chat belongs to another chat.".into());
+                        }
+                    } else if !info["parentID"].is_string() {
                         return Err("Not a delegated session.".into());
                     }
-                    let messages = page(api, &id, None, 0, cached)?;
+                    let messages = page(api, &id, None, side_start(&info), cached)?;
                     let active: Value = api.get("/sessions/active", &[])?;
                     let permissions: Vec<Permission> =
                         api.get(&format!("{path}/permissions"), &[])?;
@@ -152,7 +158,7 @@ impl State {
                         c.waiting = waiting;
                         c.pending = pending;
                         c.permission_error = None;
-                        c.form = form;
+                        c.update_form(form);
                         c.replace(messages, info);
                         s.children_loaded(None)
                     }

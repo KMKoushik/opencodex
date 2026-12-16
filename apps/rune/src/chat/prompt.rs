@@ -401,13 +401,13 @@ impl Context {
     pub fn render(&self, body: Option<El>, t: Theme, key: &str, width: f32, scope: Scope) -> El {
         let mut bubble = col().items_end().gap(8.).max_w(width * 0.82).shrink();
         if let Some(id) = &self.side {
-            let url = format!("opencodex://session/{id}");
+            let id = id.clone();
             bubble = bubble.child(
                 t.button(&format!("from-{key}"), "From side chat")
                     .child(symbol(&glyph::BubbleChatQuestion, 13., t.muted))
                     .child(label("From side chat", 12., 400., t.secondary))
                     .on_press(move |s: &mut State| {
-                        s.session_link(&url);
+                        s.open_side(id.clone());
                     }),
             )
         }

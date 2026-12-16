@@ -76,6 +76,11 @@ thread at startup, also useful with `--snap`.
   and undo/redo. `/undo` stages the last turn and restores its text, mentions
   and attachments in the composer. `/redo` restores the conversation; sending
   a replacement prompt instead applies the staged undo.
+- **Side chat** opens a second live transcript beside the main thread. Use
+  `/side [question]` to fork a tab or **Ask in side chat** to append a quote
+  to an idle one. Each tab has its own draft, model, question and approval
+  state. ⌘F searches the focused chat. Side history and `/undo` stop at the
+  fork. Closing the panel keeps the chats; deleting a tab requires confirmation.
 - The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
   tasks plugin; external connections report it as unavailable. Filter by
   project or assignee, press Return to keep adding tasks, drag cards between

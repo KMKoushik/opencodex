@@ -120,11 +120,19 @@ impl State {
             ),
         )
     }
-    pub fn context_label(&self) -> String {
-        self.context().0.map_or_else(
-            || "Context usage unavailable".into(),
-            |f| format!("{:.1}% context used", 100. * f),
-        )
+    pub fn context_label(&self, chat: &crate::chat::Chat) -> String {
+        chat.context
+            .as_ref()
+            .and_then(|(n, m)| {
+                self.chat
+                    .catalog
+                    .capacity(m)
+                    .map(|max| *n as f32 / max as f32)
+            })
+            .map_or_else(
+                || "Context usage unavailable".into(),
+                |f| format!("{:.1}% context used", 100. * f),
+            )
     }
     fn sign_in(&mut self, server: String) {
         if self

@@ -296,7 +296,9 @@ impl State {
             "tab.close" if self.panel.active() => self.close_selected_tab(),
             "terminal.toggle" if self.directory().is_some() => self.toggle_terminal(),
             "find.open"
-                if self.thread.is_some() && !self.panel.active() && self.board.title.is_none() =>
+                if self.thread.is_some()
+                    && (!self.panel.active() || self.panel.side_active())
+                    && self.board.title.is_none() =>
             {
                 self.open_find(tx)
             }

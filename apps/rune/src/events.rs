@@ -235,6 +235,10 @@ impl State {
                     self.children.clear_overlay()
                 }
             }
+            "session.metadata.updated" => {
+                self.refresh_sides();
+                self.invalidate();
+            }
             "session.step.started" => {
                 self.chat.clear_overlay();
                 self.invalidate()
@@ -294,6 +298,7 @@ fn read(
                     s.load_inbox();
                     s.refresh_threads();
                     s.tasks_changed();
+                    s.refresh_sides();
                     s.sync_canvas(None, "reconnect");
                     s.refresh_apps();
                     s.children.invalidate(None);

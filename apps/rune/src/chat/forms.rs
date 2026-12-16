@@ -212,7 +212,7 @@ impl Form {
             .filter_map(|(i, q)| (q.spec["hidden"] != true && self.applies(q)).then_some(i))
             .collect()
     }
-    fn view_field(&self, i: usize, t: Theme) -> El {
+    fn view_field(&self, i: usize, t: Theme, scope: Scope) -> El {
         let f = &self.fields[i];
         let multi = f.kind == "multiselect";
         let mut out = col().w_full().gap(3.).child(
@@ -299,7 +299,7 @@ impl Form {
                 .child(icon)
                 .child(copy)
                 .child(label(&(n + 1).to_string(), 11., 400., t.muted))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.choose_answer(i, n, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.choose_answer(scope, i, n, tx));
             out = out.child(if checked {
                 button.fill(t.selected)
             } else {
@@ -327,19 +327,19 @@ impl Form {
                     .radius(9.)
                     .border(1., t.border)
                     .on_edit(move |s: &mut State| {
-                        &mut s.chat.form.as_mut().unwrap().fields[i].input
+                        &mut scope.get_mut(s).form.as_mut().unwrap().fields[i].input
                     })
                     .on_input_change(move |s: &mut State, _| {
-                        let form = s.chat.form.as_mut().unwrap();
+                        let form = scope.get_mut(s).form.as_mut().unwrap();
                         form.fields[i].update();
                         form.error = None
                     })
-                    .on_submit(|s: &mut State, _| s.answer(false)),
+                    .on_submit(move |s: &mut State, _| s.answer(scope, false)),
             )
         }
         out
     }
-    pub(super) fn view(&self, t: Theme, width: f32) -> El {
+    pub(super) fn view(&self, t: Theme, width: f32, scope: Scope) -> El {
         let pages = self.pages();
         let index = self.page.min(pages.len().saturating_sub(1));
         let topic = pages
@@ -380,8 +380,8 @@ impl Form {
                     .child(spacer())
                     .child(
                         t.icon("collapse-form", "Toggle question", &glyph::ArrowDown01)
-                            .on_press(|s: &mut State| {
-                                let f = s.chat.form.as_mut().unwrap();
+                            .on_press(move |s: &mut State| {
+                                let f = scope.get_mut(s).form.as_mut().unwrap();
                                 f.collapsed = !f.collapsed
                             }),
                     ),
@@ -438,14 +438,14 @@ impl Form {
                         )
                         .child(label("Edit", 12., 400., t.secondary))
                         .on_press(move |s: &mut State| {
-                            let form = s.chat.form.as_mut().unwrap();
+                            let form = scope.get_mut(s).form.as_mut().unwrap();
                             form.review = false;
                             form.page = n
                         }),
                 )
             }
         } else if let Some(i) = pages.get(index) {
-            body = body.child(self.view_field(*i, t))
+            body = body.child(self.view_field(*i, t, scope))
         }
         out = out.child(body);
         if let Some(e) = &self.error {
@@ -459,15 +459,15 @@ impl Form {
             .child(
                 t.button("dismiss", "Dismiss")
                     .child(label("Dismiss", 13., 500., t.secondary))
-                    .on_press(|s: &mut State| s.answer(true)),
+                    .on_press(move |s: &mut State| s.answer(scope, true)),
             )
             .child(spacer());
         if self.review || index > 0 {
             footer = footer.child(
                 t.button("previous-question", "Back")
                     .child(label("Back", 13., 500., t.ink))
-                    .on_press(|s: &mut State| {
-                        let f = s.chat.form.as_mut().unwrap();
+                    .on_press(move |s: &mut State| {
+                        let f = scope.get_mut(s).form.as_mut().unwrap();
                         if f.review {
                             f.review = false
                         } else {
@@ -492,9 +492,24 @@ impl Form {
                     .fill(t.ink)
                     .hover_fill(t.ink)
                     .child(label(title, 13., 500., t.surface))
-                    .on_press(|s: &mut State| s.answer(false)),
+                    .on_press(move |s: &mut State| s.answer(scope, false)),
             ),
         )
+    }
+}
+impl Chat {
+    pub(super) fn update_form(&mut self, next: Option<Form>) {
+        self.form_error = None;
+        if let (Some(old), Some(new)) = (&mut self.form, &next)
+            && old.id == new.id
+        {
+            old.count = new.count
+        } else {
+            self.form = next
+        }
+    }
+    pub fn answering(&self) -> bool {
+        self.form.is_some()
     }
 }
 impl State {
@@ -518,22 +533,13 @@ impl State {
                     .transpose()
             },
             |s, r| match r {
-                Ok(next) => {
-                    s.chat.form_error = None;
-                    if let (Some(old), Some(new)) = (&mut s.chat.form, &next)
-                        && old.id == new.id
-                    {
-                        old.count = new.count
-                    } else {
-                        s.chat.form = next
-                    }
-                }
+                Ok(next) => s.chat.update_form(next),
                 Err(e) => s.chat.form_error = Some(e),
             },
         )
     }
-    fn choose_answer(&mut self, i: usize, n: usize, tx: &mut Tx) {
-        let Some(form) = self.chat.form.as_mut() else {
+    fn choose_answer(&mut self, scope: Scope, i: usize, n: usize, tx: &mut Tx) {
+        let Some(form) = scope.get_mut(self).form.as_mut() else {
             return;
         };
         if form.sending {
@@ -547,12 +553,17 @@ impl State {
         }
     }
     pub fn form_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
-        let Some(f) = &self.chat.form else {
+        let scope = if self.panel.side_active() && self.children.chat.answering() {
+            Scope::Child
+        } else {
+            Scope::Main
+        };
+        let Some(f) = &scope.get(self).form else {
             return false;
         };
         if self.child_reader
             || self.board.title.is_some()
-            || self.panel.active()
+            || self.panel.active() && scope == Scope::Main
             || tx.text_focused()
             || self.confirming_access()
             || f.collapsed
@@ -563,18 +574,19 @@ impl State {
             return false;
         }
         match &e.key {
-            Key::Enter => self.answer(false),
+            Key::Enter => self.answer(scope, false),
             Key::Text(s) if !f.review && s.len() == 1 && matches!(s.as_bytes()[0], b'1'..=b'9') => {
                 if let Some(i) = f.pages().get(f.page) {
-                    self.choose_answer(*i, (s.as_bytes()[0] - b'1') as usize, tx)
+                    self.choose_answer(scope, *i, (s.as_bytes()[0] - b'1') as usize, tx)
                 }
             }
             _ => return false,
         }
         true
     }
-    fn answer(&mut self, dismiss: bool) {
-        let Some(f) = self.chat.form.as_mut() else {
+    fn answer(&mut self, scope: Scope, dismiss: bool) {
+        let session = scope.id(self).to_owned();
+        let Some(f) = scope.get_mut(self).form.as_mut() else {
             return;
         };
         if f.sending {
@@ -610,7 +622,7 @@ impl State {
             .map(|q| (q.key.clone(), q.value.clone()))
             .collect();
         let id = f.id.clone();
-        let path = format!("/sessions/{}/forms/{id}", self.drafts.key);
+        let path = format!("/sessions/{session}/forms/{id}");
         f.sending = true;
         self.request(
             move |api| {
@@ -621,16 +633,21 @@ impl State {
                 }
             },
             move |s, r| {
-                if let Some(f) = &mut s.chat.form
+                if scope.id(s) == session
+                    && let Some(f) = &mut scope.get_mut(s).form
                     && f.id == id
                 {
                     f.sending = false;
                     match r {
                         Err(e) => f.error = Some(e),
                         Ok(_) => {
-                            s.chat.form = None;
-                            s.load_forms();
-                            s.refresh()
+                            scope.get_mut(s).form = None;
+                            if scope == Scope::Child {
+                                s.load_children(false)
+                            } else {
+                                s.load_forms();
+                                s.refresh()
+                            }
                         }
                     }
                 }

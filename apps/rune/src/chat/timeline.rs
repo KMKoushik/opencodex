@@ -631,7 +631,7 @@ impl Find {
             })
             .unwrap_or_default()
     }
-    pub fn view(&self, t: Theme, width: f32) -> El {
+    pub(super) fn view(&self, t: Theme, width: f32, scope: Scope) -> El {
         row()
             .absolute((width - 340.).max(0.), 9.)
             .on_escape(|s: &mut State, _| s.close_find())
@@ -652,12 +652,14 @@ impl Find {
                     .color(t.ink)
                     .w(0.)
                     .grow(1.)
-                    .on_edit(|s: &mut State| &mut s.chat.find.as_mut().unwrap().field)
-                    .on_input_change(|s: &mut State, tx| {
-                        s.chat.project(true);
-                        s.find_step(0, tx)
+                    .on_edit(move |s: &mut State| {
+                        &mut scope.get_mut(s).find.as_mut().unwrap().field
                     })
-                    .on_submit(|s: &mut State, tx| s.find_step(1, tx)),
+                    .on_input_change(move |s: &mut State, tx| {
+                        scope.get_mut(s).project(true);
+                        s.find_step(scope, 0, tx)
+                    })
+                    .on_submit(move |s: &mut State, tx| s.find_step(scope, 1, tx)),
             )
             .child(label(
                 &format!(
@@ -675,11 +677,11 @@ impl Find {
             ))
             .child(
                 t.icon("previous", "Previous match", &glyph::ArrowLeft02)
-                    .on_press(|s: &mut State, tx: &mut Tx| s.find_step(-1, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.find_step(scope, -1, tx)),
             )
             .child(
                 t.icon("next", "Next match", &glyph::ArrowRight02)
-                    .on_press(|s: &mut State, tx: &mut Tx| s.find_step(1, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.find_step(scope, 1, tx)),
             )
             .child(
                 t.icon("close-find", "Close find", &glyph::Cancel01)
@@ -689,24 +691,40 @@ impl Find {
 }
 impl State {
     pub fn open_find(&mut self, tx: &mut Tx) {
-        self.chat.find.get_or_insert_with(Default::default);
+        let scope = if self.panel.side_active()
+            && self.children.id().is_some()
+            && (self.panel.expanded()
+                || tx.focused().and_then(|key| key.strip_prefix("draft-"))
+                    != Some(&self.drafts.key))
+        {
+            Scope::Child
+        } else {
+            Scope::Main
+        };
+        if scope.get(self).find.is_none() {
+            self.close_find();
+            scope.get_mut(self).find = Some(Default::default());
+        }
         tx.focus_when_shown("find", false)
     }
     pub fn finding(&self) -> bool {
-        self.chat.find.is_some()
+        self.chat.find.is_some() || self.children.chat.find.is_some()
     }
     pub fn close_find(&mut self) {
-        self.chat.find = None;
-        self.chat.project(true)
+        for c in [&mut self.chat, &mut self.children.chat] {
+            if c.find.take().is_some() {
+                c.project(true)
+            }
+        }
     }
-    fn find_step(&mut self, step: isize, tx: &mut Tx) {
-        if let Some(f) = &mut self.chat.find
+    fn find_step(&mut self, scope: Scope, step: isize, tx: &mut Tx) {
+        if let Some(f) = &mut scope.get_mut(self).find
             && !f.matches.is_empty()
         {
             f.current = (f.current as isize + step).rem_euclid(f.matches.len() as isize) as usize;
             let i = f.matches[f.current];
-            if let Some(b) = self.chat.block(i) {
-                tx.scroll_center_in(format!("timeline-{}", self.drafts.key), b.key.clone())
+            if let Some(b) = scope.get(self).block(i) {
+                tx.scroll_center_in(format!("timeline-{}", scope.id(self)), b.key.clone())
             }
         }
     }

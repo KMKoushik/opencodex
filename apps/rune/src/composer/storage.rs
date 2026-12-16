@@ -56,7 +56,7 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Persistence {
     writer: Option<(SyncSender<Snapshot>, JoinHandle<()>)>,
-    stamp: (u64, u64),
+    stamp: (u64, u64, u64),
     expanded: bool,
     prefs: Preferences,
     due: Option<Instant>,
@@ -212,9 +212,14 @@ impl State {
             return;
         }
         self.prefs.sidebar_hidden = self.hidden;
-        let stamp = (self.generation, self.drafts.current.revision);
+        let side = self
+            .children
+            .id()
+            .and_then(|id| self.drafts.others.get(id))
+            .map_or(0, |d| d.revision);
+        let stamp = (self.generation, self.drafts.current.revision, side);
         if self.store.stamp.0 == 0 {
-            self.store.stamp = (self.generation, 0)
+            self.store.stamp = (self.generation, 0, 0)
         }
         if stamp != self.store.stamp || self.store.prefs != self.prefs || self.store.dirty {
             self.store.dirty = false;

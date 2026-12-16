@@ -29,39 +29,50 @@ fn restore(api: &Api, session: &str, message: &str, cursor: Option<String>) -> R
 }
 impl State {
     pub fn rewind(&mut self, undo: bool, slash: bool) {
-        let d = &mut self.drafts.current;
+        self.rewind_pane(Pane::Main, undo, slash)
+    }
+    pub(super) fn rewind_pane(&mut self, pane: Pane, undo: bool, slash: bool) {
+        let d = pane.draft(self);
         if d.sending || d.reading {
             return;
         }
-        if self.chat.active {
-            d.error = Some("Stop the current response before undoing or redoing.".into());
+        if pane.chat(self).active {
+            pane.edit(self).error =
+                Some("Stop the current response before undoing or redoing.".into());
             return;
         }
         let target = if undo {
-            let Some((id, cursor)) = self.chat.last_prompt() else {
-                d.error =
-                    Some("No earlier user message is loaded. Load earlier history to undo.".into());
+            let Some((id, cursor)) = pane.chat(self).last_prompt() else {
+                pane.edit(self).error = Some(
+                    if pane == Pane::Side && pane.chat(self).empty() {
+                        "There is nothing to undo in this side chat."
+                    } else {
+                        "No earlier user message is loaded. Load earlier history to undo."
+                    }
+                    .into(),
+                );
                 return;
             };
             if !slash
                 && (!d.editor.text.is_empty() || !d.files.is_empty() || !d.comments.is_empty())
             {
-                d.error =
+                pane.edit(self).error =
                     Some("Save or clear your draft before restoring the previous prompt.".into());
                 return;
             }
             Some((id.to_owned(), cursor.map(str::to_owned)))
         } else {
-            if !self.chat.info["revert"].is_object() {
-                d.error = Some("There is nothing to redo.".into());
+            if !pane.chat(self).info["revert"].is_object() {
+                pane.edit(self).error = Some("There is nothing to redo.".into());
                 return;
             }
             None
         };
+        let d = pane.edit(self);
         let revision = d.revision;
         d.sending = true;
         d.error = None;
-        let key = self.drafts.key.clone();
+        let key = pane.key(self).to_owned();
         let session = key.clone();
         self.request(
             move |api| {
@@ -92,6 +103,8 @@ impl State {
                         if s.drafts.key == key {
                             s.sync_diff_annotations();
                             s.thumbnails();
+                        } else if s.panel.side_active() && s.children.id() == Some(&key) {
+                            s.load_thumbs(Pane::Side)
                         }
                     }
                     Ok(_) => {}
@@ -99,6 +112,8 @@ impl State {
                 if s.drafts.key == key {
                     s.refresh();
                     s.sidebar_due()
+                } else if s.panel.side_active() && s.children.id() == Some(&key) {
+                    s.load_children(false)
                 }
             },
         )
