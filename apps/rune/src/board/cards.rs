@@ -215,15 +215,25 @@ fn meta(s: &State, t: Theme, n: usize, i: usize) -> El {
                 .child(label("Needs a project", 11., 500., t.muted))
         } else {
             let id = item["id"].as_str().unwrap_or_default().to_owned();
+            let directory = item["project"]["directory"].as_str().map(str::to_owned);
+            let starting = s.board.starting.as_ref() == Some(&id);
             meta = meta.child(
                 t.button(&format!("start-{n}"), "Start agent")
+                    .disabled(s.board.starting.is_some())
                     .px(6.)
                     .gap(4.)
                     .h(20.)
                     .fill(purple.alpha(0.08))
                     .child(symbol(&glyph::Play, 11., purple))
-                    .child(label("Start", 11.5, 550., purple))
-                    .on_press(move |s: &mut State| s.task(Write::Start(id.clone()))),
+                    .child(label(
+                        if starting { "Starting…" } else { "Start" },
+                        11.5,
+                        550.,
+                        purple,
+                    ))
+                    .on_press(move |s: &mut State| {
+                        s.task(Write::Start(id.clone(), s.task_input(directory.as_deref())))
+                    }),
             )
         }
     }
@@ -534,7 +544,49 @@ pub(super) fn view(s: &State, t: Theme, space: f32, mut out: El) -> El {
             s.finish_task_edit();
         });
     }
-    out = out.gap(18.).child(header).child(
+    out = out.gap(18.).child(header);
+    let banner = || {
+        row()
+            .w_full()
+            .center_y()
+            .pl(14.)
+            .pr(8.)
+            .py(8.)
+            .gap(12.)
+            .radius(10.)
+            .border(1., t.border)
+    };
+    if b.plugin["state"] == "outdated" {
+        out = out.child(
+            banner()
+                .child(
+                    label(
+                        "A newer version of the Tasks plugin is available.",
+                        13.,
+                        400.,
+                        t.secondary,
+                    )
+                    .w(0.)
+                    .grow(1.)
+                    .wrap(),
+                )
+                .child(
+                    button(t, "install", "Update")
+                        .disabled(b.busy)
+                        .on_press(|s: &mut State| s.task(Write::Install)),
+                ),
+        )
+    }
+    if let Some(message) = &b.action_error {
+        out = out.child(
+            banner().role("alert").child(
+                label(message, 13., 400., t.secondary)
+                    .w_full()
+                    .wrap_anywhere(),
+            ),
+        )
+    }
+    out = out.child(
         row()
             .w_full()
             .h(0.)

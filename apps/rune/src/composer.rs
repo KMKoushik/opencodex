@@ -152,6 +152,13 @@ pub struct Drafts {
     menu: Option<Menu>,
 }
 impl Drafts {
+    pub fn project_model(&self, directory: &str) -> Option<&Model> {
+        self.project_models
+            .iter()
+            .rev()
+            .find(|(dir, _)| dir == directory)
+            .map(|(_, m)| m)
+    }
     pub fn sending(&self) -> bool {
         self.current.sending
     }

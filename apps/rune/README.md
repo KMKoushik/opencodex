@@ -128,8 +128,8 @@ thread at startup, also useful with `--snap`.
   project or assignee, press Return to keep adding tasks, drag cards between
   lists or select a title to edit. Click the board background to save, or press
   Escape to cancel. Changes from agents refresh the open board automatically.
-  Start an agent task in its assigned project
-  and return to the linked chat from its card. Apps opens
+  Starting an agent from a card or canvas uses the last model and thinking
+  level chosen for the task's project. Return to the linked chat from its card. Apps opens
   interactive views, run history, linked chats, code and settings. Choose
   an icon or override the model inherited from the creating chat.
   Session details are in the title bar, with subagents,

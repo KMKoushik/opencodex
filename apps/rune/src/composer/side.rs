@@ -39,14 +39,7 @@ impl Pane {
             .model
             .as_ref()
             .or(self.chat(s).model.as_ref())
-            .or_else(|| {
-                s.drafts
-                    .project_models
-                    .iter()
-                    .rev()
-                    .find(|(dir, _)| Some(dir.as_str()) == s.directory())
-                    .map(|(_, m)| m)
-            })
+            .or_else(|| s.drafts.project_model(s.directory()?))
             .or(s.chat.catalog.default.as_ref())
     }
     pub(super) fn choice(self, s: &State) -> Option<&Choice> {

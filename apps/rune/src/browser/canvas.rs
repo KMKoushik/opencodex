@@ -17,17 +17,37 @@ const MAX_MESSAGE: usize = 2 * 1024 * 1024 + 4096;
 const PORT: &str = r#"
 (()=>{
  const receive=window.postMessage.bind(window),send=window.ipc.postMessage.bind(window.ipc);
- const pending=new Map();
- const flush=()=>{for(const value of pending.values())send(value);pending.clear()};
- Object.defineProperty(window,'__ocReceive',{value:message=>receive({...message,channel:'opencodex-canvas'},'*')});
+ // At most one write per key may cross the bridge until its CAS completes.
+ // An edit queued behind a conflict was made against the losing revision.
+ const busy=new Map(),limit=2*1024*1024+4096,encoder=new TextEncoder();
+ Object.defineProperty(window,'__ocReceive',{value:message=>{
+   if(message.type==='write-result'){
+     const next=busy.get(message.key);
+     if(next&&!message.conflict){
+       busy.set(message.key,null);
+       send(next);
+       return;
+     }else busy.delete(message.key);
+     if(message.rollback)receive({...message.rollback,channel:'opencodex-canvas'},'*');
+     return;
+   }
+   receive({...message,channel:'opencodex-canvas'},'*');
+ }});
  window.postMessage=(message,...args)=>{
    if(message?.channel!=='opencodex-canvas')return receive(message,...args);
    if(message.type==='set'){
-     if(!pending.size)queueMicrotask(flush);
-     pending.set(message.key,JSON.stringify(message));
+     const key=message.key;
+     if(typeof key!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key))throw Error('Invalid canvas data key');
+     const raw=JSON.stringify(message);
+     if(raw.length>limit||raw.length>limit/3&&encoder.encode(raw).length>limit)throw Error('Canvas value is too large');
+     if(busy.has(key))busy.set(key,raw);
+     else{
+       if(busy.size>=16)throw Error('Too many pending canvas writes');
+       busy.set(key,null);
+       send(raw);
+     }
      return;
    }
-   flush();
    send(JSON.stringify(message));
  };
 })();
@@ -46,7 +66,11 @@ enum Output {
     Reload,
     Open(Value),
     Annotation(u64, Value),
-    Call(u64, String, Value),
+    Call(u64, Call),
+}
+enum Call {
+    Function(String, Value),
+    StartTask(String, Option<String>),
 }
 pub struct Canvas {
     pub id: String,
@@ -71,6 +95,7 @@ struct Worker {
     scroll: f64,
     review: Option<u64>,
     watching: bool,
+    projects: std::collections::HashMap<String, String>,
     ready: bool,
     running: Value,
 }
@@ -118,6 +143,7 @@ pub fn canvas(api: &Api, id: &str) -> Result<Canvas> {
                 scroll: 0.,
                 review: None,
                 watching: false,
+                projects: Default::default(),
                 ready: false,
                 running: json!([]),
             },
@@ -321,6 +347,7 @@ impl Worker {
                 self.scroll = m["scroll"].as_f64().unwrap_or_default();
                 self.review = None;
                 self.watching = false;
+                self.projects.clear();
                 emit(Output::Reload)
             }
             "error" => {
@@ -350,14 +377,23 @@ impl Worker {
                     .ok_or("Invalid canvas data key")?;
                 let path = format!("{}/data/{key}", self.base);
                 let body = json!({"value":m["value"],"rev":self.values[key]["rev"]});
+                let mut ack = json!({"type":"write-result","key":key});
                 match self.api.write_canvas(&path, body) {
                     Ok((true, v)) => self.values[key] = json!({"value":m["value"],"rev":v["rev"]}),
-                    Ok((false, v)) => self.adopt(key, v, emit),
+                    Ok((false, v)) => {
+                        ack["conflict"] = Value::Bool(true);
+                        self.adopt(key, v, emit)
+                    }
                     Err(e) => {
-                        self.adopt(key, self.values[key].clone(), emit);
-                        return Err(e);
+                        let mut rollback = json!({"type":"data","key":key});
+                        if !self.values[key]["rev"].is_null() {
+                            rollback["value"] = self.values[key]["value"].clone()
+                        }
+                        ack["rollback"] = rollback;
+                        emit(Output::Failed(e))
                     }
                 }
+                post(ack, emit);
             }
             "call" => {
                 let call = m["call"].as_u64().ok_or("Missing call number")?;
@@ -367,8 +403,7 @@ impl Worker {
                 };
                 emit(Output::Call(
                     call,
-                    format!("{}/functions/{name}", self.base),
-                    m["args"].take(),
+                    Call::Function(format!("{}/functions/{name}", self.base), m["args"].take()),
                 ))
             }
             "tasks-watch" => {
@@ -377,6 +412,15 @@ impl Worker {
             }
             "task" => {
                 let call = m["call"].as_u64().ok_or("Missing task call number")?;
+                if m["op"] == "start"
+                    && let Some(id) = m["id"].as_str().filter(|id| valid(id))
+                {
+                    emit(Output::Call(
+                        call,
+                        Call::StartTask(id.to_owned(), self.projects.get(id).cloned()),
+                    ));
+                    return Ok(());
+                }
                 post(reply(call, self.task(&m)), emit);
                 if self.watching {
                     self.tasks(emit)
@@ -396,16 +440,29 @@ impl Worker {
             .ok_or("Invalid task ID")?;
         let path = format!("/tasks/{id}");
         match m["op"].as_str() {
-            Some("start") => self.api.post(&format!("{path}/start"), json!({})),
             Some("remove") => self.api.delete(&path),
             Some("update") => self.api.patch(&path, m["input"].clone()),
             _ => Err("Invalid task operation".into()),
         }
     }
-    fn tasks(&self, emit: &impl Fn(Output)) {
+    fn tasks(&mut self, emit: &impl Fn(Output)) {
         post(
             match self.api.get::<Value>("/tasks", &[]) {
-                Ok(tasks) => json!({"type":"tasks","tasks":tasks}),
+                Ok(tasks) => {
+                    // Use only directories returned by the gateway, never page-supplied paths.
+                    self.projects = tasks
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|task| {
+                            Some((
+                                task["id"].as_str()?.to_owned(),
+                                task["project"]["directory"].as_str()?.to_owned(),
+                            ))
+                        })
+                        .collect();
+                    json!({"type":"tasks","tasks":tasks})
+                }
                 Err(error) => json!({"type":"tasks","error":error}),
             },
             emit,
@@ -560,7 +617,7 @@ impl State {
                         self.session_link(&format!("opencodex://session/{session}"));
                     }
                 }
-                Output::Call(call, path, args) => {
+                Output::Call(call, request) => {
                     if c.calls >= 8 {
                         c.enqueue(Command::Post(reply(
                             call,
@@ -571,12 +628,27 @@ impl State {
                     c.calls += 1;
                     let realm = c.realm;
                     let owner = Arc::downgrade(&b.updates);
+                    let (path, body, starting) = match request {
+                        Call::StartTask(id, dir) => (
+                            format!("/tasks/{id}/start"),
+                            self.task_input(dir.as_deref()),
+                            true,
+                        ),
+                        Call::Function(path, args) => (path, json!({"args":args}), false),
+                    };
                     self.request(
                         move |api| {
-                            api.canvas_call(&path, json!({"args":args}))
-                                .map(|mut v| v["value"].take())
+                            if starting {
+                                api.post(&path, body)
+                            } else {
+                                api.canvas_call(&path, body).map(|mut v| v["value"].take())
+                            }
                         },
                         move |s, result| {
+                            if starting {
+                                s.sidebar_due();
+                                s.tasks_changed()
+                            }
                             if let Some(b) = &mut s.browser
                                 && owner.ptr_eq(&Arc::downgrade(&b.updates))
                                 && let Some(c) = &mut b.canvas
@@ -585,8 +657,8 @@ impl State {
                                 if c.realm == realm {
                                     c.enqueue(Command::Post(reply(call, result)))
                                 }
-                                if s.headless {
-                                    c.invalidate(DATA | RUNNING | TASKS)
+                                if s.headless && !starting {
+                                    c.invalidate(DATA | RUNNING)
                                 }
                             }
                         },

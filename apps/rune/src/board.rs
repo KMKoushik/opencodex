@@ -11,6 +11,9 @@ pub struct Board {
     read: rune::Latest<crate::Update>,
     ready: bool,
     busy: bool,
+    starting: Option<String>,
+    owner: std::sync::Arc<()>,
+    action_error: Option<String>,
     error: Option<String>,
     plugin: Value,
     items: Vec<Value>,
@@ -89,9 +92,14 @@ enum Write {
     Create(Value),
     Change(String, Value),
     Delete(String),
-    Start(String),
+    Start(String, Value),
 }
 impl State {
+    pub fn task_input(&self, directory: Option<&str>) -> Value {
+        directory
+            .and_then(|dir| self.drafts.project_model(dir))
+            .map_or_else(|| json!({}), |model| json!({"model":model}))
+    }
     pub fn task_key(&mut self, e: &rune::KeyEvent) -> bool {
         if self.board.title != Some("Tasks") {
             return false;
@@ -148,6 +156,7 @@ impl State {
         false
     }
     pub fn tasks_changed(&mut self) {
+        self.sync_canvas(None, "tasks");
         if self.board.title == Some("Tasks") {
             self.board
                 .invalidated
@@ -224,6 +233,7 @@ impl State {
             return;
         }
         self.board.busy = true;
+        self.board.action_error = None;
         self.board.menu = None;
         let create = matches!(op, Write::Create(_));
         let edit = self
@@ -245,20 +255,29 @@ impl State {
                     e.agent,
                 )
             });
-        let launch = matches!(op, Write::Start(_));
+        let owner = self.board.owner.clone();
+        if let Write::Start(id, _) = &op {
+            self.board.starting = Some(id.clone());
+            self.board.version += 1;
+        }
         self.request(
             move |api| match op {
                 Write::Install => api.put("/tasks/plugin", json!({})),
                 Write::Create(body) => api.post("/tasks", body),
                 Write::Change(id, body) => api.patch(&format!("/tasks/{id}"), body),
                 Write::Delete(id) => api.delete(&format!("/tasks/{id}")),
-                Write::Start(id) => api.post(&format!("/tasks/{id}/start"), json!({})),
+                Write::Start(id, input) => api.post(&format!("/tasks/{id}/start"), input),
             },
             move |s, result| {
-                if s.board.title != Some("Tasks") {
+                if !std::sync::Arc::ptr_eq(&owner, &s.board.owner) {
                     return;
                 }
                 s.board.busy = false;
+                let launch = s.board.starting.take().is_some();
+                if launch {
+                    s.board.version += 1;
+                    s.sidebar_due();
+                }
                 match result {
                     Ok(mut v) if launch => s.open_session(v["session"].take()),
                     Ok(_) => {
@@ -280,7 +299,13 @@ impl State {
                         s.board.checks = 0;
                         s.load_tasks()
                     }
-                    Err(e) => s.board.error = Some(e),
+                    Err(e) => {
+                        s.board.action_error = Some(e);
+                        // A failed prompt may already have linked the newly created chat.
+                        if launch {
+                            s.load_tasks()
+                        }
+                    }
                 }
             },
         )
@@ -292,12 +317,12 @@ impl State {
             .iter()
             .position(|p| session["projectID"] == p.id)
         else {
-            self.board.error = Some("Open the task project first".into());
+            self.board.action_error = Some("Open the task project first".into());
             return;
         };
         match crate::composer::thread_info(session) {
             Ok(t) => self.open(i, t),
-            Err(e) => self.board.error = Some(e),
+            Err(e) => self.board.action_error = Some(e),
         }
     }
     fn edit_task(&mut self, n: Option<usize>, bucket: usize, tx: &mut rune::Tx) {
@@ -360,7 +385,7 @@ impl State {
         }
         if e.title.text.encode_utf16().count() > 500 || e.notes.text.encode_utf16().count() > 10_000
         {
-            self.board.error =
+            self.board.action_error =
                 Some("Use at most 500 characters for the title and 10,000 for notes.".into());
             return;
         }
@@ -555,7 +580,11 @@ pub fn view(s: &State, t: Theme, space: f32) -> El {
         ] {
             setup = setup.child(label(line, 14., 400., t.secondary))
         }
-        if let Some(msg) = b.plugin["message"].as_str() {
+        if let Some(msg) = b
+            .action_error
+            .as_deref()
+            .or_else(|| b.plugin["message"].as_str())
+        {
             setup = setup.child(
                 rune::text(msg.to_owned())
                     .color(t.error)
@@ -587,11 +616,6 @@ pub fn view(s: &State, t: Theme, space: f32) -> El {
             )
         }
         return out.child(setup);
-    }
-    if plugin == "outdated" {
-        out = out.child(
-            button(t, "install", "Update plugin").on_press(|s: &mut State| s.task(Write::Install)),
-        )
     }
     cards::view(s, t, space, out)
 }
