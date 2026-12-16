@@ -149,6 +149,33 @@ impl Api {
                 .send_json(body),
         )
     }
+    pub fn write_canvas(&self, path: &str, body: Value) -> Result<(bool, Value)> {
+        let mut res = self
+            .agent
+            .put(format!("{}/api{path}", self.origin))
+            .send_json(body)
+            .map_err(|e| e.to_string())?;
+        if res.status().as_u16() == 409 {
+            return res
+                .body_mut()
+                .with_config()
+                .limit(3 * 1024 * 1024)
+                .read_json()
+                .map(|value| (false, value))
+                .map_err(|e| e.to_string());
+        }
+        decode(Ok(res)).map(|value| (true, value))
+    }
+    pub fn canvas_call(&self, path: &str, body: Value) -> Result<Value> {
+        decode(
+            self.agent
+                .post(format!("{}/api{path}", self.origin))
+                .config()
+                .timeout_global(None)
+                .build()
+                .send_json(body),
+        )
+    }
     pub fn delete(&self, path: &str) -> Result<Value> {
         decode(
             self.agent

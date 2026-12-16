@@ -112,14 +112,16 @@ impl Browser {
                 .collect(),
         }
     }
-    fn cancel(&mut self) {
+    pub(super) fn cancel(&mut self) {
         if self.annotating {
             self.annotating = false;
             let mut update = self.updates.lock().unwrap();
             self.review_id += 1;
             update.comment = None;
             drop(update);
-            if let Some(web) = &self.web {
+            if let Some(canvas) = &self.canvas {
+                canvas.end("cancel");
+            } else if let Some(web) = &self.web {
                 opencodex_webkit::isolated(
                     web,
                     "globalThis.__opencodexAnnotation?.cancel()",
@@ -179,7 +181,7 @@ impl Browser {
             .map(|e| e.to_string());
         self.url = url;
     }
-    fn annotate(&mut self, wake: rune::Waker) {
+    pub fn annotate(&mut self, wake: rune::Waker) {
         if self.annotating {
             return self.cancel();
         }
@@ -191,6 +193,10 @@ impl Browser {
         );
         self.annotating = true;
         self.review_id += 1;
+        if let Some(canvas) = &self.canvas {
+            canvas.start(self.review_id, theme);
+            return;
+        }
         let id = self.review_id;
         let updates = self.updates.clone();
         opencodex_webkit::isolated(web, &script, move |value| {
@@ -280,6 +286,12 @@ impl State {
             return false;
         };
         let mut changed = b.poll(tx, self.wake.clone());
+        if b.canvas.is_some() {
+            changed |= self.poll_canvas(tx)
+        }
+        let Some(b) = &mut self.browser else {
+            return true;
+        };
         let mut pending = std::mem::take(&mut *b.updates.lock().unwrap());
         if let Some(bytes) = pending.frame
             && let Some((w, h, rgba)) = rune::image::png_rgba_bytes(&bytes)
@@ -334,7 +346,9 @@ impl State {
             && id == b.review_id
         {
             b.annotating = false;
-            if let Some(web) = &b.web {
+            if let Some(canvas) = &b.canvas {
+                canvas.end("close")
+            } else if let Some(web) = &b.web {
                 opencodex_webkit::isolated(
                     web,
                     "globalThis.__opencodexAnnotation?.close()",
@@ -365,6 +379,9 @@ impl State {
             return;
         };
         let mut lines = vec![];
+        if let Some(c) = self.browser.as_ref().and_then(|b| b.canvas.as_ref()) {
+            lines.push(format!("canvas folder: {}", c.path))
+        }
         for element in a["elements"].as_array().into_iter().flatten().take(20) {
             let field = |key: &str| element[key].as_str().unwrap_or_default();
             lines.push(format!(

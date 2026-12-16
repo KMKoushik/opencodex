@@ -62,7 +62,7 @@
 ││   │ Rune + Ghostty VT; workspace.json: drafts, prefs, tabs        │      │            ┌──── OPENCODE SQLITE ─────┐
 │└───┤ Node /api; PTY via WS; SSE → UI + macOS notifications         │      │            │                          │
 │    │ Pipe EOF → child exits; attached gateway stays running        │      └───────────▶│  Read-only local search  │
-└───▶│ HTTP(S) tabs → draft marks; sandboxed canvas preview          │                   │  + active usage sign-ins │
+└───▶│ HTTP(S) tabs → draft marks; canvas frame ↔ /api worker        │                   │  + active usage sign-ins │
      └───────────────────────────────────────────────────────────────┘                   └──────────────────────────┘
 
 

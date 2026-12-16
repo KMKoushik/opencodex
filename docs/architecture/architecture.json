@@ -116,7 +116,7 @@
         "Rune + Ghostty VT; workspace.json: drafts, prefs, tabs",
         "Node /api; PTY via WS; SSE → UI + macOS notifications",
         "Pipe EOF → child exits; attached gateway stays running",
-        "HTTP(S) tabs → draft marks; sandboxed canvas preview"
+        "HTTP(S) tabs → draft marks; canvas frame ↔ /api worker"
       ]
     },
     {

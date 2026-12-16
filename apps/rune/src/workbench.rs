@@ -6,7 +6,9 @@ use crate::{
 };
 use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, icon, row, text};
 use serde_json::Value;
+mod canvases;
 mod files;
+pub use canvases::delete_dialog;
 
 #[derive(Clone, PartialEq)]
 pub enum Page {
@@ -62,6 +64,9 @@ impl Page {
 }
 #[derive(Default)]
 pub struct Panel {
+    canvas_tabs: Vec<(String, String)>,
+    remove_canvas: Option<(String, String)>,
+    deleting: bool,
     pub files: files::Workspace,
     query: rune::TextEdit,
     notice: Option<String>,
@@ -77,7 +82,8 @@ impl Panel {
     pub fn expanded(&self) -> bool {
         self.files.expanded_panel
             && self.page.as_ref().is_some_and(|page| {
-                page.workspace() || matches!(page, Page::Browser | Page::Canvas(..))
+                page.workspace()
+                    || matches!(page, Page::Browser | Page::Canvas(..) | Page::Canvases)
             })
     }
     pub fn popup(&self) -> bool {
@@ -167,7 +173,15 @@ fn read(api: &Api, page: Page, id: String) -> Result<Content> {
                 entries.push(Link {
                     target: Target::Page(Page::Canvas(string(&v, "id")?, name.clone())),
                     name,
-                    note: "Preview  ›".into(),
+                    note: v["updated"]
+                        .as_i64()
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|date| {
+                            date.with_timezone(&chrono::Local)
+                                .format("%-d %b, %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default(),
                 });
             }
             Ok(Content::List(entries))
@@ -295,6 +309,7 @@ impl State {
         )
     }
     pub fn close_panel(&mut self) {
+        self.panel.remove_canvas = None;
         self.panel.files.video_full = false;
         self.panel.files.read.cancel();
         if self.panel.details() {
@@ -313,6 +328,7 @@ impl State {
                 (&self.panel.page, &page),
                 (Some(Page::Document(_, false)), Page::Files(_))
                     | (Some(Page::Document(_, true)), Page::Changes)
+                    | (Some(Page::Canvas(..)), Page::Canvases)
             )
         {
             self.close_panel()
@@ -359,12 +375,27 @@ impl State {
             self.restore_browser();
             return;
         }
-        if let Page::Canvas(id, _) = page {
+        if let Page::Canvas(id, title) = page {
+            let tabs = &mut self.panel.canvas_tabs;
+            if !tabs.iter().any(|(key, _)| key == &id) {
+                if tabs.len() >= 12 {
+                    tabs.remove(0);
+                }
+                tabs.push((id.clone(), title))
+            }
             self.latest(
                 |s| &s.panel_read,
                 move |api| crate::browser::canvas(api, &id),
                 |s, result| match result {
                     Ok(content) => {
+                        if let Some((_, label)) = s
+                            .panel
+                            .canvas_tabs
+                            .iter_mut()
+                            .find(|(id, _)| id == &content.id)
+                        {
+                            label.clone_from(&content.title)
+                        }
                         s.browser = Some(crate::browser::Browser::new(s.headless, Some(content)))
                     }
                     Err(e) => s.panel.data = Some(Err(e)),
@@ -457,7 +488,10 @@ pub fn rail(s: &State, t: Theme) -> El {
             .size(36., 36.)
             .px(0.)
             .center();
-        if Some(&page) == s.panel.page.as_ref() || page == Page::Terminals && s.terminal.visible {
+        if Some(&page) == s.panel.page.as_ref()
+            || page == Page::Terminals && s.terminal.visible
+            || page == Page::Canvases && matches!(s.panel.page, Some(Page::Canvas(..)))
+        {
             button = button.fill(t.selected)
         }
         result = result.child(
@@ -727,19 +761,14 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
     if *page == Page::Browser {
         return crate::browser::panel(s, t, width);
     }
+    if matches!(page, Page::Canvases | Page::Canvas(..)) {
+        return canvases::view(s, t, width);
+    }
     let mut bar = row().w_full().h(40.).gap(6.).center_y();
     if let Some(back) = page.back() {
         bar = bar.child(action(t, "back", "‹ Back", back))
     }
     bar = bar.child(label(page.title(), 14., 600., t.ink).grow(1.));
-    if let Page::Canvas(id, name) = page {
-        bar = bar.child(action(
-            t,
-            "source",
-            "Source",
-            Page::Source(id.clone(), name.clone()),
-        ));
-    }
     if !matches!(page, Page::Browser | Page::Search(..) | Page::Project) {
         bar = bar.child(action(t, "reload", "Refresh", page.clone()))
     }
@@ -808,9 +837,6 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
             if let Some(notice) = &s.panel.notice {
                 out = out.child(label(notice, 12., 450., t.muted).wrap().pb(6.))
             }
-        }
-        Page::Browser | Page::Canvas(..) if s.browser.is_some() => {
-            return out.child(crate::browser::view(s, t));
         }
         Page::Details => return crate::details::view(s, t).w(width),
         Page::Side => {

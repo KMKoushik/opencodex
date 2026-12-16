@@ -607,6 +607,15 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
     if s.session_link(url) {
         return;
     }
+    if let Some(id) = url.strip_prefix("canvas:").filter(|id| {
+        !id.is_empty()
+            && id.len() <= 68
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        return s.show(crate::workbench::Page::Canvas(id.into(), "Canvas".into()));
+    }
     if crate::browser::local(url) {
         return s.browse(url);
     }

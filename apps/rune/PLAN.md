@@ -38,9 +38,9 @@ No OpenCode desktop crate dependencies.
    signed bundles and update feed before considering a release.
 
 The development implementation uses ephemeral WebKit child views for the browser
-and read-only canvas previews, rather than bundling CEF. The existing gateway's
-opaque-origin frame runs the canvas with a single snapshot, following the iOS
-host pattern. See [README.md](README.md) for the current scope.
+and interactive canvases, rather than bundling CEF. The gateway's opaque-origin
+frame runs each canvas; a dedicated worker relays the existing canvas protocol.
+See [README.md](README.md) for the current scope.
 
 ## Gates
 

@@ -12,71 +12,18 @@ use std::{
     time::Duration,
 };
 use wry::{Rect, WebView, WebViewBuilder, dpi::LogicalSize};
+mod canvas;
 mod tabs;
+pub use canvas::{Canvas, canvas};
 pub use tabs::{Layout, Pages, local, panel};
 
-pub struct Canvas {
-    frame: String,
-    html: String,
-    values: serde_json::Map<String, Value>,
-}
-pub fn canvas(api: &Api, id: &str) -> Result<Canvas> {
-    let source: Value = api.get(&format!("/canvases/{id}"), &[])?;
-    let data: Value = api.get(&format!("/canvases/{id}/data"), &[])?;
-    for response in [&source, &data] {
-        if let Some(e) = response["errors"].as_array().and_then(|v| v.first()) {
-            return Err(e.as_str().unwrap_or("Canvas failed to load").into());
-        }
-    }
-    let html = source["html"].as_str().ok_or("No canvas HTML")?.into();
-    let values = data["values"]
-        .as_object()
-        .ok_or("Missing canvas data")?
-        .iter()
-        .map(|(key, item)| (key.clone(), item["value"].clone()))
-        .collect();
-    Ok(Canvas {
-        frame: format!("{}/api/canvas-runtime/frame.html", api.origin),
-        html,
-        values,
-    })
-}
-impl Canvas {
-    // As on iOS, the gateway's CSP-sandboxed frame is the top-level page.
-    // Give that exact document its snapshot once. No write or server capability.
-    fn script(&self, dark: bool) -> String {
-        let vars = if dark {
-            json!({"--text":"#ededf0","--surface":"#1a1a1d","--elevated":"#242427","--text-secondary":"#b0b0b3","--border":"#3b3b40","--accent":"#82b4ff"})
-        } else {
-            json!({"--text":"#18181a","--surface":"#f9f9f8","--elevated":"#fafaf9","--text-secondary":"#48484a","--border":"#dededd","--accent":"#2468b3"})
-        };
-        let msg = json!({"channel":"opencodex-canvas","type":"init","html":self.html,"data":self.values,
-            "theme":{"scheme":if dark{"dark"}else{"light"},"vars":vars},"running":[],"scroll":0,
-            "tasks":{"error":"Read-only preview"}});
-        format!(
-            r#"(() => {{
-            if (location.href !== {}) return;
-            let init = {msg};
-            addEventListener('message', e => {{
-                if (e.source !== window || e.data?.channel !== 'opencodex-canvas') return;
-                if (e.data.type === 'ready' && init) {{
-                    window.postMessage(init, '*'); init = null;
-                }} else if (e.data.type === 'call') {{
-                    window.postMessage({{channel:e.data.channel,type:'result',call:e.data.call,error:'Read-only preview'}}, '*');
-                }}
-            }});
-        }})()"#,
-            json!(self.frame)
-        )
-    }
-}
 #[derive(Default)]
 pub struct Browser {
     tabs: tabs::Tabs,
     url: String,
     title: String,
     updates: Arc<Mutex<tabs::Pending>>,
-    annotating: bool,
+    pub annotating: bool,
     loading: bool,
     web: Option<WebView>,
     host: Option<NativeView>,
@@ -102,25 +49,27 @@ fn allowed(input: &str) -> bool {
 impl Browser {
     pub fn new(headless: bool, canvas: Option<Canvas>) -> Self {
         Self {
+            url: canvas
+                .as_ref()
+                .map_or_else(String::new, |c| format!("canvas:{}", c.id)),
+            title: canvas
+                .as_ref()
+                .map_or_else(String::new, |c| c.title.clone()),
             canvas,
             host: (!headless).then(NativeView::new),
             snap: headless && std::env::var("OPENCODEX_RUNE_WEBKIT_SNAP").as_deref() == Ok("1"),
             ..Self::default()
         }
     }
-    fn build(&self, wake: rune::Waker) -> wry::Result<WebView> {
+    fn build(&mut self, wake: rune::Waker) -> wry::Result<WebView> {
         let mut builder = WebViewBuilder::new()
             .with_focused(false)
             .with_bounds(self.bounds.unwrap())
             .with_incognito(true)
             .with_download_started_handler(|_, _| false)
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
-        builder = if let Some(canvas) = &self.canvas {
-            let frame = canvas.frame.clone();
-            builder
-                .with_navigation_handler(move |u| u == frame)
-                .with_initialization_script(canvas.script(self.dark))
-                .with_url(&canvas.frame)
+        builder = if let Some(canvas) = &mut self.canvas {
+            canvas.builder(builder, wake)
         } else {
             let updates = self.updates.clone();
             let titles = self.updates.clone();
@@ -200,8 +149,6 @@ pub fn view(s: &State, t: Theme) -> El {
         if b.url.is_empty() {
             return out.child(tabs::empty(b, t));
         }
-    } else {
-        out = out.child(label("Read-only preview", 12., 450., t.muted))
     }
     if let Some(e) = &b.error {
         out = out.child(label(e, 13., 450., t.error).wrap())
@@ -234,6 +181,9 @@ pub fn view(s: &State, t: Theme) -> El {
             };
             b.bounds = Some(rect);
             b.dark = dark;
+            if let Some(canvas) = &mut b.canvas {
+                canvas.theme(t)
+            }
             if let Some(web) = &b.web {
                 if let Err(e) = web.set_bounds(rect) {
                     b.error = Some(e.to_string())

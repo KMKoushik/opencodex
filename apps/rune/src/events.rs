@@ -267,10 +267,22 @@ fn read(
                     s.load_permissions();
                     s.load_inbox();
                     s.refresh_threads();
+                    s.sync_canvas(None, "reconnect");
                 }
                 s.invalidate()
             }),
             "unavailable" => return true,
+            "canvas" => {
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(body) else {
+                    continue;
+                };
+                let Some(id) = event["id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                Box::new(move |s| {
+                    s.sync_canvas(Some(&id), event["type"].as_str().unwrap_or_default())
+                })
+            }
             "opencode" => {
                 let Ok(mut event) = serde_json::from_str::<Event>(body) else {
                     continue;

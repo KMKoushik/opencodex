@@ -273,6 +273,7 @@ impl State {
         self.link_read.cancel();
         self.board = Default::default();
         self.close_panel();
+        self.reset_canvas_tabs();
         self.generation += 1;
         self.snapshot.cancel();
         self.models.cancel();
@@ -610,6 +611,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
+    if let Some(dialog) = workbench::delete_dialog(s, t) {
+        return root.child(dialog);
+    }
     let root = composer::checkout::overlay(s, t, root);
     sidebar::overlay(s, t, cx, composer::review::overlay(s, t, cx, root))
 }
@@ -624,6 +628,9 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if s.canvas_key(e, tx) {
+            return true;
+        }
         if s.sidebar_key(e, tx) {
             return true;
         }

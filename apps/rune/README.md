@@ -92,7 +92,10 @@ thread at startup, also useful with `--snap`.
   Each thread keeps up to 12 tabs. Recent views retain navigation history;
   the workspace file stores URLs and the selected tab, not cookies. Comment
   on a page to mark elements or regions and attach them to the next prompt.
-  Canvas previews use saved data. For scripted `--snap` runs, opt in with
+  Open a canvas tab to interact with its saved data, run app functions, use
+  the task board where enabled, comment, or inspect its source. Canvas writes
+  include the last known revision and conflicts adopt the gateway value.
+  For scripted `--snap` runs, opt in with
   `OPENCODEX_RUNE_WEBKIT_SNAP=1` to include WebKit page content. This runs the
   page in a never-shown host and reads only its view through WebKit.
 - Settings opens a full-page navigation view. ⌘/ shows the shortcuts generated
