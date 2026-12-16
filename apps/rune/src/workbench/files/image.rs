@@ -193,7 +193,8 @@ impl Photo {
                 );
                 true
             });
-        let target = Comment::file(&s.panel.files.directory, path, None);
+        let (base, relative) = super::target(&s.panel.files.directory, path);
+        let target = Comment::file(base, relative, None);
         let mut image = el()
             .absolute((vw - w) / 2., (vh - h) / 2.)
             .size(w, h)

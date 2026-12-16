@@ -20,6 +20,29 @@ pub(super) use preview::Document;
 // wakes the UI for the first relevant one in each batch.
 const TREE: u8 = 1;
 const DOCUMENT: u8 = 2;
+// Only explicit links may select a different directory. Listings and diffs
+// must not supply absolute tab identities.
+fn listed_path(item: &Value, key: &str) -> Result<String> {
+    let path = string(item, key)?;
+    if path.is_empty()
+        || !std::path::Path::new(&path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Invalid workspace entry.".into());
+    }
+    Ok(path)
+}
+// Normal tabs use project-relative keys. A link outside that root keeps its
+// absolute identity but the gateway always gets a directory and relative path.
+pub(super) fn target<'a>(root: &'a str, key: &'a str) -> (&'a str, &'a str) {
+    if key.starts_with('/')
+        && let Some((parent, name)) = key.rsplit_once('/')
+    {
+        return (if parent.is_empty() { "/" } else { parent }, name);
+    }
+    (root, key)
+}
 #[derive(Default)]
 pub struct FileEvents {
     active: RwLock<Option<(String, Option<String>)>>,
@@ -36,19 +59,19 @@ impl FileEvents {
         let Some((dir, path)) = active.as_ref() else {
             return false;
         };
-        if directory.is_some_and(|d| d != dir) {
-            return false;
-        }
+        let tree = directory.is_none_or(|d| d == dir);
         let document = path.as_ref().is_some_and(|p| {
+            let (base, relative) = target(dir, p);
+            if directory.is_some_and(|d| d != base) {
+                return false;
+            }
             file.is_none_or(|name| {
                 let name = std::path::Path::new(name);
-                name.strip_prefix(dir).unwrap_or(name) == std::path::Path::new(p)
+                name.strip_prefix(base).unwrap_or(name) == std::path::Path::new(relative)
             })
         });
-        self.pending.fetch_or(
-            if document { TREE | DOCUMENT } else { TREE },
-            Ordering::AcqRel,
-        ) == 0
+        let bits = if tree { TREE } else { 0 } | if document { DOCUMENT } else { 0 };
+        bits != 0 && self.pending.fetch_or(bits, Ordering::AcqRel) == 0
     }
 }
 
@@ -75,6 +98,7 @@ pub struct Workspace {
     filter_due: Option<Instant>,
     reveal: Option<String>,
     focus_row: Option<usize>,
+    reveal_tab: Option<usize>,
     expanded: BTreeSet<String>,
     collapsed: BTreeSet<String>,
     tree: Tree,
@@ -119,7 +143,7 @@ fn stats(api: &Api, dir: &str, mode: &str) -> Result<Stats> {
         &[("directory", dir), ("mode", mode)],
     )? {
         stats.files.insert(
-            string(&item, "file")?,
+            listed_path(&item, "file")?,
             match item["status"].as_str() {
                 Some("added") => "A",
                 Some("deleted") => "D",
@@ -175,7 +199,7 @@ impl Scan {
                 let entries = list(api, "/workspace/files", &[dir, ("query", &self.filter)])?;
                 limited = entries.len() >= 200;
                 for item in entries.into_iter().take(200) {
-                    let path = string(&item, "path")?;
+                    let path = listed_path(&item, "path")?;
                     results.insert(path.trim_end_matches('/').to_owned(), "");
                 }
             }
@@ -231,7 +255,8 @@ impl Scan {
                         }
                         let mut entries = vec![];
                         for v in list(api, "/workspace/files", &params)? {
-                            let child = Entry::new(string(&v, "path")?, v["type"] == "directory");
+                            let child =
+                                Entry::new(listed_path(&v, "path")?, v["type"] == "directory");
                             if child.path.is_empty()
                                 || child.depth != if root { 0 } else { entry.depth + 1 }
                             {
@@ -324,6 +349,9 @@ impl State {
             return false;
         }
         let now = Instant::now();
+        if let Some(i) = self.panel.files.reveal_tab.take() {
+            tx.scroll_into_view_in("file-tabs", format!("file-tab-{i}"));
+        }
         if let Some(i) = self.panel.files.focus_row.take()
             && tx.focus_within("file-tree")
         {
@@ -364,7 +392,9 @@ impl State {
         }
         f.due = None;
         let bits = self.stream.files.pending.swap(0, Ordering::AcqRel);
-        self.load_tree(true);
+        if bits & TREE != 0 {
+            self.load_tree(true);
+        }
         if bits & DOCUMENT != 0 {
             self.load_document();
         }
@@ -545,7 +575,9 @@ impl State {
         f.review = Default::default();
         f.raster.cancel();
         let mut expand = false;
-        if let Page::Document(path, false) = &page {
+        if let Page::Document(path, false) = &page
+            && !path.starts_with('/')
+        {
             for (i, _) in path.match_indices('/') {
                 expand |= f.expanded.insert(path[..i].into());
             }
@@ -565,15 +597,21 @@ impl State {
                 f.tabs.retain(|tab| tab != &old)
             }
             if f.tabs.len() >= 64
-                && let Page::Document(path, false) = f.tabs.remove(0)
+                && let Some(i) = f.tabs.iter().position(|p| {
+                    let (dir, path) = target(&f.directory, p.title());
+                    !self.edits.dirty(dir, path)
+                })
+                && let Page::Document(path, false) = f.tabs.remove(i)
             {
                 f.browsed.remove(&path);
             }
             f.tabs.push(page.clone());
             f.preview = Some(page.clone());
         }
+        f.reveal_tab = f.tabs.iter().position(|p| p == &page);
         if !diff {
-            self.edits.resume(dir, path.clone());
+            let (dir, relative) = target(&dir, path);
+            self.edits.resume(dir.into(), relative.into());
         }
         self.load_steps();
         self.load_document()
@@ -587,7 +625,16 @@ impl State {
         let version = self.edits.visible_version().map(str::to_owned);
         self.latest(
             |s| &s.panel_read,
-            move |api| preview::load(api, &dir, &path, diff, mode, split),
+            move |api| {
+                let (base, relative) = target(&dir, &path);
+                let mut doc = preview::load(api, base, relative, diff, mode, split)?;
+                if path.starts_with('/')
+                    && let Document::Directory(list) = &mut doc
+                {
+                    list.qualify(base)
+                }
+                Ok(doc)
+            },
             move |s, res| {
                 if s.edits.saving() || s.edits.visible_version() != version.as_deref() {
                     s.stream.files.changed(None, None);
@@ -603,8 +650,8 @@ impl State {
                 }
                 if let Ok(Document::Text(draft)) = res {
                     if let Some(Page::Document(path, false)) = &s.panel.page {
-                        s.edits
-                            .start(s.panel.files.directory.clone(), path.clone(), *draft);
+                        let (base, relative) = target(&s.panel.files.directory, path);
+                        s.edits.start(base.into(), relative.into(), *draft);
                         s.sync_source_notes();
                         s.panel.data = None;
                     }
@@ -638,13 +685,34 @@ impl State {
             None
         }
     }
+    fn file_tab_key(&mut self, i: usize, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        use rune::Key;
+        let tabs = &self.panel.files.tabs;
+        let len = tabs.len();
+        if i >= len || e.mods != rune::Mods::default() {
+            return false;
+        }
+        let next = match e.key {
+            Key::Left => (i + len - 1) % len,
+            Key::Right => (i + 1) % len,
+            Key::Home => 0,
+            Key::End => len - 1,
+            _ => return false,
+        };
+        if self.panel.page.as_ref() != Some(&tabs[next]) {
+            self.show(tabs[next].clone());
+        }
+        tx.focus_when_shown_in("file-tabs", format!("file-tab-{next}"), true);
+        true
+    }
     pub(super) fn close_tab(&mut self, i: usize) {
         let f = &mut self.panel.files;
         if i >= f.tabs.len() {
             return;
         }
         if let Page::Document(path, false) = &f.tabs[i] {
-            if self.edits.dirty(&f.directory, path) {
+            let (dir, relative) = target(&f.directory, path);
+            if self.edits.dirty(dir, relative) {
                 return;
             }
             f.browsed.remove(path);
@@ -935,7 +1003,7 @@ fn tree(s: &State, t: Theme, width: f32) -> El {
 }
 fn header(s: &State, t: Theme) -> El {
     let f = &s.panel.files;
-    let mut tabs = row().gap(3.).center_y();
+    let mut tabs = row().role("tablist").label("Open files").gap(3.).center_y();
     if f.tabs.is_empty() {
         tabs = tabs.child(label(f.home().title(), 12., 450., t.secondary))
     }
@@ -947,7 +1015,12 @@ fn header(s: &State, t: Theme) -> El {
             name.into()
         };
         let active = Some(page) == s.panel.page.as_ref();
-        let mut tab = row().h(28.).radius(7.).center_y();
+        let mut tab = row()
+            .key(format!("tab-strip-{i}"))
+            .h(28.)
+            .radius(7.)
+            .center_y()
+            .on_key_preview(move |s: &mut State, e, tx| s.file_tab_key(i, e, tx));
         if active {
             tab = tab.fill(t.hover)
         }
@@ -955,7 +1028,8 @@ fn header(s: &State, t: Theme) -> El {
         if f.preview.as_ref() == Some(page) {
             title = title.font(TextStyle::new(12., 400.).italic())
         }
-        let dirty = matches!(page,Page::Document(path,false) if s.edits.dirty(&f.directory,path));
+        let (base, relative) = target(&f.directory, page.title());
+        let dirty = matches!(page, Page::Document(_, false)) && s.edits.dirty(base, relative);
         let close_key = format!("close-file-{i}");
         let close = if dirty {
             t.button(&close_key, "Close file · Unsaved edits")
@@ -970,6 +1044,9 @@ fn header(s: &State, t: Theme) -> El {
         tabs = tabs.child(
             tab.child(
                 t.button(&format!("file-tab-{i}"), page.title())
+                    .role("tab")
+                    .a11y_selected(active)
+                    .help(format!("{}/{relative}", base.trim_end_matches('/')))
                     .h(28.)
                     .child(symbol(
                         if matches!(page, Page::Document(_, true)) {
@@ -982,7 +1059,9 @@ fn header(s: &State, t: Theme) -> El {
                     ))
                     .child(title)
                     .on_press(move |s: &mut State| {
-                        if let Some(page) = s.panel.files.tabs.get(i).cloned() {
+                        if let Some(page) = s.panel.files.tabs.get(i).cloned()
+                            && s.panel.page.as_ref() != Some(&page)
+                        {
                             s.show(page)
                         }
                     })
@@ -1056,9 +1135,14 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
         bar = bar.child(spacer())
     } else if let Some(Page::Document(path, _)) = &s.panel.page {
         bar = bar.child(
-            label(&path.replace('/', "  ›  "), 12., 400., t.secondary)
-                .w(0.)
-                .grow(1.),
+            label(
+                &path.trim_start_matches('/').replace('/', "  ›  "),
+                12.,
+                400.,
+                t.secondary,
+            )
+            .w(0.)
+            .grow(1.),
         )
     } else {
         bar = bar.child(spacer())
@@ -1111,9 +1195,10 @@ pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
             _ => {
                 let mut view = preview::view(s, t, w);
                 if let Some(Page::Document(path, diff)) = &s.panel.page {
+                    let (base,relative)=target(&f.directory,path);
                     let target = crate::composer::review::Comment::file(
-                        &f.directory,
-                        path,
+                        base,
+                        relative,
                         diff.then(|| f.mode()),
                     );
                     view = crate::composer::review::selectable(view, target)

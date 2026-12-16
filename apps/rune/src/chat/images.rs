@@ -37,7 +37,7 @@ pub(crate) struct Pictures {
 }
 
 fn file(dir: &Path, src: &str) -> Option<PathBuf> {
-    if src.starts_with("//") || src.contains('\\') {
+    if src.is_empty() || src.starts_with("//") || src.contains('\\') {
         return None;
     }
     let target = Url::from_directory_path(dir).ok()?.join(src).ok()?;
@@ -58,10 +58,18 @@ fn file(dir: &Path, src: &str) -> Option<PathBuf> {
     (!raw.contains(['\0', '\\']) && raw.encode_utf16().count() <= 4096).then_some(clean)
 }
 
-pub(crate) fn relative(dir: &str, base: &Path, src: &str) -> Option<String> {
-    let path = file(base, src)?;
-    let rel = path.strip_prefix(dir).ok()?.to_str()?;
-    (!rel.is_empty()).then(|| rel.to_owned())
+fn document_key(dir: &str, path: &Path) -> Option<String> {
+    path.file_name()?;
+    let key = path
+        .strip_prefix(dir)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(path);
+    Some(key.to_str()?.to_owned())
+}
+
+pub(crate) fn document_link(dir: &str, base: &Path, src: &str) -> Option<String> {
+    document_key(dir, &file(base, src)?)
 }
 
 impl Source {
@@ -297,10 +305,9 @@ pub(crate) fn attach(
                 .on_press(move |s: &mut State, _: &mut Tx| {
                     if let Some(path) = &local
                         && let Some(dir) = s.directory()
-                        && let Ok(rel) = path.strip_prefix(dir)
-                        && let Some(path) = rel.to_str().filter(|p| !p.is_empty())
+                        && let Some(path) = document_key(dir, path)
                     {
-                        return s.linked_document(path.to_owned(), !document);
+                        return s.linked_document(path, !document);
                     }
                     s.preview_picture(name.clone(), pixels.clone())
                 })

@@ -53,10 +53,16 @@ impl Layout {
             && self.tabs.len() <= 64
             && self.browsed.len() <= self.tabs.len()
             && self.canvases.len() <= 12
-            && self.tabs.iter().all(|(p, _)| {
-                !p.is_empty()
+            && self.tabs.iter().all(|(p, diff)| {
+                let path = if *diff {
+                    p.as_str()
+                } else {
+                    p.strip_prefix('/').unwrap_or(p)
+                };
+                !path.is_empty()
+                    && !path.contains(['\0', '\\'])
                     && p.len() <= 4096
-                    && std::path::Path::new(p)
+                    && std::path::Path::new(path)
                         .components()
                         .all(|c| matches!(c, std::path::Component::Normal(_)))
             })

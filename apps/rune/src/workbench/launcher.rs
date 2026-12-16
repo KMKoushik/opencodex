@@ -155,17 +155,19 @@ impl State {
         })
     }
     fn open_actions(&mut self, file: bool, keyboard: bool, tx: &mut Tx) {
-        let Some(directory) = self.directory().map(str::to_owned) else {
+        let Some(directory) = self.directory() else {
             return;
         };
-        let path = if file {
+        let (directory, path) = if file {
             let Some(Page::Document(path, _)) = &self.panel.page else {
                 return;
             };
-            Some(path.clone())
+            let (base, relative) = super::files::target(directory, path);
+            (base.to_owned(), Some(relative.to_owned()))
         } else {
+            let directory = directory.to_owned();
             self.discover_apps();
-            None
+            (directory, None)
         };
         if let Some(b) = &self.browser {
             b.freeze(self.wake.clone())

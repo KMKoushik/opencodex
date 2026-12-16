@@ -105,8 +105,8 @@ pub fn toolbar(s: &State, t: Theme, mut bar: El) -> El {
     }
     if let Some(Page::Document(path, diff)) = &s.panel.page {
         let f = &s.panel.files;
-        let target =
-            crate::composer::review::Comment::file(&f.directory, path, diff.then(|| f.mode()));
+        let (base, relative) = target(&f.directory, path);
+        let target = crate::composer::review::Comment::file(base, relative, diff.then(|| f.mode()));
         bar = bar.child(
             t.icon("file-comment", "Comment", &glyph::BubbleChatQuestion)
                 .size(24., 26.)
@@ -162,6 +162,9 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
     if s.session_link(url) {
         return;
     }
+    if let Some(id) = crate::chat::cards::id(url) {
+        return s.show(Page::Canvas(id.into(), "Canvas".into()));
+    }
     if crate::browser::local(url) {
         return s.browse(url);
     }
@@ -185,7 +188,7 @@ fn markdown_link(s: &mut State, url: &str, tx: &mut Tx) {
     if let Some(Page::Document(path, _)) = &s.panel.page
         && let Some(dir) = s.directory()
         && let Some(base) = std::path::Path::new(dir).join(path).parent()
-        && let Some(path) = crate::chat::images::relative(dir, base, url)
+        && let Some(path) = crate::chat::images::document_link(dir, base, url)
     {
         s.linked_document(path, false)
     }

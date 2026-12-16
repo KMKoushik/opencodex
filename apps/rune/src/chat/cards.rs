@@ -6,7 +6,7 @@ use rune_kit::{InlineBlockKind, InlineBoxItem, InlineDecorations};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 // Match CANVAS_LINK in packages/contracts/src/canvas.ts before building a route.
-pub(super) fn id(url: &str) -> Option<&str> {
+pub(crate) fn id(url: &str) -> Option<&str> {
     let id = url.strip_prefix("canvas:")?;
     let (slug, suffix) = id.rsplit_once('-')?;
     let valid = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
@@ -206,10 +206,10 @@ fn card(cache: &Cache, key: &str, fallback: &str, w: f32, t: Theme) -> El {
     button
 }
 
-pub(super) fn attach(s: &State, md: Markdown, width: f32, t: Theme) -> Markdown {
+pub(crate) fn attach(s: &State, md: Markdown, width: f32, t: Theme, chat: bool) -> Markdown {
     let cache = s.cards.cache.clone();
     md.on_inline_text_key((
-        s.cards.version,
+        chat.then_some(s.cards.version),
         width.to_bits(),
         t.dark,
         s.prefs.themes,
@@ -219,8 +219,9 @@ pub(super) fn attach(s: &State, md: Markdown, width: f32, t: Theme) -> Markdown 
     .on_inline_text(move |ctx, content| {
         let mut out = InlineDecorations::new();
         for (start, end, url) in ctx.links() {
-            let Some(key) = id(url) else { continue };
-            if *start == 0
+            if let Some(key) = id(url)
+                && chat
+                && *start == 0
                 && *end == content.len()
                 && !content.is_empty()
                 && ctx.kind() == InlineBlockKind::Paragraph
@@ -237,10 +238,23 @@ pub(super) fn attach(s: &State, md: Markdown, width: f32, t: Theme) -> Markdown 
                     .a11y_exclude_replaced(true),
                 );
             } else {
+                let icon = if id(url).is_some() {
+                    &glyph::DashboardSquare02
+                } else if super::timeline::session_id(url).is_some() {
+                    &glyph::BubbleChat
+                } else if chat
+                    && !url.is_empty()
+                    && !url.starts_with('#')
+                    && url::Url::parse(url).is_err()
+                {
+                    &glyph::SourceCode
+                } else {
+                    continue;
+                };
                 out.push_box_at(
                     *start,
                     InlineBox::new(17., 13.).align(InlineAlign::TextCenter),
-                    symbol(&glyph::DashboardSquare02, 13., t.ink),
+                    symbol(icon, 13., t.ink),
                 );
             }
         }

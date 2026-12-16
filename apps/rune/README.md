@@ -174,6 +174,9 @@ thread at startup, also useful with `--snap`.
   Single-click to preview, double-click to keep a tab. Follow a folder link to browse its
   entries. For media and files opened from a listing, use ←/→ or the toolbar
   to step through siblings. Stepping keeps unsaved edits in their own tab.
+  Links to files outside the project open in their own tabs, with the project
+  tree still rooted at the chat directory. With a tab focused, use ←/→ to
+  cycle through open files or Home/End to jump to the first or last.
   Review working or base-branch changes
   in unified or split view. Expand gaps separately, up to 20 lines at a time.
   Select lines in either gutter and use the comment button to attach a review

@@ -5,7 +5,11 @@ fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |p| p.0)
+    match path.rsplit_once('/') {
+        Some(("", _)) => "/",
+        Some((dir, _)) => dir,
+        None => "",
+    }
 }
 fn image(path: &str) -> bool {
     matches!(
@@ -46,6 +50,11 @@ pub struct Listing {
     subtitle: String,
 }
 impl Listing {
+    pub fn qualify(&mut self, base: &str) {
+        for (path, _) in &mut self.entries {
+            *path = format!("{}/{path}", base.trim_end_matches('/'))
+        }
+    }
     pub fn read(value: &Value) -> Result<Self> {
         let mut entries = Vec::new();
         for item in value["entries"]
@@ -53,7 +62,7 @@ impl Listing {
             .ok_or("Missing directory listing")?
         {
             entries.push((
-                string(item, "path")?.trim_end_matches('/').to_owned(),
+                listed_path(item, "path")?.trim_end_matches('/').to_owned(),
                 item["type"] == "directory",
             ));
         }
@@ -165,14 +174,30 @@ impl State {
                         .map(|e| (e.path.clone(), false))
                         .collect()
                 } else {
-                    let mut params = vec![("directory", dir.as_str())];
-                    if !folder.is_empty() {
+                    let external = folder.starts_with('/');
+                    let mut params = vec![(
+                        "directory",
+                        if external {
+                            folder.as_str()
+                        } else {
+                            dir.as_str()
+                        },
+                    )];
+                    if !external && !folder.is_empty() {
                         params.push(("path", &folder))
                     }
                     let mut files = Vec::new();
                     for entry in list(api, "/workspace/files", &params)? {
                         if entry["type"] == "file" {
-                            files.push((string(&entry, "path")?, false))
+                            let path = listed_path(&entry, "path")?;
+                            files.push((
+                                if external {
+                                    format!("{}/{path}", folder.trim_end_matches('/'))
+                                } else {
+                                    path
+                                },
+                                false,
+                            ))
                         }
                     }
                     files
@@ -224,7 +249,8 @@ impl State {
         else {
             return false;
         };
-        if self.edits.dirty(&f.directory, &path) {
+        let (base, relative) = target(&f.directory, &path);
+        if self.edits.dirty(base, relative) {
             self.browse_entry(next);
             return true;
         }

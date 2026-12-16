@@ -806,8 +806,8 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32, scope: Scope) -
                     let heading =
                         |scale: f32| TextStyle::new(size * scale, 600.).lh(size * scale * 1.4);
                     let mut md = Markdown::new(body.clone());
-                    if body.contains("canvas:") {
-                        md = cards::attach(s, md, width, t);
+                    if body.contains('[') {
+                        md = cards::attach(s, md, width, t, true);
                     }
                     if body.contains("![")
                         && let Some(dir) = s.directory()

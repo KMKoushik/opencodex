@@ -743,18 +743,19 @@ impl State {
         }
     }
 }
+pub(super) fn session_id(url: &str) -> Option<&str> {
+    url.strip_prefix("opencodex://session/")
+        .map(|v| v.strip_suffix('/').unwrap_or(v))
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 128
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+}
 impl State {
     pub fn session_link(&mut self, url: &str) -> bool {
-        let Some(id) = url
-            .strip_prefix("opencodex://session/")
-            .map(|v| v.strip_suffix('/').unwrap_or(v))
-            .filter(|v| {
-                !v.is_empty()
-                    && v.len() <= 128
-                    && v.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            })
-        else {
+        let Some(id) = session_id(url) else {
             return false;
         };
         if self.api.is_none() {
@@ -802,7 +803,7 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
     if url.starts_with("canvas:") {
         return;
     }
-    if crate::browser::local(url) {
+    if !tx.mods().cmd && !tx.mods().ctrl && crate::browser::local(url) {
         return s.browse(url);
     }
     if let Some(file) = s
@@ -819,7 +820,7 @@ pub(super) fn link(s: &mut State, url: &str, tx: &mut Tx) {
         }
     } else if !url.starts_with('#')
         && let Some(dir) = s.directory()
-        && let Some(path) = super::images::relative(dir, std::path::Path::new(dir), url)
+        && let Some(path) = super::images::document_link(dir, std::path::Path::new(dir), url)
     {
         s.linked_document(path, true)
     }

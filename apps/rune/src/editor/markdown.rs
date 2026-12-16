@@ -176,6 +176,9 @@ pub fn markdown_view(
         .scroll_wide(true)
         .wrap_anywhere(true)
         .windowed(true);
+    if src.contains("opencodex://session/") || src.contains("canvas:") {
+        md = crate::chat::cards::attach(s, md, width, t, false);
+    }
     if src.contains("![")
         && let Some((dir, path)) = &s.edits.visible
         && let Some(base) = std::path::Path::new(dir).join(path).parent()
