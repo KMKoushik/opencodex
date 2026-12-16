@@ -3,6 +3,7 @@ use ghostty_vt::{
     alloc::{Allocator, Bytes},
     error::Result,
     kitty::graphics::*,
+    render::{ImageIterator, ImageLayer, Snapshot},
 };
 use rune::Pixels;
 use std::collections::HashMap;
@@ -28,7 +29,8 @@ impl DecodePng for Png {
     }
 }
 pub(super) struct Placement {
-    pub z: i32,
+    pub layer: ImageLayer,
+    z: i32,
     at: [f32; 2],
     size: [f32; 2],
     pixels: Pixels,
@@ -40,10 +42,11 @@ impl Placement {
             .pixels(&self.pixels)
     }
 }
-type Tile = (u64, [u32; 4]);
+type Tile = (u32, u64, [u32; 4]);
 pub(super) struct Images {
-    positions: PlacementIterator,
-    empty: Option<u64>,
+    positions: ImageIterator,
+    generation: Option<u64>,
+    visible: Arc<[Placement]>,
     tiles: HashMap<Tile, Pixels>,
 }
 impl Images {
@@ -58,35 +61,29 @@ impl Images {
             .set_apc_max_bytes_kitty(Some(LIMIT))?;
         set_png_decoder(Some(Box::new(Png)))?;
         Ok(Some(Self {
-            positions: PlacementIterator::new()?,
-            empty: None,
+            positions: ImageIterator::new()?,
+            generation: None,
+            visible: Arc::default(),
             tiles: HashMap::new(),
         }))
     }
-    pub fn visible(&mut self, vt: &Terminal) -> Result<Vec<Placement>> {
-        let graphics = vt.kitty_graphics()?;
-        let generation = graphics.generation()?;
-        if self.empty == Some(generation) {
-            return Ok(vec![]);
+    pub fn visible(&mut self, vt: &Terminal, snapshot: &Snapshot<'_>) -> Result<Arc<[Placement]>> {
+        let generation = snapshot.image_placements_generation()?;
+        if self.generation == Some(generation) {
+            return Ok(self.visible.clone());
         }
-        let mut it = self.positions.update(&graphics)?;
+        // Use the same snapshot as the text. Ghostty resolves virtual runs,
+        // relative placements, clipping and scrollback into viewport pixels.
+        let graphics = vt.kitty_graphics()?;
+        let mut it = self.positions.update(snapshot)?;
         let mut tiles = HashMap::<Tile, Pixels>::new();
         let mut out = Vec::new();
         let mut budget = LIMIT;
-        self.empty = Some(generation);
-        // Recompute positions when the viewport moves. Pixel buffers only change
-        // when a new image generation or a new source crop becomes visible.
         for _ in 0..2048 {
-            let Some(p) = it.next() else { break };
-            self.empty = None;
-            if p.is_virtual()? {
-                continue;
-            }
-            let Some(image) = graphics.image(p.image_id()?) else {
-                continue;
+            let Some(info) = it.next().transpose()? else {
+                break;
             };
-            let info = p.placement_render_info(&image, vt)?;
-            if !info.viewport_visible || info.pixel_width == 0 || info.pixel_height == 0 {
+            if info.pixel_width == 0 || info.pixel_height == 0 {
                 continue;
             }
             let crop = [
@@ -95,7 +92,7 @@ impl Images {
                 info.source_width,
                 info.source_height,
             ];
-            let key = (image.generation()?, crop);
+            let key = (info.image_id, info.image_generation, crop);
             let pixels = if let Some(tile) = tiles.get(&key) {
                 tile.clone()
             } else {
@@ -105,7 +102,10 @@ impl Images {
                 }
                 let tile = if let Some(tile) = self.tiles.remove(&key) {
                     tile
-                } else if let Some(tile) = decode(&image, crop) {
+                } else if let Some(tile) = graphics
+                    .image(info.image_id)
+                    .and_then(|image| decode(&image, crop))
+                {
                     tile
                 } else {
                     continue;
@@ -116,10 +116,11 @@ impl Images {
             };
             let scale = CW / CW.round();
             out.push(Placement {
-                z: p.z()?,
+                layer: info.layer,
+                z: info.z,
                 at: [
-                    info.viewport_col as f32 * CW + p.x_offset()? as f32 * scale,
-                    info.viewport_row as f32 * CH + p.y_offset()? as f32,
+                    info.viewport_col as f32 * CW + info.cell_offset_x as f32 * scale,
+                    info.viewport_row as f32 * CH + info.cell_offset_y as f32,
                 ],
                 size: [info.pixel_width as f32 * scale, info.pixel_height as f32],
                 pixels,
@@ -129,8 +130,10 @@ impl Images {
             }
         }
         self.tiles = tiles;
-        out.sort_by_key(|p| p.z);
-        Ok(out)
+        out.sort_by_key(|p| (p.layer, p.z));
+        self.visible = out.into();
+        self.generation = Some(generation);
+        Ok(self.visible.clone())
     }
 }
 fn decode(image: &Image<'_>, [x, y, w, h]: [u32; 4]) -> Option<Pixels> {

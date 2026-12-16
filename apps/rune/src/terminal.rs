@@ -273,14 +273,13 @@ fn run(
             } else {
                 ScrollViewport::Row(history.saturating_sub(distance))
             });
-            let mut screen = render.draw(&vt, history, distance)?;
-            if let Some(images) = &mut images {
+            if images.is_some() {
                 animate = vt
                     .tick_kitty_animations(epoch.elapsed().as_millis() as u64)?
                     .and_then(|at| epoch.checked_add(Duration::from_millis(at)))
                     .map(|at| at.max(Instant::now() + Duration::from_millis(16)));
-                screen.images = images.visible(&vt)?;
             }
+            let screen = render.draw(&vt, history, distance, images.as_mut())?;
             out.lock().unwrap().screen = Some(screen);
             wake();
             dirty = false;

@@ -239,8 +239,10 @@ thread at startup, also useful with `--snap`.
   Option+drag selects a rectangle. Double-click a word or triple-click a line,
   then use ⌘C to copy. Ghostty joins soft wraps and preserves explicit newlines.
   Shift+wheel stays local. The terminal renders inline Kitty
-  images (10 MiB storage, up to 128 visible placements) without file or shared
-  memory access. Virtual Unicode placeholders are not rendered.
+  images, including virtual placements drawn with Unicode placeholders. It
+  follows Ghostty’s background, text and foreground layers and limits images
+  to 10 MiB of storage and 128 visible placements. File and shared-memory
+  image transfers are disabled.
 - Browser tabs accept HTTP(S) addresses, development servers, searches and
   local HTML links. Local pages require gateway local-file support. Resources
   are scoped to the page’s folder and limited to 32 MiB each. ⌘L selects the

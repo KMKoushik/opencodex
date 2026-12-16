@@ -1,6 +1,6 @@
 use super::*;
 use ghostty_vt::{
-    render::{CellIterator, CursorViewport, Dirty, RenderState, RowIterator},
+    render::{CellIterator, CursorViewport, Dirty, ImageLayer, RenderState, RowIterator},
     screen::CellWide,
     style::{RgbColor, Style, StyleColor, Underline},
 };
@@ -17,7 +17,7 @@ struct Run {
 }
 #[derive(Default)]
 pub struct Screen {
-    pub(super) images: Vec<graphics::Placement>,
+    images: Arc<[graphics::Placement]>,
     pub(super) pointer: pointer::Modes,
     pub(super) above: usize,
     below: usize,
@@ -47,8 +47,13 @@ impl Render {
         vt: &Terminal,
         history: usize,
         distance: usize,
+        images: Option<&mut graphics::Images>,
     ) -> ghostty_vt::error::Result<Screen> {
         let snapshot = self.state.update(vt)?;
+        let images = match images {
+            Some(images) => images.visible(vt, &snapshot)?,
+            None => Arc::default(),
+        };
         let full =
             snapshot.dirty()? == Dirty::Full || self.lines.len() != snapshot.rows()? as usize;
         self.lines
@@ -63,6 +68,7 @@ impl Render {
             if !full && !row.dirty()? {
                 continue;
             }
+            let placeholders = row.raw_row()?.has_kitty_virtual_placeholder()?;
             let mut cells = self.cells.update(row)?;
             let mut runs: Vec<Run> = Vec::new();
             let mut x = 0;
@@ -95,7 +101,10 @@ impl Render {
                 }
                 let r = runs.last_mut().unwrap();
                 r.width += width;
-                if style.invisible || !raw.has_text()? {
+                if style.invisible
+                    || !raw.has_text()?
+                    || (placeholders && raw.codepoint()? == 0x10eeee)
+                {
                     r.text.push(' ')
                 } else {
                     cell.graphemes_utf8(&mut r.text)?
@@ -111,7 +120,7 @@ impl Render {
         snapshot.clean()?;
         let below = distance.min(history);
         Ok(Screen {
-            images: vec![],
+            images,
             pointer: pointer::Modes::read(vt)?,
             above: history - below,
             below,
@@ -156,8 +165,33 @@ impl Screen {
     }
     pub fn view(&self, t: Theme) -> El {
         let mut stack = col().w_full().child(el().h(self.above as f32 * CH));
-        for image in self.images.iter().take_while(|p| p.z < 0) {
+        let mut images = self.images.iter().peekable();
+        while let Some(image) = images.next_if(|p| p.layer == ImageLayer::BelowBackground) {
             stack = stack.child(image.view(self.above))
+        }
+        // Only split out cell backgrounds if an image goes between them
+        // and the glyphs. Plain terminal output stays a single pass.
+        let separate = images
+            .peek()
+            .is_some_and(|p| p.layer == ImageLayer::BelowText);
+        if separate {
+            for (y, line) in self.rows.iter().enumerate() {
+                for r in line.iter().filter(|r| r.bg.is_some() || r.style.inverse) {
+                    let bg = if r.style.inverse {
+                        color(t, r.style.fg_color, r.fg, t.ink)
+                    } else {
+                        color(t, r.style.bg_color, r.bg, t.surface)
+                    };
+                    stack = stack.child(
+                        el().absolute(r.start as f32 * CW, (self.above + y) as f32 * CH)
+                            .size(r.width as f32 * CW, CH)
+                            .fill(bg),
+                    )
+                }
+            }
+            while let Some(image) = images.next_if(|p| p.layer == ImageLayer::BelowText) {
+                stack = stack.child(image.view(self.above))
+            }
         }
         for (y, line) in self.rows.iter().enumerate() {
             let mut strip = row().w_full().h(CH);
@@ -190,7 +224,7 @@ impl Screen {
                     .h(CH)
                     .w(w)
                     .child(cell);
-                if r.bg.is_some() || r.style.inverse {
+                if !separate && (r.bg.is_some() || r.style.inverse) {
                     piece = piece.fill(bg)
                 }
                 if r.style.underline != Underline::None {
@@ -217,7 +251,7 @@ impl Screen {
             }
             stack = stack.child(strip)
         }
-        for image in self.images.iter().skip_while(|p| p.z < 0) {
+        for image in images {
             stack = stack.child(image.view(self.above))
         }
         stack.child(el().h(self.below as f32 * CH))
