@@ -495,7 +495,7 @@ impl State {
                                 s.drafts.current.editor = TextEdit::new(args);
                                 s.drafts.current.revision += 1;
                                 s.drafts.current.sending = true;
-                                s.prompt(s.drafts.key.clone())
+                                s.admit(s.drafts.key.clone(), s.capture())
                             }
                         }
                         Ok(t) => {

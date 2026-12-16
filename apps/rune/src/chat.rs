@@ -260,6 +260,13 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
     })
 }
 impl Chat {
+    pub fn empty(&self) -> bool {
+        self.info["id"].is_string()
+            && self.rows.is_empty()
+            && self.history.is_empty()
+            && self.waiting.is_empty()
+            && !self.active
+    }
     pub fn last_prompt(&self) -> Option<&str> {
         self.history
             .iter()
@@ -483,6 +490,9 @@ impl State {
                         s.chat.info = info;
                         s.chat.active = active;
                         s.chat.replace(page);
+                        if s.chat.empty() {
+                            s.check_checkout()
+                        }
                         s.acknowledge();
                     }
                     Err(e) => s.chat.failure = Some(e),
@@ -913,7 +923,7 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                             .w(0.)
                             .grow(1.)
                             .min_h(106.)
-                            .padding(14.)
+                            .padding(12.)
                             .gap(12.)
                             .radius(15.)
                             .hover_fill(t.hover),
@@ -929,7 +939,7 @@ pub fn view(s: &State, t: Theme, dark: bool, viewport: f32) -> El {
                     )
                     .child(
                         text(name)
-                            .font(TextStyle::new(13.5, 500.).lh(19.))
+                            .font(TextStyle::new(13., 500.).lh(19.))
                             .color(t.ink)
                             .w_full()
                             .wrap(),

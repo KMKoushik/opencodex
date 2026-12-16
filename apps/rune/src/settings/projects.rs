@@ -304,10 +304,11 @@ pub(super) fn overlay(s: &State, t: Theme, h: f32) -> Option<El> {
             for (n, path) in paths.iter().enumerate() {
                 let dir = path.clone();
                 let confirm = q.remove == Some(n);
+                let display = path.replace('/', "/\u{200b}");
                 d = d.child(setting(
                     t,
                     path.rsplit('/').next().unwrap_or(path),
-                    path,
+                    &display,
                     button(
                         t,
                         &format!("remove-{n}"),

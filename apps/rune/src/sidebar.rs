@@ -13,6 +13,7 @@ use actions::{Live, Menu, append, merge};
 
 #[derive(Clone, Deserialize)]
 pub struct Project {
+    pub vcs: Option<String>,
     pub id: String,
     pub canonical: String,
     pub name: Option<String>,
@@ -157,6 +158,18 @@ fn page(api: &Api, project: &str, cursor: Option<&str>) -> Result<Page> {
 }
 
 impl Sidebar {
+    pub fn ensure_open(&mut self, i: usize) -> bool {
+        let Some(g) = self.groups.get_mut(i) else {
+            return false;
+        };
+        let load = g.page.is_none() && !g.loading;
+        if !g.open || g.closed {
+            g.open = true;
+            g.closed = false;
+            self.rebuild()
+        }
+        load
+    }
     pub fn restore(&mut self, prefs: &crate::composer::Preferences) {
         self.focus = prefs.focus;
         self.excluded = prefs.excluded.iter().cloned().collect();

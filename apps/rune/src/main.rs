@@ -224,6 +224,9 @@ impl State {
         self.child_reader = false;
         self.thread = None;
         self.project = i;
+        if self.sidebar.ensure_open(i) {
+            self.refresh_threads()
+        }
         self.navigate();
     }
     fn remember(&mut self) {
@@ -280,6 +283,7 @@ impl State {
                 .unwrap_or_else(|| format!("new:{}", self.directory().unwrap_or_default())),
         );
         self.select_stream();
+        self.check_checkout();
         self.load_inbox();
         self.load_permissions();
         if catalog.valid(self.directory()) {
@@ -310,6 +314,8 @@ impl State {
             self.board.update(),
             self.settings.read.take(),
             self.drafts.lookup.take(),
+            self.drafts.checkout.read.take(),
+            self.drafts.checkout.branches.take(),
         ]
         .into_iter()
         .flatten()
@@ -604,6 +610,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if s.confirming_access() {
         root = root.child(composer::access_dialog(s, t, cx.window_size().1));
     }
+    let root = composer::checkout::overlay(s, t, root);
     sidebar::overlay(s, t, cx, composer::review::overlay(s, t, cx, root))
 }
 fn main() {

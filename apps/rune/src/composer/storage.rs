@@ -31,6 +31,8 @@ pub struct Preferences {
 #[derive(Serialize, Deserialize)]
 struct SavedDraft {
     #[serde(default)]
+    checkout: Option<super::checkout::Choice>,
+    #[serde(default)]
     comments: Vec<super::review::Comment>,
     key: String,
     text: String,
@@ -127,6 +129,7 @@ impl State {
             self.drafts.others.insert(
                 item.key,
                 Draft {
+                    checkout: item.checkout,
                     editor: TextEdit::new(item.text),
                     model: item.model,
                     files: item.files,
@@ -175,6 +178,7 @@ impl State {
                         || !d.comments.is_empty()
                 })
                 .map(|(key, d)| SavedDraft {
+                    checkout: d.checkout.clone(),
                     key: key.clone(),
                     text: d.editor.text.to_string(),
                     model: d.model.clone(),

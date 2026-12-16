@@ -54,7 +54,10 @@ thread at startup, also useful with `--snap`.
   choices, free text, numbers, booleans, external links and answer review.
   Pending prompts appear from the native inbox. Sending while blocked on
   a shell or subagent asks the gateway to background that work.
-- New threads have starter prompts. ⌘[ and ⌘] navigate thread history.
+- New threads have starter prompts. For Git projects, choose **Local** or
+  **New worktree** below the composer and search for a starting branch.
+  The gateway moves the empty session before the first prompt is sent.
+  Removed checkouts leave a read-only conversation. ⌘[ and ⌘] navigate thread history.
   Right-click a thread to pin, mark done or unread, mute, regenerate its
   title, copy a link or export Markdown/JSON without switching chats.
   In Focus, filter projects and ⌘-click or Shift-click to select multiple

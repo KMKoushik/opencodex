@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod attachments;
+pub mod checkout;
 pub mod review;
 mod storage;
 mod suggest;
@@ -67,6 +68,7 @@ impl Catalog {
 }
 #[derive(Default)]
 struct Draft {
+    checkout: Option<checkout::Choice>,
     comments: Vec<review::Comment>,
     reading: bool,
     files: Vec<Attachment>,
@@ -86,6 +88,7 @@ enum Menu {
 }
 #[derive(Default)]
 pub struct Drafts {
+    pub checkout: checkout::Checkout,
     review: Option<review::Review>,
     review_group: Option<usize>,
     project_models: Vec<(String, Model)>,
@@ -105,6 +108,7 @@ impl Drafts {
         self.changing
     }
     pub fn switch(&mut self, key: String) {
+        self.checkout = Default::default();
         self.lookup.cancel();
         self.suggestions = Default::default();
         self.changing = false;
@@ -119,6 +123,7 @@ impl Drafts {
             self.others.remove(&key).unwrap_or_default(),
         );
         if old.sending
+            || old.checkout.is_some()
             || old.reading
             || old.full
             || !old.files.is_empty()
@@ -288,6 +293,9 @@ impl State {
         )
     }
     pub fn composer_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.checkout_key(e, tx) {
+            return true;
+        }
         if self.review_key(e, tx) {
             return true;
         }
@@ -295,6 +303,7 @@ impl State {
             return false;
         }
         if self.child_reader
+            || self.drafts.checkout.removed
             || self.board.title.is_some()
             || self.directory().is_none()
             || self.finding()
@@ -323,6 +332,7 @@ impl State {
     }
     fn submit(&mut self, tx: &mut Tx) {
         if tx.key_repeat()
+            || self.drafts.checkout.removed
             || self.drafts.current.sending
             || self.drafts.changing
             || self.drafts.current.reading
@@ -343,7 +353,7 @@ impl State {
         let key = self.drafts.key.clone();
         if let Some(thread) = &self.thread {
             tx.scroll_to_bottom(format!("timeline-{}", thread.id));
-            self.prompt(key);
+            self.start_prompt(key, self.capture());
             return;
         }
         let project = self.project;
@@ -378,7 +388,7 @@ impl State {
                     } else if let Some(draft) = s.drafts.others.remove(&key) {
                         s.drafts.others.insert(id.clone(), draft);
                     }
-                    s.admit(id, capture);
+                    s.start_prompt(id, capture);
                 }
             },
         );
@@ -393,9 +403,6 @@ impl State {
             input,
             self.drafts.current.files.clone(),
         )
-    }
-    fn prompt(&mut self, key: String) {
-        self.admit(key, self.capture())
     }
     fn admit(&mut self, id: String, (revision, mut input, files): Capture) {
         let path = format!("/sessions/{id}/prompt");
@@ -420,6 +427,7 @@ impl State {
                         draft.comments.clear();
                         draft.mentions.clear();
                         draft.full = false;
+                        draft.checkout = None;
                         draft.revision += 1;
                     }
                     _ => {}
@@ -903,7 +911,8 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     }
     if !s.chat.active || !d.editor.text.is_empty() || !d.files.is_empty() || !d.comments.is_empty()
     {
-        let enabled = !d.sending
+        let enabled = !s.drafts.checkout.removed
+            && !d.sending
             && !d.reading
             && (!d.editor.text.trim().is_empty() || !d.files.is_empty() || !d.comments.is_empty());
         toolbar = toolbar.child(
@@ -957,6 +966,22 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         card = card.child(top)
     }
     outer = outer.child(card.child(toolbar));
+    if s.drafts.checkout.removed {
+        return outer.inert().child(
+            label(
+                "This worktree was removed. The conversation is read-only.",
+                12.5,
+                400.,
+                t.muted,
+            )
+            .w(width)
+            .pl(12.)
+            .wrap(),
+        );
+    }
+    if let Some(bar) = checkout::bar(s, t, width) {
+        outer = outer.child(bar)
+    }
     if let Some(menu @ (Menu::Thinking | Menu::Model)) = s.drafts.menu {
         outer = outer.child(options(s, t, menu, width))
     } else if s.suggesting() {
