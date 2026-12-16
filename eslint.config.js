@@ -10,6 +10,7 @@ export default tseslint.config(
       '.reference/**',
       '**/node_modules/**',
       'apps/ios/build/**',
+      'apps/rune/target/**',
       '**/out/**',
       '**/dist/**',
       '**/release/**',
