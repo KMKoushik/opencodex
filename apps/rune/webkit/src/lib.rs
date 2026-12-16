@@ -12,6 +12,8 @@ use objc2_foundation::{
 use objc2_web_kit::{WKContentWorld, WKSnapshotConfiguration};
 use raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, WindowHandle};
 use wry::{WebView, WebViewExtMacOS};
+mod navigation;
+pub use navigation::{Navigation, Progress};
 
 pub struct Offscreen {
     _window: Retained<NSWindow>,

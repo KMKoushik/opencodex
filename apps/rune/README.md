@@ -207,9 +207,10 @@ thread at startup, also useful with `--snap`.
   memory access. Virtual Unicode placeholders are not rendered.
 - Browser tabs accept HTTP(S) addresses, development servers, searches and
   local HTML links. Local pages require gateway local-file support. Resources
-  are scoped to the page’s folder and limited to 32 MiB each. ⌘L focuses the
-  address, ⌘T opens a tab and ⌘W closes it.
-  Each thread keeps up to 12 tabs. Recent views retain navigation history;
+  are scoped to the page’s folder and limited to 32 MiB each. ⌘L selects the
+  address, ⌘T opens a tab and ⌘W closes it. Stop pending connections from
+  the toolbar, or use **Try again** after a load failure or renderer crash.
+  Each thread keeps up to 12 tabs. Up to four live pages retain navigation history;
   the workspace file stores URLs and the selected tab, not cookies. Comment
   on a page or canvas to select elements, mark regions or draw. Attach the
   marks with or without a note. The draft includes the selection and a

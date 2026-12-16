@@ -5,9 +5,15 @@ use std::collections::VecDeque;
 use url::Url;
 
 const MAX_TABS: usize = 12;
+const MAX_LIVE: usize = 4;
+pub(super) enum Load {
+    Progress(opencodex_webkit::Progress),
+    Location(String, bool, Option<String>),
+    Crashed,
+}
 #[derive(Default)]
 pub(super) struct Pending {
-    pub location: Option<(String, bool, Option<String>)>,
+    pub load: Option<Load>,
     pub title: Option<String>,
     pub comment: Option<(u64, Value)>,
     pub marked: Option<(u64, Option<Vec<u8>>)>,
@@ -34,6 +40,36 @@ pub struct Pages {
     pub dirty: bool,
 }
 impl Pages {
+    // A WKWebView owns a renderer, unlike a saved tab. Reclaim the least
+    // recently visible renderer only when a new page needs the slot.
+    fn make_room(&mut self, active: &mut Browser, headless: bool) {
+        let mut count = 0;
+        let oldest = std::iter::once(&*active)
+            .chain(self.recent.iter())
+            .enumerate()
+            .flat_map(|(workspace, b)| {
+                (0..b.tabs.slots.len()).filter_map(move |i| {
+                    let page = b.tab(i);
+                    page.web.as_ref().map(|_| (page.hidden_at, workspace, i))
+                })
+            })
+            .inspect(|_| count += 1)
+            .min();
+        if count >= MAX_LIVE
+            && let Some((_, workspace, i)) = oldest
+        {
+            let b = if workspace == 0 {
+                active
+            } else {
+                &mut self.recent[workspace - 1]
+            };
+            if i == b.tabs.selected {
+                b.evict(headless);
+            } else if let Some(page) = &mut b.tabs.slots[i] {
+                page.evict(headless)
+            }
+        }
+    }
     pub fn restore(&mut self, layouts: Vec<Layout>) {
         self.layouts = layouts
             .into_iter()
@@ -99,6 +135,14 @@ fn address(raw: &str) -> Option<String> {
     (query.as_str().len() <= 8192).then(|| query.into())
 }
 impl Browser {
+    fn evict(&mut self, headless: bool) {
+        let mut fresh = Self::new(headless, None);
+        fresh.tabs = std::mem::take(&mut self.tabs);
+        fresh.url = std::mem::take(&mut self.url);
+        fresh.address = TextEdit::new(&fresh.url);
+        fresh.title = std::mem::take(&mut self.title);
+        *self = fresh;
+    }
     fn tab(&self, i: usize) -> &Self {
         self.tabs.slots[i].as_ref().unwrap_or(self)
     }
@@ -116,6 +160,7 @@ impl Browser {
             return;
         }
         self.cancel();
+        self.hidden_at = Some(std::time::Instant::now());
         let mut tabs = std::mem::take(&mut self.tabs);
         let next = tabs.slots[i].take().unwrap();
         tabs.slots[tabs.selected] = Some(std::mem::replace(self, next));
@@ -153,9 +198,13 @@ impl Browser {
     }
     pub(super) fn go(&mut self, url: String) {
         self.cancel();
+        if let (Some(nav), Some(web)) = (&self.navigation, &self.web) {
+            nav.stop(web);
+        }
         self.files.reset();
         *self.updates.lock().unwrap() = Pending::default();
         self.loading = false;
+        self.crashed = false;
         self.title.clear();
         self.address = TextEdit::new(&url);
         self.error = self
@@ -179,8 +228,15 @@ impl Browser {
             return;
         }
         let id = self.review_id;
+        // A never-ordered WKWebView suspends animation frames. Only the
+        // offscreen overlay needs a timer to lay out marks before capture.
+        let clock = if self.snap {
+            "const requestAnimationFrame=f=>setTimeout(()=>f(performance.now()),16),cancelAnimationFrame=clearTimeout;"
+        } else {
+            ""
+        };
         let script = format!(
-            r#"{} ;return JSON.stringify(await overlay.annotationOverlay({theme}))"#,
+            r#"{clock}{} ;return JSON.stringify(await overlay.annotationOverlay({theme}))"#,
             include_str!(concat!(env!("OUT_DIR"), "/annotation.js"))
         );
         let updates = self.updates.clone();
@@ -219,6 +275,7 @@ impl State {
             return;
         }
         b.cancel();
+        b.hidden_at = Some(std::time::Instant::now());
         self.pages.layouts.push_front(b.layout());
         self.pages.layouts.truncate(32);
         self.pages.recent.push_front(b);
@@ -289,13 +346,17 @@ impl State {
         match e.key {
             Key::Escape if b.annotating => b.cancel(),
             Key::Escape if tx.focused() == Some("address") && b.address.text.as_str() != b.url => {
-                b.address = TextEdit::new(&b.url)
+                b.address = TextEdit::new(&b.url);
+                tx.blur()
             }
             Key::Command('w') if len > 0 => {
                 b.close(b.tabs.selected);
                 self.pages.dirty = true;
             }
-            Key::Command('l') => tx.focus("address", true),
+            Key::Command('l') => {
+                b.address.set_selection(0, b.address.text.len());
+                tx.focus("address", true)
+            }
             Key::Command('t') => {
                 b.add(self.headless);
                 self.pages.dirty = true;
@@ -328,6 +389,14 @@ impl State {
             return false;
         };
         let Some(api) = &self.api else { return false };
+        if b.canvas.is_none()
+            && b.web.is_none()
+            && b.bounds.is_some()
+            && b.error.is_none()
+            && !b.files.waiting(&b.url)
+        {
+            self.pages.make_room(b, self.headless)
+        }
         let mut changed = b.poll(tx, self.wake.clone(), api);
         if b.canvas.is_some() {
             changed |= self.poll_canvas(tx)
@@ -342,21 +411,40 @@ impl State {
             b.frame = Some(rune::Pixels::from_rgba(w, h, rgba));
             changed = true;
         }
-        if let Some((url, loading, local)) = pending.location.take()
+        if let Some(event) = pending.load.take()
             && !b.files.waiting(&b.url)
         {
-            if url != b.url || loading {
-                b.cancel();
-                pending.comment = None
+            use opencodex_webkit::Progress;
+            b.cancel();
+            b.crashed = false;
+            b.error = None;
+            b.loading = false;
+            let mut location = None;
+            match event {
+                Load::Progress(Progress::Started) => b.loading = true,
+                Load::Progress(Progress::Failed(url, error)) => {
+                    b.error = Some(error);
+                    location = url
+                        .as_deref()
+                        .and_then(|u| files::display(&b.files.clone_grants(), u));
+                }
+                Load::Crashed => b.crashed = true,
+                Load::Location(url, loading, local) => {
+                    location = Some(url);
+                    b.files.target = local;
+                    b.loading = loading;
+                }
             }
-            if tx.focused() != Some("address") || b.address.text.as_str() == b.url {
-                b.address = TextEdit::new(&url)
+            if let Some(url) = location {
+                if b.address.text.as_str() != url
+                    && (tx.focused() != Some("address") || b.address.text.as_str() == b.url)
+                {
+                    b.address = TextEdit::new(&url)
+                }
+                self.pages.dirty |= b.url != url;
+                b.url = url;
             }
-            b.url = url;
-            b.files.target = local;
-            b.loading = loading;
             changed = true;
-            self.pages.dirty = true;
         }
         if let Some(title) = pending.title.take() {
             b.title = title;
@@ -522,20 +610,29 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
                 .on_press(move |s: &mut State| {
                     if key == "refresh-page"
                         && let Some(b) = &mut s.browser
-                        && b.error.is_some()
+                        && (b.error.is_some() || b.crashed)
                     {
                         b.go(b.url.clone());
                         return;
                     }
-                    if let Some(b) = &mut s.browser
-                        && let Some(web) = &b.web
-                    {
+                    if let Some(b) = &mut s.browser {
+                        b.cancel();
+                        if b.files.waiting(&b.url) {
+                            b.files.reset();
+                            b.loading = false;
+                            b.error = Some("Loading stopped.".into());
+                            return;
+                        }
+                        let Some(web) = &b.web else { return };
                         b.error = match key {
                             "previous" => web.go_back(),
                             "next" => web.go_forward(),
                             _ if b.loading => {
                                 b.loading = false;
-                                web.evaluate_script("window.stop()")
+                                if let Some(nav) = &b.navigation {
+                                    nav.stop(web)
+                                }
+                                Ok(())
                             }
                             _ => web.reload(),
                         }
@@ -548,6 +645,7 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
     bar.child(
         text_input(&b.address, TextStyle::new(13., 400.))
             .single_line()
+            .select_all_on_focus(true)
             .key("address")
             .label("Address")
             .w(0.)
@@ -583,7 +681,7 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
             },
             &glyph::CommentAdd01,
         )
-        .disabled(b.url.is_empty() || b.loading || b.error.is_some())
+        .disabled(b.url.is_empty() || b.loading || b.error.is_some() || b.crashed)
         .on_press(|s: &mut State, tx: &mut Tx| {
             if let Some(b) = &mut s.browser {
                 if b.web.is_some() {
