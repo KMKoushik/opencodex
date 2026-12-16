@@ -16,7 +16,8 @@ is already running, reuse it to avoid duplicate canvas triggers:
 OPENCODEX_GATEWAY=http://127.0.0.1:4310 cargo run --locked --manifest-path apps/rune/Cargo.toml
 ```
 
-Append `-- --snap /tmp/rune.png --scale 1` for an offscreen frame. Snapshot mode
+Append `-- --snap /tmp/rune.png --scale 1` for an offscreen frame. Add `--chrome`
+to include Rune's macOS traffic-light overlay and reserved header space. Snapshot mode
 waits for initial reads; interactive launch does them on a worker. The binary expects
 the source tree and installed dependencies unless packaged. See [PLAN.md](PLAN.md) for parity work.
 
@@ -86,6 +87,9 @@ thread at startup, also useful with `--snap`.
   Sign-in uses the system browser and the gateway's OAuth status and code routes.
   Escape restores an expanded panel, then closes it. ⌘W closes the active document.
   ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
+  The wordmark menu links to settings sections. Control+⌘F toggles macOS
+  fullscreen. Video fullscreen stays inside the window; Escape exits it,
+  Space toggles playback, arrows seek or change volume and M toggles mute.
   Switching threads restores the panel, width, tree and diff preferences, up to
   64 document tabs and 12 canvas tabs per thread. Reopening a panel reloads its
   contents from the gateway.

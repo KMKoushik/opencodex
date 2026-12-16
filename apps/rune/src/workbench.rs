@@ -749,21 +749,27 @@ fn line(s: &State, n: usize, t: Theme) -> El {
         _ => col(),
     }
 }
-pub fn panel(s: &State, t: Theme, width: f32) -> El {
+pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
     let page = s.panel.page.as_ref().unwrap();
     if matches!(page, Page::Children(_)) {
-        return crate::chat::children::view(s, t, width);
+        return crate::chat::children::view(s, t, width, inset);
     }
     if page.workspace() {
-        return files::view(s, t, width);
+        return files::view(s, t, width, inset);
     }
     if *page == Page::Browser {
-        return crate::browser::panel(s, t, width);
+        return crate::browser::panel(s, t, width, inset);
     }
     if matches!(page, Page::Canvases | Page::Canvas(..)) {
-        return canvases::view(s, t, width);
+        return canvases::view(s, t, width, inset);
     }
-    let mut bar = row().w_full().h(40.).gap(6.).center_y();
+    let mut bar = row()
+        .w_full()
+        .h(40.)
+        .pl(inset)
+        .gap(6.)
+        .center_y()
+        .window_drag();
     if let Some(back) = page.back() {
         bar = bar.child(action(t, "back", "‹ Back", back))
     }

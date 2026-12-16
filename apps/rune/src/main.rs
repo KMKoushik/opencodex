@@ -63,6 +63,7 @@ struct State {
     rx: Receiver<Update>,
     wake: Waker,
     headless: bool,
+    show_chrome: bool,
 }
 impl State {
     fn new() -> Self {
@@ -115,6 +116,7 @@ impl State {
             wake: std::sync::Arc::new(|| {}),
             headless: std::env::args()
                 .any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script")),
+            show_chrome: std::env::args().any(|a| a == "--chrome"),
         };
         // Deterministic offscreen first frame; a real window never waits for I/O.
         if s.headless {
@@ -377,13 +379,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     })
 }
+const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.).traffic_lights(16., 13.);
 fn content(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.prefs.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::resolve(dark, &s.prefs);
-    if let Some(player) = s.full_video(t) {
+    let available = cx.window_size().0;
+    let player = s.full_video(t, available);
+    cx.set_titlebar(TITLEBAR.controls(player.is_none()));
+    if let Some(player) = player {
         return player;
     }
-    let available = cx.window_size().0;
+    let leading = if cx.is_full_screen() || (s.headless && !s.show_chrome) {
+        0.
+    } else {
+        cx.chrome_insets().leading
+    };
     let term = s.terminal.visible && !s.settings.active() && s.board.title.is_none();
     let right = term && s.prefs.terminal_right;
     let dock = s.panel.active() && !s.panel.popup() || right;
@@ -409,14 +419,16 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .px(20.)
         .window_drag();
     if hide {
-        bar = bar.pl(84.).child(
-            t.button("show-sidebar", "Show sidebar")
-                .child(label("◧", 18., 500., t.ink))
+        if space - panel_width >= 500. {
+            bar = bar.child(sidebar::brand(s, t, false))
+        }
+        bar = bar.pl(leading + 20.).child(
+            t.icon("show-sidebar", "Show sidebar", &glyph::PanelLeft)
                 .on_press(|s: &mut State| s.hidden = false),
         );
     } else {
         root = root
-            .child(sidebar::view(s, t))
+            .child(sidebar::view(s, t, leading))
             .child(el().w(1.).h_full().fill(t.border));
     }
     let project = s
@@ -431,7 +443,12 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .map(|v| v.title.as_str())
         .unwrap_or("New thread");
     if s.settings.active() {
-        return settings::view(s, t, space, cx.window_size().1, root);
+        return sidebar::overlay(
+            s,
+            t,
+            cx,
+            settings::view(s, t, space, cx.window_size().1, root),
+        );
     }
     if let Some(page) = s.board.title {
         bar = bar.child(label(page, 13., 500., t.ink));
@@ -445,7 +462,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 .child(board::view(s, t, space)),
         );
         if s.panel.active() {
-            root = root.child(workbench::panel(s, t, panel_width))
+            root = root.child(workbench::panel(s, t, panel_width, 0.))
         }
         if page == "Apps"
             && let Some(dialog) = apps::dialog(s, t, cx.window_size())
@@ -456,7 +473,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.api.is_some() {
         if space - panel_width < 460. {
-            bar = bar.gap(4.).px(10.)
+            bar = bar
+                .gap(4.)
+                .pr(10.)
+                .pl(if hide { leading + 12. } else { 10. })
         }
         bar = bar
             .child(
@@ -554,10 +574,11 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     }
     if dock {
         let width = if compact { space - 44. } else { panel_width };
+        let inset = if hide && compact { leading } else { 0. };
         body = body.child(if right {
-            terminal::view(s, t).w(width).h_full()
+            terminal::view(s, t, inset).w(width).h_full()
         } else {
-            workbench::panel(s, t, width)
+            workbench::panel(s, t, width, inset)
         });
         if !compact {
             body = body.child(
@@ -590,7 +611,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         }
         .clamp(140., max);
         workspace = workspace.child(
-            terminal::view(s, t).w_full().h(h).child(
+            terminal::view(s, t, 0.).w_full().h(h).child(
                 el().absolute(0., -4.)
                     .w_full()
                     .h(8.)
@@ -657,6 +678,12 @@ fn main() {
     });
     spec.poll = Some(State::poll);
     spec.on_key = Some(|s, e, tx| {
+        if e.mods.cmd && e.mods.ctrl && matches!(e.key, rune::Key::Command('f')) {
+            if !tx.key_repeat() {
+                tx.toggle_full_screen()
+            }
+            return true;
+        }
         if s.preview_open() {
             if e.key == rune::Key::Escape {
                 s.dismiss_preview()
@@ -716,12 +743,7 @@ fn main() {
         .font_smoothing(rune::FontSmoothing::Off)
         // Linear compositing preserves sRGB image samples on the pinned Metal renderer.
         .srgb_blend(false)
-        .titlebar(rune::Titlebar::new(40.))
-        .chrome(rune::Chrome {
-            full_size_content: true,
-            traffic_lights: Some((18., 20.)),
-            drag_regions: true,
-        })
+        .titlebar(TITLEBAR)
         .ambient_fps(60.)
         .unfocused_fps(30.)
         .run();

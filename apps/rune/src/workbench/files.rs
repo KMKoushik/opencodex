@@ -647,7 +647,7 @@ fn header(s: &State, t: Theme) -> El {
                 .on_press(State::close_panel),
         )
 }
-pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
+pub(super) fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
     let f = &s.panel.files;
     let show = !s.prefs.tree_hidden && width >= 440.;
     let tw = if show {
@@ -825,7 +825,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .h_full()
         .fill(t.surface)
         .border(1., t.hover)
-        .child(header(s, t))
+        .child(header(s, t).pl(inset + 12.).window_drag())
         .child(el().w_full().h(1.).fill(t.hover))
         .child(body)
 }

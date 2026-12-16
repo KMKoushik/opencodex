@@ -456,7 +456,7 @@ impl State {
         self.page_comment(url, title, lines.join("\n"), comment, image, tx)
     }
 }
-pub fn panel(s: &State, t: Theme, width: f32) -> El {
+pub fn panel(s: &State, t: Theme, width: f32, inset: f32) -> El {
     let Some(b) = &s.browser else { return el() };
     let mut tabs = row().gap(4.).center_y();
     for i in 0..b.tabs.slots.len() {
@@ -515,6 +515,8 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
         .h(39.)
         .w_full()
         .px(10.)
+        .pl(inset + 12.)
+        .window_drag()
         .center_y()
         .gap(4.)
         .child(

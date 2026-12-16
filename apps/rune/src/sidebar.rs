@@ -137,6 +137,7 @@ pub struct Sidebar {
     inactive: bool,
     excluded: HashSet<String>,
     filtering: bool,
+    brand_menu: Option<usize>,
     icons: HashMap<String, rune::Pixels>,
     busy: bool,
     notice: Option<String>,
@@ -534,7 +535,34 @@ fn age(ms: i64) -> String {
         _ => format!("{}d", min / 1440),
     }
 }
-pub fn view(s: &State, t: Theme) -> El {
+pub fn brand(s: &State, t: Theme, wordmark: bool) -> El {
+    let mut logo = row().center_y().child(el().size(24., 24.).pixels(&s.logo));
+    if wordmark {
+        logo = logo
+            .child(label("open", 18., 800., t.muted).pl(5.))
+            .child(label("codex", 18., 800., t.ink))
+    }
+    logo = logo.child(el().w(7.)).child(
+        row()
+            .size(29., 16.)
+            .center()
+            .radius(4.)
+            .fill(t.accent)
+            .child(label("Dev", 10., 600., rune::Color::srgb(0xffffff))),
+    );
+    if wordmark {
+        logo = logo
+            .key("brand")
+            .role("button")
+            .focusable(true)
+            .label("OpenCodex Dev menu")
+            .child(el().w(5.))
+            .child(symbol(&glyph::ArrowDown01, 10., t.muted))
+            .on_press(|s: &mut State| s.sidebar.brand_menu = Some(0))
+    }
+    logo
+}
+pub fn view(s: &State, t: Theme, leading: f32) -> El {
     let list = col()
         .key("thread-rows")
         .w_full()
@@ -572,11 +600,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 .h(40.)
                 .w_full()
                 .window_drag()
-                .pl(if cfg!(target_os = "macos") && !s.headless {
-                    74.
-                } else {
-                    0.
-                })
+                .pl(if leading > 0. { leading + 2. } else { 0. })
                 .child(
                     t.icon("go-back", "Go back", &glyph::ArrowLeft02)
                         .on_press(|s: &mut State| s.back(false)),
@@ -603,18 +627,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 .h(44.)
                 .pl(8.)
                 .center_y()
-                .child(el().size(24., 24.).pixels(&s.logo))
-                .child(label("open", 18., 800., t.muted).pl(5.))
-                .child(label("codex", 18., 800., t.ink))
-                .child(el().w(7.))
-                .child(
-                    row()
-                        .size(29., 16.)
-                        .center()
-                        .radius(4.)
-                        .fill(t.accent)
-                        .child(label("Dev", 10., 600., rune::Color::srgb(0xffffff))),
-                )
+                .child(brand(s, t, true))
                 .child(spacer())
                 .child(
                     t.icon("search", "Search threads", &glyph::Search01)

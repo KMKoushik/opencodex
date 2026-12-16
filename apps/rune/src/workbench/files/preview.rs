@@ -619,7 +619,7 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
     }
 }
 impl State {
-    pub fn full_video(&self, t: Theme) -> Option<El> {
+    pub fn full_video(&self, t: Theme, width: f32) -> Option<El> {
         if !self.panel.files.video_full {
             return None;
         }
@@ -631,7 +631,7 @@ impl State {
                 .w_full()
                 .h_full()
                 .fill(t.under)
-                .child(video(t, p, 640., true)),
+                .child(video(t, p, width, true)),
         )
     }
     pub fn video_key(&mut self, e: &rune::KeyEvent) -> bool {
@@ -651,16 +651,37 @@ impl State {
                 }
             }
             rune::Key::Text(s) if s == "m" => p.set_muted(!p.muted()),
-            rune::Key::Right => p.seek(p.time() + 5.),
+            rune::Key::Up => volume(p, p.volume() + 0.05),
+            rune::Key::Down => volume(p, p.volume() - 0.05),
+            rune::Key::Right => p.seek((p.time() + 5.).min(p.duration().unwrap_or(f64::MAX))),
             rune::Key::Left => p.seek((p.time() - 5.).max(0.)),
             _ => {}
         }
         true
     }
 }
+fn volume(p: &Player, value: f32) {
+    p.set_volume(value.clamp(0., 1.));
+    p.set_muted(value <= 0.);
+}
 fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
     if let PlayerState::Failed(e) = p.state() {
-        return label(&e, 13., 400., t.error).padding(12.).wrap();
+        return col()
+            .w_full()
+            .grow(1.)
+            .center()
+            .gap(10.)
+            .padding(12.)
+            .child(label(&e, 13., 400., t.error).wrap())
+            .child(
+                t.button("video-retry", "Retry")
+                    .fill(t.hover)
+                    .child(label("Retry", 13., 500., t.ink))
+                    .on_press(|s: &mut State| {
+                        s.panel.files.video_full = false;
+                        s.load_document()
+                    }),
+            );
     }
     let mut controls = row().w_full().h(42.).center_y().px(8.).gap(4.);
     for (key, title) in [
@@ -669,7 +690,7 @@ fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
         ("forward", "+10s"),
         ("mute", if p.muted() { "Unmute" } else { "Mute" }),
     ] {
-        if width < 375. && matches!(key, "rewind" | "forward") {
+        if width < 420. && matches!(key, "rewind" | "forward") {
             continue;
         }
         let player = p.clone();
@@ -693,21 +714,52 @@ fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
                 }),
         )
     }
+    if width >= 520. {
+        let drag = p.clone();
+        let tap = p.clone();
+        let level = if p.muted() {
+            0.
+        } else {
+            p.volume().clamp(0., 1.)
+        };
+        controls = controls.child(
+            row()
+                .key("video-volume")
+                .role("slider")
+                .label(format!("Volume {:.0}%", level * 100.))
+                .size(80., 28.)
+                .center()
+                .child(
+                    row()
+                        .size(80., 4.)
+                        .radius(2.)
+                        .fill(t.border)
+                        .child(el().size(80. * level, 4.).radius(2.).fill(t.ink)),
+                )
+                .on_drag(move |_: &mut State, d, _| volume(&drag, d.x / 80.))
+                .on_press(move |_: &mut State, tx: &mut Tx| {
+                    if let Some(pt) = tx.press_point() {
+                        volume(&tap, pt.x / 80.)
+                    }
+                }),
+        );
+    }
+    let plane = el()
+        .w_full()
+        .video(p, SurfaceFit::Fit)
+        .on_double_press(|s: &mut State| s.panel.files.video_full = !s.panel.files.video_full);
     let mut out = col()
         .w_full()
         .h(0.)
         .grow(1.)
-        .fill(t.under)
-        .px(if full { 0. } else { 14. })
-        .child(
-            el().w_full()
-                .h(0.)
-                .grow(1.)
-                .video(p, SurfaceFit::Fit)
-                .on_double_press(|s: &mut State| {
-                    s.panel.files.video_full = !s.panel.files.video_full
-                }),
-        );
+        .fill(if full { rune::Color::srgb(0) } else { t.under })
+        .px(if full { 0. } else { 14. });
+    if full {
+        out = out.child(plane.h_full().absolute(0., 0.)).child(spacer());
+        controls = controls.fill(t.under.alpha(0.94));
+    } else {
+        out = out.child(plane.h(0.).grow(1.))
+    }
     if let Some(duration) = p.duration().filter(|d| *d > 0.) {
         let track = (width - 40.).max(100.);
         let seek = p.clone();
@@ -754,7 +806,11 @@ fn video(t: Theme, p: &Player, width: f32, full: bool) -> El {
                     } else {
                         "Full screen"
                     },
-                    &glyph::PanelLeftClose,
+                    if full {
+                        &glyph::MinimizeScreen
+                    } else {
+                        &glyph::MaximizeScreen
+                    },
                 )
                 .on_press(|s: &mut State| s.panel.files.video_full = !s.panel.files.video_full),
             ),

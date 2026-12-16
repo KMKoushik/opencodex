@@ -242,7 +242,7 @@ fn entry(s: &State, t: Theme, i: usize) -> El {
         .child(symbol(&glyph::ArrowRight01, 14., t.muted))
         .on_press(move |s: &mut State| s.show(PanelPage::Children(Some(id.clone()))))
 }
-pub fn view(s: &State, t: Theme, width: f32) -> El {
+pub fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
     let list = &s.children;
     let c = &list.chat;
     let bar = row()
@@ -250,6 +250,8 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
         .h(40.)
         .center_y()
         .px(12.)
+        .pl(inset + 12.)
+        .window_drag()
         .gap(4.)
         .child(label("Subagents", 13., 500., t.ink))
         .child(spacer())

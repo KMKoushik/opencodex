@@ -538,7 +538,7 @@ impl State {
         true
     }
 }
-pub fn view(s: &State, t: Theme) -> El {
+pub fn view(s: &State, t: Theme, inset: f32) -> El {
     let d = &s.terminal;
     let mut tabs = row().center_y().gap(4.);
     for (n, tab) in d.tabs.iter().enumerate() {
@@ -575,6 +575,7 @@ pub fn view(s: &State, t: Theme) -> El {
                 .w_full()
                 .h(40.)
                 .px(10.)
+                .pl(inset + 12.)
                 .gap(8.)
                 .center_y()
                 .child(

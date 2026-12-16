@@ -199,7 +199,7 @@ fn entry(s: &State, t: Theme, i: usize) -> El {
             }),
         )
 }
-pub fn view(s: &State, t: Theme, width: f32) -> El {
+pub fn view(s: &State, t: Theme, width: f32, inset: f32) -> El {
     let mut tabs = row().gap(4.).center_y();
     let page = &s.panel.page;
     for (i, (id, name)) in s.panel.canvas_tabs.iter().enumerate() {
@@ -237,13 +237,21 @@ pub fn view(s: &State, t: Theme, width: f32) -> El {
             ),
         )
     }
-    let mut bar = row().w_full().h(39.).center_y().px(10.).gap(6.).child(
-        el().key("canvas-tabs")
-            .w(0.)
-            .grow(1.)
-            .scroll_x()
-            .child(tabs),
-    );
+    let mut bar = row()
+        .w_full()
+        .h(39.)
+        .center_y()
+        .px(10.)
+        .pl(inset + 12.)
+        .window_drag()
+        .gap(6.)
+        .child(
+            el().key("canvas-tabs")
+                .w(0.)
+                .grow(1.)
+                .scroll_x()
+                .child(tabs),
+        );
     if let Some(Page::Canvas(id, title)) = page {
         let active = s.browser.as_ref().is_some_and(|b| b.annotating);
         bar = bar

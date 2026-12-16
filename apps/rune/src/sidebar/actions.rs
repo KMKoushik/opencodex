@@ -159,6 +159,7 @@ impl Sidebar {
         self.version += 1;
     }
     fn dismiss(&mut self) {
+        self.brand_menu = None;
         self.menu = None;
         self.filtering = false;
     }
@@ -403,6 +404,28 @@ impl State {
         self.thread_write(vec![id], route, input)
     }
     pub fn sidebar_key(&mut self, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(i) = self.sidebar.brand_menu {
+            let n = BRAND.len();
+            let next = match e.key {
+                Key::Escape | Key::Tab => {
+                    self.sidebar.dismiss();
+                    tx.focus("brand", false);
+                    return e.key != Key::Tab;
+                }
+                Key::Enter => {
+                    self.sidebar.dismiss();
+                    self.settings(BRAND[i].0);
+                    return true;
+                }
+                Key::Down => (i + 1) % n,
+                Key::Up => (i + n - 1) % n,
+                Key::Home => 0,
+                Key::End => n - 1,
+                _ => return true,
+            };
+            self.sidebar.brand_menu = Some(next);
+            return true;
+        }
         if let Some(menu) = &self.sidebar.menu {
             let items = options(&self.sidebar, &menu.target);
             let i = menu.cursor;
@@ -639,6 +662,12 @@ fn options(sb: &Sidebar, target: &Thread) -> Vec<(&'static str, String, bool)> {
     }
     items
 }
+const BRAND: [(&str, &str); 4] = [
+    ("projects", "Projects"),
+    ("appearance", "Appearance"),
+    ("shortcuts", "Shortcuts"),
+    ("usage", "Usage"),
+];
 pub fn overlay(s: &State, t: Theme, cx: &rune::Cx<State>, root: El) -> El {
     let sb = &s.sidebar;
     let (w, h) = cx.window_size();
@@ -652,7 +681,31 @@ pub fn overlay(s: &State, t: Theme, cx: &rune::Cx<State>, root: El) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    if let Some(menu) = &sb.menu {
+    if let Some(cursor) = sb.brand_menu {
+        panel = panel
+            .role("menu")
+            .absolute(18., 80.)
+            .w(180.)
+            .max_h((h - 88.).max(40.));
+        for (i, (section, title)) in BRAND.into_iter().enumerate() {
+            let entry = t
+                .button(&format!("brand-{section}"), title)
+                .role("menuitem")
+                .px(10.)
+                .w_full()
+                .h(31.5)
+                .child(label(title, 13., 400., t.ink))
+                .on_press(move |s: &mut State| {
+                    s.sidebar.dismiss();
+                    s.settings(section)
+                });
+            panel = panel.child(if i == cursor {
+                entry.fill(t.hover)
+            } else {
+                entry
+            })
+        }
+    } else if let Some(menu) = &sb.menu {
         let entries = options(sb, &menu.target);
         let height = entries.len() as f32 * 32. + 10.;
         let width = if entries.len() < 3 { 210. } else { 180. };
