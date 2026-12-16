@@ -109,7 +109,10 @@ thread at startup, also useful with `--snap`.
   encodes special keys and paste. Hiding the drawer or switching tabs detaches
   without ending the shell. Closing a terminal tab ends that PTY. The first
   build downloads a checksum-verified libghostty-vt release via `ghostty-vt-sys`.
-  Mouse reporting and graphical terminal protocols are not implemented.
+  Ghostty encodes mouse buttons, motion and wheel reports when an application
+  requests them. Shift+wheel stays local. The terminal renders inline Kitty
+  images (10 MiB storage, up to 128 visible placements) without file or shared
+  memory access. Virtual Unicode placeholders are not rendered.
 - Browser tabs accept HTTP(S) addresses, development servers, searches and
   local HTML links. Local pages require gateway local-file support. Resources
   are scoped to the page’s folder and limited to 32 MiB each. ⌘L focuses the

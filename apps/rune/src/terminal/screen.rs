@@ -17,6 +17,8 @@ struct Run {
 }
 #[derive(Default)]
 pub struct Screen {
+    pub(super) images: Vec<graphics::Placement>,
+    pub(super) pointer: pointer::Modes,
     above: usize,
     below: usize,
     rows: Vec<Line>,
@@ -106,6 +108,8 @@ impl Render {
         snapshot.clean()?;
         let below = distance.min(history);
         Ok(Screen {
+            images: vec![],
+            pointer: pointer::Modes::read(vt)?,
             above: history - below,
             below,
             rows: self.lines.clone(),
@@ -119,6 +123,9 @@ fn rgb(c: RgbColor) -> rune::Color {
 impl Screen {
     pub fn view(&self, t: Theme) -> El {
         let mut stack = col().w_full().child(el().h(self.above as f32 * CH));
+        for image in self.images.iter().take_while(|p| p.z < 0) {
+            stack = stack.child(image.view(self.above))
+        }
         for (y, line) in self.rows.iter().enumerate() {
             let mut strip = row().w_full().h(CH);
             for r in line.iter() {
@@ -139,7 +146,7 @@ impl Screen {
                 let mut cell = text(r.text.clone())
                     .font(font)
                     .color(fg)
-                    .selectable(true)
+                    .selectable(!self.pointer.tracking)
                     .h(CH);
                 if r.style.strikethrough {
                     cell = cell.strike(0, r.text.len(), Some(fg))
@@ -168,6 +175,9 @@ impl Screen {
                 )
             }
             stack = stack.child(strip)
+        }
+        for image in self.images.iter().skip_while(|p| p.z < 0) {
+            stack = stack.child(image.view(self.above))
         }
         stack.child(el().h(self.below as f32 * CH))
     }

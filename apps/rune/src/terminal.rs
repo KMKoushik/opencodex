@@ -4,6 +4,8 @@ use ghostty_vt::{
     terminal::{Event, Mode, Options, ScrollViewport, Terminal},
 };
 use rune::{El, Key, ScrollSpec, TextStyle, Tx, Waker, col, el, row, text};
+mod graphics;
+mod pointer;
 mod screen;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use screen::{CH, CW, Screen};
@@ -34,6 +36,7 @@ struct Frame {
 }
 type Mailbox = Arc<Mutex<Frame>>;
 enum Input {
+    Pointer(pointer::Report),
     Text(String),
     Key(key::Key, key::Mods),
     Paste(String),
@@ -41,6 +44,7 @@ enum Input {
     Scroll(usize),
 }
 pub struct Session {
+    pointer: pointer::Pointer,
     input: SyncSender<Input>,
     notify: UnixStream,
     mailbox: Mailbox,
@@ -75,6 +79,7 @@ impl Session {
             wake()
         });
         Ok(Self {
+            pointer: Default::default(),
             input,
             notify,
             mailbox,
@@ -91,6 +96,9 @@ impl Session {
         let frame = std::mem::take(&mut *self.mailbox.lock().unwrap());
         let changed = frame.screen.is_some() || frame.status.is_some();
         if let Some(screen) = frame.screen {
+            if screen.pointer != self.screen.pointer {
+                self.pointer = Default::default()
+            }
             self.screen = screen
         }
         if let Some(status) = frame.status {
@@ -135,9 +143,13 @@ fn run(
         max_scrollback: 5000,
     })?;
     vt.set_scrollback_max_lines(Some(5000))?;
+    let mut images = graphics::Images::new(&mut vt)?;
+    let epoch = Instant::now();
+    let mut animate = None;
     let mut render = screen::Render::new()?;
     let mut encoder = key::Encoder::new()?;
     let mut event = key::Event::new()?;
+    let mut mouse = pointer::Encoder::new()?;
     let mut distance = 0;
     let mut replay = true;
     let mut dirty = false;
@@ -150,6 +162,7 @@ fn run(
                     let data = match input {
                         Input::Resize(cols, rows) => {
                             vt.resize(cols, rows, CW.round() as u32, CH as u32)?;
+                            mouse.resize(cols, rows);
                             dirty = true;
                             first = true;
                             continue;
@@ -160,6 +173,7 @@ fn run(
                             continue;
                         }
                         Input::Text(s) => s,
+                        Input::Pointer(report) => mouse.encode(&vt, report)?,
                         Input::Paste(s) => {
                             let mut bytes = s.into_bytes();
                             let mut buf = vec![0; bytes.len() + 16];
@@ -228,6 +242,7 @@ fn run(
             }
             Err(e) => return Err(e.into()),
         }
+        dirty |= animate.is_some_and(|at| Instant::now() >= at);
         if dirty && (first && !replay || last.elapsed() >= Duration::from_millis(16)) {
             first = replay;
             let history = vt.scrollback_rows()?;
@@ -236,7 +251,14 @@ fn run(
             } else {
                 ScrollViewport::Row(history.saturating_sub(distance))
             });
-            let screen = render.draw(&vt, history, distance)?;
+            let mut screen = render.draw(&vt, history, distance)?;
+            if let Some(images) = &mut images {
+                animate = vt
+                    .tick_kitty_animations(epoch.elapsed().as_millis() as u64)?
+                    .and_then(|at| epoch.checked_add(Duration::from_millis(at)))
+                    .map(|at| at.max(Instant::now() + Duration::from_millis(16)));
+                screen.images = images.visible(&vt)?;
+            }
             out.lock().unwrap().screen = Some(screen);
             wake();
             dirty = false;
@@ -249,10 +271,12 @@ fn run(
                 PollFd::new(ws.get_ref(), PollFlags::IN),
                 PollFd::new(&listener, PollFlags::IN),
             ];
-            let timeout = dirty.then(|| {
-                Timespec::try_from(Duration::from_millis(16).saturating_sub(last.elapsed()))
-                    .unwrap()
-            });
+            let timeout = if dirty {
+                Some(Duration::from_millis(16).saturating_sub(last.elapsed()))
+            } else {
+                animate.map(|at| at.saturating_duration_since(Instant::now()))
+            }
+            .and_then(|wait| Timespec::try_from(wait).ok());
             match poll(&mut fds, timeout.as_ref()) {
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
@@ -684,6 +708,7 @@ pub fn view(s: &State, t: Theme, inset: f32) -> El {
         })
         .on_key(State::terminal_key)
         .child(session.screen.view(t));
+    let viewport = pointer::handlers(viewport, session.screen.pointer);
     out.child(toolbar).child(
         col()
             .key(format!("viewport-{}", d.tabs[d.active].id))
