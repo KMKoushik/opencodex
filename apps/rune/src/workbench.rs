@@ -8,8 +8,10 @@ use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, icon, row, text};
 use serde_json::Value;
 mod canvases;
 mod files;
+mod layout;
 pub use canvases::delete_dialog;
 pub use files::preview::code_line;
+pub use layout::Layout;
 
 #[derive(Clone, PartialEq)]
 pub enum Page {
@@ -65,6 +67,7 @@ impl Page {
 }
 #[derive(Default)]
 pub struct Panel {
+    layouts: layout::Layouts,
     canvas_tabs: Vec<(String, String)>,
     remove_canvas: Option<(String, String)>,
     deleting: bool,
@@ -310,6 +313,10 @@ impl State {
         )
     }
     pub fn close_panel(&mut self) {
+        if self.panel.page.as_ref().is_some_and(layout::persistent) {
+            self.panel.layouts.open = false;
+            self.panel.layouts.dirty = true;
+        }
         self.panel.remove_canvas = None;
         self.panel.files.video_full = false;
         self.panel.files.read.cancel();
@@ -334,6 +341,7 @@ impl State {
         {
             self.close_panel()
         } else {
+            let page = self.resume_tab(page);
             self.show(page)
         }
     }
@@ -353,6 +361,7 @@ impl State {
             self.panel.data = None;
         }
         self.panel.revision += 1;
+        self.panel.layouts.select(&page);
         self.panel.page = Some(page.clone());
         if page.workspace() {
             return self.show_workspace(page, !in_files);
@@ -397,6 +406,7 @@ impl State {
                         {
                             label.clone_from(&content.title)
                         }
+                        s.panel.layouts.dirty = true;
                         s.browser = Some(crate::browser::Browser::new(s.headless, Some(content)))
                     }
                     Err(e) => s.panel.data = Some(Err(e)),

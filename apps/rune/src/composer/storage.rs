@@ -43,6 +43,8 @@ struct SavedDraft {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
+    layouts: Vec<crate::workbench::Layout>,
+    #[serde(default)]
     browser: Vec<crate::browser::Layout>,
     prefs: Preferences,
     drafts: Vec<SavedDraft>,
@@ -53,6 +55,7 @@ pub struct Snapshot {
 pub struct Persistence {
     writer: Option<(SyncSender<Snapshot>, JoinHandle<()>)>,
     stamp: (u64, u64),
+    expanded: bool,
     prefs: Preferences,
     due: Option<Instant>,
     pub(super) dirty: bool,
@@ -125,6 +128,7 @@ impl State {
         };
         self.prefs = saved.prefs;
         self.pages.restore(saved.browser);
+        self.panel.restore_layouts(saved.layouts);
         self.hidden = self.prefs.sidebar_hidden;
         self.drafts.variants = saved.variants;
         self.drafts.project_models = saved.models;
@@ -169,6 +173,7 @@ impl State {
         let mut prefs = self.prefs.clone();
         prefs.sidebar_hidden = self.hidden;
         Snapshot {
+            layouts: self.saved_layouts(),
             browser: self.pages.saved(self.browser.as_ref()),
             prefs,
             models: drafts.project_models.clone(),
@@ -194,6 +199,9 @@ impl State {
         }
     }
     pub fn persist(&mut self, tx: &mut Tx) {
+        self.store.dirty |= self.panel.take_layout_dirty()
+            || self.store.expanded != self.panel.files.expanded_panel;
+        self.store.expanded = self.panel.files.expanded_panel;
         self.store.dirty |= std::mem::take(&mut self.pages.dirty);
         if self.store.writer.is_none() {
             return;
@@ -236,6 +244,10 @@ impl Drop for State {
         if let Some((tx, worker)) = self.store.writer.take() {
             if self.store.due.is_some()
                 || self.store.dirty
+                || self.pages.dirty
+                || self.panel.take_layout_dirty()
+                || self.store.expanded != self.panel.files.expanded_panel
+                || self.generation != self.store.stamp.0
                 || self.prefs != self.store.prefs
                 || self.drafts.current.revision != self.store.stamp.1
             {

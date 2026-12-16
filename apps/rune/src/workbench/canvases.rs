@@ -54,6 +54,7 @@ impl State {
             return;
         };
         tabs.remove(index);
+        self.panel.layouts.dirty = true;
         if matches!(&self.panel.page,Some(Page::Canvas(key,_)) if key==id) {
             let page = tabs
                 .get(index.min(tabs.len().saturating_sub(1)))

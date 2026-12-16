@@ -255,6 +255,7 @@ impl State {
             }
             self.board = Default::default();
             self.close_panel();
+            self.resume_workspace();
             return;
         }
         let (from, to) = if forward {
@@ -276,12 +277,11 @@ impl State {
         if self.directory() != Some(&self.terminal.directory) {
             self.hide_terminal()
         }
+        self.leave_workspace();
         self.leave_settings();
         self.link_read.cancel();
         self.board = Default::default();
         self.apps.reset();
-        self.close_panel();
-        self.reset_canvas_tabs();
         self.generation += 1;
         self.snapshot.cancel();
         self.models.cancel();
@@ -303,6 +303,7 @@ impl State {
             self.load_models()
         }
         self.refresh();
+        self.enter_workspace();
     }
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
         let mut changed = self.poll_terminal(tx);
@@ -496,7 +497,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                     if s.panel.active() {
                         s.close_panel()
                     } else {
-                        s.show(workbench::Page::Files(String::new()))
+                        s.reopen_workspace()
                     }
                 }),
             );
@@ -681,6 +682,7 @@ fn main() {
             rune::Key::Command('k') => s.lookup(false, tx),
             rune::Key::Escape if s.finding() => s.close_find(),
             rune::Key::Command('s') if s.edits.active() => s.save_file(),
+            rune::Key::Escape if s.panel.expanded() => s.panel.files.expanded_panel = false,
             rune::Key::Escape if s.panel.active() => s.close_panel(),
             rune::Key::Escape if s.board.title.is_some() => s.back(false),
             _ => return false,

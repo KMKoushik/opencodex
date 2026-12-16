@@ -21,17 +21,17 @@ pub struct Workspace {
     compact_tree: bool,
     refreshing: bool,
     pub read: rune::Latest<crate::Update>,
-    directory: String,
+    pub(super) directory: String,
     changes: bool,
-    branch: bool,
+    pub(super) branch: bool,
     filter: TextEdit,
     expanded: BTreeSet<String>,
     collapsed: BTreeSet<String>,
     tree: Tree,
     error: Option<String>,
     revision: u64,
-    tabs: Vec<Page>,
-    preview: Option<Page>,
+    pub(super) tabs: Vec<Page>,
+    pub(super) preview: Option<Page>,
     source: bool,
     full: bool,
     zoom: f32,
@@ -310,6 +310,7 @@ impl State {
                 self.show(page.clone())
             }
             if pin {
+                self.panel.layouts.dirty = true;
                 self.panel.files.pin(&page)
             }
         }
@@ -385,12 +386,13 @@ impl State {
             None
         }
     }
-    fn close_tab(&mut self, i: usize) {
+    pub(super) fn close_tab(&mut self, i: usize) {
         let f = &mut self.panel.files;
         if i >= f.tabs.len() {
             return;
         }
         let page = f.tabs.remove(i);
+        self.panel.layouts.dirty = true;
         f.pin(&page);
         if self.panel.page.as_ref() == Some(&page) {
             let next = f
@@ -615,6 +617,7 @@ fn header(s: &State, t: Theme) -> El {
                     })
                     .on_double_press(move |s: &mut State| {
                         if let Some(page) = s.panel.files.tabs.get(i).cloned() {
+                            s.panel.layouts.dirty = true;
                             s.panel.files.pin(&page)
                         }
                     }),

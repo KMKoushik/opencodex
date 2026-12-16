@@ -72,7 +72,11 @@ thread at startup, also useful with `--snap`.
   files, changes, terminals, browser, side chats and canvases in the right rail.
   The session popover shows context, Git totals, subagent costs, skills and MCP.
   Sign-in uses the system browser and the gateway's OAuth status and code routes.
-  Escape closes the panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
+  Escape restores an expanded panel, then closes it. ⌘W closes the active document.
+  ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
+  Switching threads restores the panel, width, tree and diff preferences, up to
+  64 document tabs and 12 canvas tabs per thread. Reopening a panel reloads its
+  contents from the gateway.
 - Files and Changes have a resizable, filterable folder tree. Single-click to
   preview, double-click to keep a tab. Review working or base-branch changes
   in unified or split view, expand unchanged lines, switch Markdown to source,

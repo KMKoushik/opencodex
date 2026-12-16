@@ -60,6 +60,8 @@ OpenCode remains the same externally owned service across UI reconnects and app 
 
   The workbench reads the same workspace, usage, child-session and side-chat routes. In-memory file drafts save with the gateway's content version. The visible terminal alone attaches to the same-origin gateway WebSocket; a worker decodes replay and live output with Ghostty VT and publishes the latest screen. Detaching never terminates the OpenCode-owned PTY.
 
+  Rune keeps the most recent 64 panel layouts in `workspace.json`. Each is scoped to a thread and its directory, and stores geometry, selections, document paths and canvas tab identities. Restoring re-reads content through the gateway. Unsaved editor buffers stay in memory.
+
   Rune native slots host separate ephemeral WebKit children. HTTP(S) browser tabs have no application IPC. A bounded set of per-thread URL layouts lives in `workspace.json`. Page comments run the shared annotation overlay in an isolated WebKit content world and attach a view-only snapshot to the draft. Opt-in WebKit offscreen renders use the same snapshot API and a never-ordered AppKit host.
 
   A canvas view navigates only to the gateway's CSP-sandboxed frame. Only that document has a message port. A per-view worker sends the theme, HTML and data, serializes revision-checked writes, adopts conflicts, and coalesces gateway SSE invalidations. Server calls are scoped to the host-selected canvas and replies to the requesting view and frame lifetime. Task actions use the existing gateway routes. The host accepts web and session links and accepts annotation results only for an active review.

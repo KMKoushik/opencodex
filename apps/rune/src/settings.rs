@@ -1,4 +1,4 @@
-use crate::{Result, State, Update, theme::*, workbench::Page};
+use crate::{Result, State, Update, theme::*};
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
@@ -51,7 +51,7 @@ impl State {
             return;
         }
         if self.apps.detail.is_none() {
-            self.close_panel()
+            self.suspend_workspace()
         }
         self.hide_terminal();
         self.settings = Settings {
@@ -75,7 +75,8 @@ impl State {
             self.settings = Settings {
                 version: self.settings.version + 1,
                 ..Default::default()
-            }
+            };
+            self.resume_workspace()
         }
     }
     fn load_general(&mut self) {
@@ -278,7 +279,7 @@ impl State {
                 if self.panel.active() {
                     self.close_panel()
                 } else {
-                    self.show(Page::Files(String::new()))
+                    self.reopen_workspace()
                 }
             }
             "sidebar.toggle" => self.hidden = !self.hidden,
@@ -292,7 +293,7 @@ impl State {
             {
                 self.close_terminal()
             }
-            "tab.close" if self.panel.active() => self.close_panel(),
+            "tab.close" if self.panel.active() => self.close_selected_tab(),
             "terminal.toggle" if self.directory().is_some() => self.toggle_terminal(),
             "find.open"
                 if self.thread.is_some() && !self.panel.active() && self.board.title.is_none() =>
