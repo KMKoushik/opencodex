@@ -74,6 +74,19 @@ final class UsageModel {
     self.client = client
   }
 
+  private static var current: UsageModel?
+
+  /// One model per gateway, kept between visits: the app loads it at launch, so Usage opens on
+  /// the limits at once and checks again in the background.
+  static func shared(_ client: GatewayClient) -> UsageModel {
+    if let current, current.client.base == client.base, current.client.token == client.token {
+      return current
+    }
+    let model = UsageModel(client: client)
+    current = model
+    return model
+  }
+
   func load() async {
     guard !fetching else { return }
     fetching = true
@@ -92,17 +105,17 @@ final class UsageModel {
 /// what's left, its pace, and when it resets (Limits).
 struct UsageSettings: View {
   enum Tab: String, CaseIterable, Identifiable {
-    case overview = "Overview", limits = "Limits"
+    case limits = "Limits", overview = "Overview"
     var id: String { rawValue }
   }
 
-  @State private var tab = Tab.overview
+  @State private var tab = Tab.limits
   @State private var model: UsageModel
   @State private var stats: UsageStatsModel
   @Environment(\.palette) private var palette
 
   init(client: GatewayClient) {
-    _model = State(initialValue: UsageModel(client: client))
+    _model = State(initialValue: UsageModel.shared(client))
     _stats = State(initialValue: UsageStatsModel(client: client))
   }
 
@@ -114,10 +127,10 @@ struct UsageSettings: View {
       .pickerStyle(.segmented)
       .accessibilityIdentifier("usage-tab")
       .padding(.bottom, 8)
-      if tab == .overview {
-        UsageOverview(model: stats)
-      } else {
+      if tab == .limits {
         limits
+      } else {
+        UsageOverview(model: stats)
       }
     }
     .overlay {
@@ -178,7 +191,7 @@ struct UsageSettings: View {
       }
     }
     .task {
-      // Like the desktop: fresh on open, then every five minutes while it shows.
+      // Like the desktop: shows what's loaded, checks again on open, then every five minutes.
       while !Task.isCancelled {
         await model.load()
         try? await Task.sleep(for: .seconds(300))

@@ -29,6 +29,8 @@ struct RootView: View {
           .modifier(NotificationsHost(client: client, events: connection.events))
           // A different gateway is a different app state; drop every screen's snapshots.
           .id(client.base)
+          // Usage opens on plan limits; load them now so it opens at once.
+          .task(id: client.base) { await UsageModel.shared(client).load() }
       }
     }
   }

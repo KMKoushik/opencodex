@@ -15,7 +15,21 @@ export function localEndpointResolver(external?: Endpoint): ResolveEndpoint {
   };
 }
 
+/** Timed-out health checks in a row (about 15 s apart) tolerated while OpenCode is busy. */
+const BUSY_CHECKS = 3;
+
+function isTimeout(error: unknown) {
+  for (let cause = error, depth = 0; cause && depth < 5; depth++) {
+    if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError'))
+      return true;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export class OpenCodeBackend {
+  private busy = 0;
+  private version?: string;
   private endpoint?: Endpoint;
   private client?: OpenCodeClient;
   private resolving?: Promise<OpenCodeClient | undefined>;
@@ -64,8 +78,17 @@ export class OpenCodeBackend {
         this.client = undefined;
         return { status: 'disconnected', message: 'This app requires OpenCode 2.x.' };
       }
+      this.busy = 0;
+      this.version = info.version;
       return { status: 'connected', version: info.version };
-    } catch {
+    } catch (error) {
+      // A long query (usage stats over months) holds OpenCode up for seconds. A check that
+      // only times out means it's busy, not gone: stay connected for a few checks instead of
+      // dropping the client. A refused connection still disconnects at once.
+      if (this.client && this.version && isTimeout(error) && ++this.busy <= BUSY_CHECKS)
+        return { status: 'connected', version: this.version };
+      this.busy = 0;
+      this.version = undefined;
       this.client = undefined;
       return {
         status: 'disconnected',

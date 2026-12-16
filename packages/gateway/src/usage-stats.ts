@@ -18,8 +18,12 @@ const shape: Record<UsagePeriod, { count: number; unit: 'hour' | 'day' }> = {
   '30d': { count: 30, unit: 'day' },
   '90d': { count: 90, unit: 'day' },
 };
-/** Concurrent stats queries; each scans OpenCode's database, which agents are also using. */
-const CONCURRENCY = 6;
+/**
+ * Stats queries run one at a time: each scans OpenCode's database synchronously and holds up
+ * its server meanwhile (a 90-day total takes seconds), so parallel queries starved its other
+ * requests, including the app's health check, and the app showed OpenCode as disconnected.
+ */
+const CONCURRENCY = 1;
 /** Finished buckets barely change, so switching periods reuses them for a while. */
 const CACHE_TTL = 10 * 60_000;
 const CACHE_LIMIT = 1_000;
@@ -48,13 +52,20 @@ export async function usageStats(
     signal,
     async (client, options) => {
       const location = { directory: homedir() };
-      const [total, catalog, providers, buckets] = await Promise.all([
-        client.session.stats(query(filter, edges[0]!, now, 'summary'), options),
+      const [[total, buckets], catalog, providers] = await Promise.all([
+        client.session
+          .stats(query(filter, edges[0]!, now, 'summary'), options)
+          .then(
+            async (total) =>
+              [
+                total,
+                await mapLimit(edges.slice(0, -1), CONCURRENCY, (from, index) =>
+                  bucketStats(client, filter, from, edges[index + 1]!, now, options),
+                ),
+              ] as const,
+          ),
         client.model.list({ location }, options).catch(() => undefined),
         client.provider.list({ location }, options).catch(() => undefined),
-        mapLimit(edges.slice(0, -1), CONCURRENCY, (from, index) =>
-          bucketStats(client, filter, from, edges[index + 1]!, now, options),
-        ),
       ]);
       const prices = new Map(
         catalog?.data.map((model) => [

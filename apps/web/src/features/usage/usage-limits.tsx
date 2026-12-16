@@ -4,7 +4,7 @@ import { RefreshIcon, Refresh01Icon, TradeDownIcon, TradeUpIcon } from '@hugeico
 import { HugeiconsIcon } from '@hugeicons/react';
 import type { UsageProvider, UsageWindow } from '@opencodex/contracts';
 import { Button } from '../../components/ui/button';
-import { api } from '../../lib/api';
+import { usageLimitsQuery } from './usage-queries';
 import { ProviderLogo } from '../chat/provider-logo';
 
 const logos: Record<UsageProvider['id'], string> = {
@@ -15,10 +15,10 @@ const logos: Record<UsageProvider['id'], string> = {
 
 export function UsageLimitsView({ connected }: { connected: boolean }) {
   const limits = useQuery({
-    queryKey: ['usage-limits'],
-    queryFn: ({ signal }) => api.usageLimits(signal),
+    ...usageLimitsQuery,
     enabled: connected,
-    staleTime: 60_000,
+    // Opening Usage shows the preloaded limits and checks again in the background.
+    refetchOnMount: 'always',
     refetchInterval: 5 * 60_000,
   });
   const now = useMinuteClock();

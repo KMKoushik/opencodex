@@ -6,22 +6,22 @@ import './usage.css';
 
 type Tab = 'overview' | 'limits';
 const tabs: { value: Tab; label: string }[] = [
-  { value: 'overview', label: 'Overview' },
   { value: 'limits', label: 'Limits' },
+  { value: 'overview', label: 'Overview' },
 ];
 
 export function UsagePage({ connected }: { connected: boolean }) {
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>('limits');
   return (
     <>
       <header className="usage-header">
         <h1>Usage</h1>
         <SegmentedControl label="Usage view" value={tab} options={tabs} onChange={setTab} />
       </header>
-      {tab === 'overview' ? (
-        <UsageOverview connected={connected} />
-      ) : (
+      {tab === 'limits' ? (
         <UsageLimitsView connected={connected} />
+      ) : (
+        <UsageOverview connected={connected} />
       )}
     </>
   );

@@ -20,6 +20,7 @@ import type {
 import { Button } from '../components/ui/button';
 import { TooltipLayer } from '../components/ui/tooltip-layer';
 import { useConnection } from '../features/connection/use-connection';
+import { usageLimitsQuery } from '../features/usage/usage-queries';
 import { useEvents } from '../features/connection/use-events';
 import { useNotificationTarget } from '../features/notifications/notifications';
 import {
@@ -159,6 +160,12 @@ export function App() {
   const queryClient = useQueryClient();
   const drafts = useDraftStore();
   const { connected } = useConnection();
+  // Usage opens on plan limits: load them (and the page) once connected, so it opens at once.
+  useEffect(() => {
+    if (!connected) return;
+    void queryClient.prefetchQuery(usageLimitsQuery);
+    void import('../features/usage/usage-page');
+  }, [connected, queryClient]);
   const live = useEvents(connected);
   const metadata = useQuery({
     queryKey: ['projects'],
