@@ -28,9 +28,14 @@ thread at startup, also useful with `--snap`.
 
 ## Development scope
 
-- The right rail opens details and subagent transcripts, files, working changes,
-  terminals, browser, side chats, session canvases and settings. Escape closes the
-  panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
+- New threads have starter prompts. ⌘[ and ⌘] navigate thread history.
+  Right-click a thread or use its title-bar menu for rename, fork, compact,
+  undo/redo, metadata, links and Markdown/JSON export.
+- The sidebar opens Tasks, Apps, settings and usage. The board uses the gateway
+  tasks plugin; external connections report it as unavailable. The app list
+  opens a canvas preview. Session details are in the title bar, with subagents,
+  files, changes, terminals, browser, side chats and canvases in the right rail.
+  Escape closes the panel. ⌘B toggles the sidebar, ⌘N starts a draft and ⌘, opens settings.
 - Text previews and diffs render visible lines only. Files up to 128 KiB can be
   edited. ⌘S saves against the original gateway version. Unsaved file edits,
   chat drafts and the appearance override live in memory until the app exits.

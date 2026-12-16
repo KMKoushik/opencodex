@@ -4,11 +4,12 @@ use crate::{
     composer::thread_info,
     theme::*,
 };
-use rune::{El, GrowthSpec, Icon, ScrollSpec, TextStyle, col, icon, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, TextStyle, col, icon, row, text};
 use serde_json::Value;
 
 #[derive(Clone, PartialEq)]
 pub enum Page {
+    Actions,
     Project,
     Search(String, Option<String>),
     Children(Option<String>),
@@ -30,6 +31,7 @@ pub enum Page {
 impl Page {
     fn title(&self) -> &str {
         match self {
+            Self::Actions => "Thread actions",
             Self::Project => "Open project",
             Self::Search(..) => "Search threads",
             Self::Children(_) => "Subagents",
@@ -77,6 +79,9 @@ pub struct Panel {
     revision: u64,
 }
 impl Panel {
+    pub fn popup(&self) -> bool {
+        self.page == Some(Page::Actions)
+    }
     pub fn active(&self) -> bool {
         self.page.is_some()
     }
@@ -111,7 +116,7 @@ fn read(api: &Api, page: Page, dir: String, id: String) -> Result<Content> {
     let mode = ("mode", "working");
     let fields = |rows| Ok(Content::Fields(rows));
     match page {
-        Page::Search(..) | Page::Project => unreachable!(),
+        Page::Search(..) | Page::Project | Page::Actions => unreachable!(),
         Page::Children(cursor) => {
             let query = cursor.as_deref().map(|c| [("cursor", c)]);
             let v: Value = api.get(
@@ -481,6 +486,10 @@ impl State {
         self.close_panel();
         self.panel.revision += 1;
         self.panel.page = Some(page.clone());
+        if page == Page::Actions {
+            self.panel.query = rune::TextEdit::new(self.thread.as_ref().map_or("", |t| &t.title));
+            return;
+        }
         if let Page::Search(query, cursor) = page {
             self.search(query, cursor);
             return;
@@ -605,74 +614,27 @@ impl State {
         )
     }
 }
-macro_rules! glyph{
-    ($name:literal,$line:literal)=>{{static SVG:Icon=Icon::svg($name,concat!("<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"",$line,"\"/></svg>"));&SVG}};
-}
 pub fn rail(s: &State, t: Theme) -> El {
     let mut result = col()
         .key("rail")
         .w(44.)
         .h_full()
         .items_center()
-        .gap(6.)
-        .py(10.)
-        .fill(t.under);
+        .gap(4.)
+        .fill(t.surface)
+        .child(
+            t.icon("open-folder", "Open project", &glyph::FolderOpen)
+                .size(36., 40.)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
+        );
     for (key, page, svg) in [
-        (
-            "details",
-            Page::Details,
-            glyph!(
-                "details",
-                "M4 7h5m4 0h7M4 17h10m4 0h2M9 5h4v4H9zM14 15h4v4h-4z"
-            ),
-        ),
-        (
-            "files",
-            Page::Files(String::new()),
-            glyph!(
-                "files",
-                "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z"
-            ),
-        ),
-        (
-            "changes",
-            Page::Changes,
-            glyph!("changes", "M4 3h16v18H4zM9 9h6m-3-3v6m-3 4h6"),
-        ),
-        (
-            "terminals",
-            Page::Terminals,
-            glyph!("terminals", "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"),
-        ),
-        (
-            "browser",
-            Page::Browser,
-            glyph!(
-                "browser",
-                "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3q-8 9 0 18q8-9 0-18"
-            ),
-        ),
-        (
-            "side",
-            Page::Side,
-            glyph!("side", "M3 4h15v11H9l-5 4v-4H3zM21 8v10h-3v3l-4-3h-2"),
-        ),
-        (
-            "canvases",
-            Page::Canvases,
-            glyph!(
-                "canvases",
-                "M3 3h8v8H3zM15 3h6v8h-6zM3 15h8v6H3zM15 15h6v6h-6z"
-            ),
-        ),
-        (
-            "settings",
-            Page::Settings,
-            glyph!(
-                "settings",
-                "M9 3h6l1 3 3 1 2 4-2 2 1 4-4 3-3-1-3 2-4-2v-3l-3-2V9l3-2 1-3zM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0"
-            ),
-        ),
+        ("files", Page::Files(String::new()), &glyph::Folder01),
+        ("changes", Page::Changes, &glyph::FileEdit),
+        ("subagents", Page::Children(None), &glyph::Bot),
+        ("side", Page::Side, &glyph::BubbleChatQuestion),
+        ("canvases", Page::Canvases, &glyph::DashboardSquare02),
+        ("terminals", Page::Terminals, &glyph::CommandLine),
+        ("browser", Page::Browser, &glyph::Globe02),
     ] {
         if matches!(page, Page::Details | Page::Side | Page::Canvases) && s.thread.is_none() {
             continue;
@@ -683,13 +645,10 @@ pub fn rail(s: &State, t: Theme) -> El {
         if page == Page::Side && s.parent.is_some() {
             continue;
         }
-        if page == Page::Settings {
-            result = result.child(spacer())
-        }
         let mut button = t
             .button(key, page.title())
             .help(page.title().to_owned())
-            .size(32., 32.)
+            .size(36., 36.)
             .px(0.)
             .center();
         if Some(&page) == s.panel.page.as_ref() {
@@ -701,12 +660,196 @@ pub fn rail(s: &State, t: Theme) -> El {
                 .on_press(move |s: &mut State| s.toggle(page.clone())),
         );
     }
-    result
+    row()
+        .h_full()
+        .w(44.)
+        .child(rune::el().h_full().w(1.).fill(t.border))
+        .child(result.w(43.))
 }
 fn action(t: Theme, key: &str, name: &str, page: Page) -> El {
     t.button(key, name)
         .child(label(name, 13., 500., t.ink))
         .on_press(move |s: &mut State| s.show(page.clone()))
+}
+impl State {
+    pub fn session_action(&mut self, route: &str, input: Value) {
+        let Some(thread) = &self.thread else { return };
+        if self.panel.creating || self.child_reader {
+            return;
+        }
+        let path = format!("/sessions/{}/{route}", thread.id);
+        let fork = input["action"] == "fork";
+        let generation = self.generation;
+        self.panel.creating = true;
+        self.request(
+            move |api| api.post(&path, input),
+            move |s, r| {
+                s.panel.creating = false;
+                if generation != s.generation {
+                    return;
+                }
+                match r {
+                    Ok(v) if fork => match thread_info(v) {
+                        Ok(thread) => {
+                            s.sidebar.upsert(s.project, thread.clone());
+                            s.open(s.project, thread)
+                        }
+                        Err(e) => s.chat.failure = Some(e),
+                    },
+                    Ok(_) => {
+                        s.close_panel();
+                        s.refresh();
+                        s.refresh_threads()
+                    }
+                    Err(e) => {
+                        s.panel.notice = Some(e.clone());
+                        s.chat.failure = Some(e)
+                    }
+                }
+            },
+        )
+    }
+    fn rename(&mut self) {
+        let title = self.panel.query.text.trim();
+        if !title.is_empty() {
+            self.session_action(
+                "action",
+                serde_json::json!({"action":"rename","title":title}),
+            )
+        }
+    }
+}
+pub fn actions(s: &State, t: Theme) -> El {
+    use serde_json::json;
+    let Some(th) = &s.thread else { return col() };
+    let mut out = col().key("thread-menu").gap(2.).scroll(ScrollSpec {
+        stick_bottom: false,
+    });
+    if let Some(err) = &s.panel.notice {
+        out = out.child(label(err, 13., 400., t.error).wrap())
+    }
+    let link = format!("opencodex://session/{}", th.id);
+    out = out.child(
+        t.button("copy-link", "Copy link")
+            .w_full()
+            .child(label("Copy link", 13., 400., t.ink))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                tx.copy(link.clone());
+                s.close_panel()
+            }),
+    );
+    for format in ["markdown", "json"] {
+        let name = if format == "json" {
+            "Export JSON"
+        } else {
+            "Export Markdown"
+        };
+        let id = th.id.clone();
+        out = out.child(
+            t.button(format, name)
+                .w_full()
+                .child(label(name, 13., 400., t.ink))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| {
+                    let id = id.clone();
+                    let ext = if format == "json" { "json" } else { "md" };
+                    tx.save_file(
+                        rune::FileDialogOptions {
+                            file_name: Some(format!("{id}.{ext}")),
+                            ..Default::default()
+                        },
+                        move |s: &mut State, result, _| match result {
+                            Ok(Some(path)) => s.request(
+                                move |api| {
+                                    let bytes = api.export(&id, format)?;
+                                    std::fs::write(path, bytes).map_err(|e| e.to_string())
+                                },
+                                |s, r| {
+                                    if let Err(e) = r {
+                                        s.chat.failure = Some(e)
+                                    } else {
+                                        s.close_panel()
+                                    }
+                                },
+                            ),
+                            Err(e) => s.panel.notice = Some(e.to_string()),
+                            Ok(None) => {}
+                        },
+                    )
+                }),
+        )
+    }
+    if s.child_reader {
+        return out;
+    }
+    out = out.child(
+        row()
+            .w_full()
+            .gap(6.)
+            .center_y()
+            .child(
+                rune::text_input(&s.panel.query, TextStyle::new(14., 400.))
+                    .key("rename")
+                    .label("Thread title")
+                    .w(0.)
+                    .grow(1.)
+                    .color(t.ink)
+                    .on_edit(|s: &mut State| &mut s.panel.query)
+                    .on_submit(|s: &mut State, _| s.rename()),
+            )
+            .child(
+                t.button("rename-submit", "Rename")
+                    .child(label("Rename", 13., 500., t.secondary))
+                    .on_press(State::rename),
+            ),
+    );
+    let mut list = vec![
+        (
+            "Regenerate title",
+            "action",
+            json!({"action":"regenerate-title"}),
+        ),
+        ("Fork thread", "action", json!({"action":"fork"})),
+        ("Compact", "action", json!({"action":"compact"})),
+        (
+            if th.pinned.is_some() { "Unpin" } else { "Pin" },
+            "focus",
+            json!({"action":if th.pinned.is_some(){"unpin"}else{"pin"}}),
+        ),
+        (
+            if th.done.is_some() {
+                "Mark as not done"
+            } else {
+                "Mark as done"
+            },
+            "focus",
+            json!({"action":if th.done.is_some(){"undone"}else{"done"}}),
+        ),
+        (
+            if th.muted { "Unmute" } else { "Mute" },
+            "mute",
+            json!({"muted":!th.muted}),
+        ),
+        ("Mark as unread", "unread", json!({"action":"mark"})),
+    ];
+    if let Some(id) = s.chat.last_prompt() {
+        list.push((
+            "Undo last prompt",
+            "action",
+            json!({"action":"undo","messageID":id}),
+        ))
+    }
+    if s.chat.info["revert"].is_object() {
+        list.push(("Redo", "action", json!({"action":"redo"})))
+    }
+    for (name, route, input) in list {
+        out = out.child(
+            t.button(name, name)
+                .w_full()
+                .child(label(name, 13., 400., t.ink))
+                .on_press(move |s: &mut State| s.session_action(route, input.clone())),
+        )
+    }
+    out
 }
 fn field(t: Theme, name: &str, value: &str) -> El {
     row()
@@ -840,6 +983,7 @@ pub fn panel(s: &State, t: Theme, width: f32) -> El {
         return out.child(crate::editor::view(s, t));
     }
     match page {
+        Page::Actions => return out.child(actions(s, t)),
         Page::Project | Page::Search(..) => {
             let project = *page == Page::Project;
             let placeholder = if project {

@@ -143,6 +143,14 @@ fn page(api: &Api, id: &str, cursor: Option<&str>, since: i64) -> Result<Page> {
     Ok(Page { blocks, older })
 }
 impl Chat {
+    pub fn last_prompt(&self) -> Option<&str> {
+        self.history
+            .iter()
+            .chain(&self.rows)
+            .rev()
+            .find(|b| matches!(b.kind, Kind::User))
+            .map(|b| b.key.as_str())
+    }
     pub fn clear_overlay(&mut self) {
         self.live.clear();
         self.locations.clear()
@@ -451,7 +459,7 @@ fn render(s: &State, n: usize, t: Theme, dark: bool, width: f32) -> El {
 }
 pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
     let c = &s.chat;
-    let mut center = col().w_full().h(0.).grow(1.).items_center().pb(24.);
+    let mut center = col().w_full().h(0.).grow(1.).items_center().pb(12.);
     if let Some(thread) = &s.thread {
         let count = c.rows.len() + c.history.len() + c.older.is_some() as usize;
         let stack = col()
@@ -475,15 +483,117 @@ pub fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
                 .child(stack),
         );
     } else {
-        center = center
-            .child(spacer().key("above"))
-            .child(el().key("logo").size(60., 60.).pixels(&s.logo))
+        let mut hero = col()
+            .w(width)
+            .items_center()
+            .pt(2.)
+            .child(el().key("logo").size(176., 176.).pixels(&s.hero))
             .child(
-                label("What should we work on?", 24., 600., t.ink)
-                    .key("headline")
-                    .pt(14.)
-                    .pb(26.),
+                label("What should we build?", 28., 600., t.ink)
+                    .pt(6.)
+                    .pb(12.),
+            )
+            .child(
+                label(
+                    "Any model, any provider. Your repo stays on your machine.",
+                    14.,
+                    400.,
+                    t.secondary,
+                )
+                .pb(10.),
+            )
+            .child(
+                t.button("project-picker", "Choose project")
+                    .h(44.)
+                    .border(1., t.hover)
+                    .radius(10.)
+                    .child(label(
+                        s.sidebar.projects[s.project].title(),
+                        19.,
+                        400.,
+                        t.secondary,
+                    ))
+                    .child(symbol(&glyph::ArrowDown01, 12., t.muted))
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
             );
+        if width >= 610. {
+            let mut starters = row().w_full().gap(12.).pt(28.);
+            for (key, svg, name, prompt) in [
+                (
+                    "explain",
+                    &glyph::BookOpen01,
+                    "Explain how this repo is put together",
+                    "Explain how this repo is put together: the main modules, how data flows between them, and where to start reading.",
+                ),
+                (
+                    "fix",
+                    &glyph::TestTube01,
+                    "Find and fix the failing test",
+                    "Run the tests, find the failing one, and fix the underlying bug.",
+                ),
+                (
+                    "review",
+                    &glyph::PlusMinus,
+                    "Review my uncommitted changes",
+                    "Review my uncommitted changes for bugs, missed edge cases, and anything that should be simpler.",
+                ),
+                (
+                    "plan",
+                    &glyph::LeftToRightListBullet,
+                    "Plan a refactor before touching code",
+                    "Plan a refactor before touching any code: what to change, in what order, and how to verify each step.",
+                ),
+            ] {
+                starters = starters.child(
+                    t.ceramic(
+                        col()
+                            .key(key)
+                            .role("button")
+                            .label(name)
+                            .focusable(true)
+                            .w(0.)
+                            .grow(1.)
+                            .min_h(106.)
+                            .padding(14.)
+                            .gap(12.)
+                            .radius(15.)
+                            .hover_fill(t.hover),
+                    )
+                    .child(
+                        row()
+                            .center()
+                            .size(30., 30.)
+                            .fill(t.ink)
+                            .radius(8.)
+                            .shadow(1., 5., t.shadow)
+                            .child(symbol(svg, 16., t.surface)),
+                    )
+                    .child(
+                        text(name)
+                            .font(TextStyle::new(13.5, 500.).lh(19.))
+                            .color(t.ink)
+                            .w_full()
+                            .wrap(),
+                    )
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.starter(prompt, tx)),
+                )
+            }
+            hero = hero.child(starters)
+        }
+        center = center
+            .child(
+                col()
+                    .w_full()
+                    .items_center()
+                    .max_h(470.)
+                    .shrink()
+                    .key("hero-scroll")
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(hero),
+            )
+            .child(el().h(34.).shrink());
     }
     if let Some(msg) = &c.failure {
         center = center.child(

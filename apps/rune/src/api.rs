@@ -87,6 +87,43 @@ impl Api {
                 .send_json(body),
         )
     }
+    pub fn export(&self, id: &str, format: &str) -> Result<Vec<u8>> {
+        let mut res = self
+            .agent
+            .get(format!("{}/api/sessions/{id}/export", self.origin))
+            .query("format", format)
+            .call()
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("Export failed: {}", res.status()));
+        }
+        res.body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| e.to_string())
+    }
+    pub fn patch(&self, path: &str, body: Value) -> Result<Value> {
+        decode(
+            self.agent
+                .patch(format!("{}/api{path}", self.origin))
+                .send_json(body),
+        )
+    }
+    pub fn put(&self, path: &str, body: Value) -> Result<Value> {
+        decode(
+            self.agent
+                .put(format!("{}/api{path}", self.origin))
+                .send_json(body),
+        )
+    }
+    pub fn delete(&self, path: &str) -> Result<Value> {
+        decode(
+            self.agent
+                .delete(format!("{}/api{path}", self.origin))
+                .call(),
+        )
+    }
     pub fn save_file(&self, body: Value) -> Result<Value> {
         decode(
             self.agent

@@ -24,6 +24,11 @@ impl Project {
 }
 #[derive(Clone, Deserialize)]
 pub struct Thread {
+    pub pinned: Option<f64>,
+    pub done: Option<f64>,
+    #[serde(default)]
+    pub muted: bool,
+    pub unread: Option<String>,
     pub id: String,
     pub title: String,
     pub directory: String,
@@ -38,6 +43,7 @@ struct Page {
 }
 #[derive(Default)]
 struct Group {
+    closed: bool,
     open: bool,
     loading: bool,
     error: Option<String>,
@@ -56,6 +62,7 @@ struct Entry {
 }
 #[derive(Default)]
 pub struct Sidebar {
+    focus: bool,
     pub projects: Vec<Project>,
     groups: Vec<Group>,
     rows: Vec<Entry>,
@@ -115,6 +122,9 @@ impl Sidebar {
         self.version += 1;
         self.rows.clear();
         for (i, g) in self.groups.iter().enumerate() {
+            if g.closed {
+                continue;
+            }
             let id = &self.projects[i].id;
             let mut push = |key, item| {
                 self.rows.push(Entry {
@@ -129,6 +139,9 @@ impl Sidebar {
             }
             if let Some(page) = &g.page {
                 for (n, t) in page.sessions.iter().enumerate() {
+                    if self.focus && (t.done.is_some() || t.muted) {
+                        continue;
+                    }
                     push(t.id.clone(), Item::Thread(n))
                 }
             }
@@ -152,6 +165,7 @@ impl State {
             .position(|p| p.id == project.id)
         {
             self.sidebar.groups[index].open = true;
+            self.sidebar.groups[index].closed = false;
             self.sidebar.rebuild();
             return index;
         }
@@ -242,30 +256,82 @@ fn entry(s: &State, n: usize, t: Theme) -> El {
                         .grow(1.)
                         .shrink()
                         .min_w(0.)
-                        .child(label(if group.open { "⌄" } else { "›" }, 15., 500., t.muted).w(12.))
-                        .child(label(name, 13., 600., t.ink))
+                        .child(symbol(
+                            if group.open {
+                                &glyph::Folder01
+                            } else {
+                                &glyph::ArrowRight01
+                            },
+                            16.,
+                            t.secondary,
+                        ))
+                        .child(label(name, 13., 400., t.secondary))
                         .on_press(move |s: &mut State| s.expand(i, true)),
                 )
                 .child(
-                    t.button(&format!("new-{i}"), "New thread")
-                        .child(label("+", 18., 450., t.secondary))
+                    t.icon(&format!("new-{i}"), "New thread", &glyph::Add01)
                         .on_press(move |s: &mut State| s.new_thread(i)),
+                )
+                .child(
+                    t.icon(
+                        &format!("close-project-{i}"),
+                        "Close project",
+                        &glyph::Cancel01,
+                    )
+                    .on_press(move |s: &mut State| {
+                        s.sidebar.groups[i].closed = true;
+                        s.sidebar.rebuild();
+                        if s.project == i
+                            && let Some(next) = s.sidebar.groups.iter().position(|g| !g.closed)
+                        {
+                            s.new_thread(next)
+                        }
+                    }),
                 )
         }
         Item::Thread(j) => {
             let thread = &group.page.as_ref().unwrap().sessions[j];
-            let selected = s.thread.as_ref().is_some_and(|v| v.id == thread.id);
-            let b = button(&thread.title).pl(29.);
+            let selected =
+                s.board.title.is_none() && s.thread.as_ref().is_some_and(|v| v.id == thread.id);
+            let b = button(&thread.title).pl(32.);
             let b = if selected { b.fill(t.selected) } else { b };
-            b.child(label(&thread.title, 13., 400., t.secondary).grow(1.))
-                .child(label(&age(thread.updated), 11., 400., t.muted))
-                .on_press(move |s: &mut State| {
-                    let thread = s.sidebar.groups[i].page.as_ref().unwrap().sessions[j].clone();
-                    s.open(i, thread);
-                })
+            let mut b = b
+                .child(
+                    label(
+                        &thread.title,
+                        13.,
+                        400.,
+                        if selected { t.ink } else { t.secondary },
+                    )
+                    .grow(1.),
+                )
+                .help(age(thread.updated));
+            if thread.pinned.is_some() {
+                b = b.child(symbol(&glyph::Pin, 14., t.muted))
+            }
+            if thread.done.is_some() {
+                b = b.child(symbol(&glyph::Tick02, 14., t.muted))
+            }
+            if selected && s.chat.active || !selected && thread.unread.is_some() {
+                b = b.child(el().size(6., 6.).radius(3.).fill(t.ink))
+            }
+            let copy = thread.clone();
+            b.on_secondary_press(move |s: &mut State, _, _| {
+                s.open(i, copy.clone());
+                s.show(crate::workbench::Page::Actions)
+            })
+            .on_press(move |s: &mut State| {
+                if let Some(thread) = s.sidebar.groups[i]
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.sessions.get(j))
+                {
+                    s.open(i, thread.clone())
+                }
+            })
         }
         Item::More => button("Show more")
-            .pl(29.)
+            .pl(32.)
             .child(label("Show more", 12., 500., t.muted))
             .on_press(move |s: &mut State| s.expand(i, false)),
         Item::Status => {
@@ -312,67 +378,105 @@ pub fn view(s: &State, t: Theme) -> El {
             move |s: &State, n| entry(s, n, t),
         )
         .virtual_rows_version(s.sidebar.version);
-    let status = if s.stream.offline {
-        t.error
-    } else if s.api.is_some() {
-        t.success
-    } else {
-        t.muted
+    let nav = |key: &str, name: &str, svg: &'static rune::Icon| {
+        let b = t
+            .button(key, name)
+            .w_full()
+            .h(32.)
+            .px(8.)
+            .gap(9.)
+            .child(symbol(svg, 16., t.ink))
+            .child(label(name, 13.5, 400., t.ink));
+        if s.board.title == Some(name) {
+            b.fill(t.selected)
+        } else {
+            b
+        }
     };
     col()
         .w(300.)
         .h_full()
         .px(10.)
-        .pb(12.)
+        .pb(10.)
         .fill(t.under)
         .child(
             row()
                 .h(40.)
                 .w_full()
                 .window_drag()
+                .pl(if cfg!(target_os = "macos") && !s.headless {
+                    74.
+                } else {
+                    0.
+                })
+                .child(
+                    t.icon("go-back", "Go back", &glyph::ArrowLeft02)
+                        .on_press(|s: &mut State| s.back(false)),
+                )
+                .child(
+                    t.icon("go-forward", "Go forward", &glyph::ArrowRight02)
+                        .on_press(|s: &mut State| s.back(true)),
+                )
                 .child(spacer())
                 .center_y()
                 .child(
-                    t.button("hide-sidebar", "Hide sidebar")
-                        .child(label("◧", 18., 400., t.secondary))
+                    t.icon("hide-sidebar", "Hide sidebar", &glyph::PanelLeftClose)
                         .on_press(|s: &mut State| s.hidden = true),
                 ),
         )
         .child(
             row()
-                .h(46.)
-                .px(8.)
+                .h(44.)
+                .pl(8.)
                 .center_y()
-                .child(el().size(26., 26.).pixels(&s.logo))
-                .child(label("open", 18., 800., t.muted).pl(8.))
+                .child(el().size(24., 24.).pixels(&s.logo))
+                .child(label("open", 18., 800., t.muted).pl(5.))
                 .child(label("codex", 18., 800., t.ink))
+                .child(el().w(7.))
+                .child(
+                    row()
+                        .size(29., 16.)
+                        .center()
+                        .radius(4.)
+                        .fill(t.accent)
+                        .child(label("Dev", 10., 600., rune::Color::srgb(0xffffff))),
+                )
                 .child(spacer())
                 .child(
-                    t.button("search", "Search threads")
+                    t.icon("search", "Search threads", &glyph::Search01)
                         .help("Search threads  ⌘K")
-                        .child(label("Search", 13., 500., t.secondary))
                         .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(false, tx)),
                 ),
         )
+        .child(el().h(4.))
+        .child(
+            nav("new-thread", "New thread", &glyph::PencilEdit02).on_press(|s: &mut State| {
+                if s.directory().is_some() {
+                    s.new_thread(s.project)
+                }
+            }),
+        )
+        .child(
+            nav("open-project", "Open project", &glyph::FolderOpen)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
+        )
+        .child(nav("tasks", "Tasks", &glyph::CheckList).on_press(|s: &mut State| s.board("Tasks")))
+        .child(nav("apps", "Apps", &glyph::GridView).on_press(|s: &mut State| s.board("Apps")))
+        .child(el().h(12.))
         .child(
             row()
-                .h(36.)
+                .h(38.)
                 .w_full()
-                .px(10.)
+                .pl(8.)
                 .center_y()
                 .child(label("Projects", 12., 550., t.muted))
                 .child(spacer())
                 .child(
-                    t.button("refresh-threads", "Refresh current project")
-                        .help("Refresh current project")
-                        .child(label("↻", 15., 450., t.secondary))
-                        .on_press(State::refresh_threads),
-                )
-                .child(
-                    t.button("open-project", "Open project")
-                        .help("Open project  ⌘O")
-                        .child(label("+", 16., 500., t.secondary))
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.lookup(true, tx)),
+                    t.icon("focus", "Focus view", &glyph::Inbox)
+                        .on_press(|s: &mut State| {
+                            s.sidebar.focus = !s.sidebar.focus;
+                            s.sidebar.rebuild()
+                        }),
                 ),
         )
         .child(
@@ -389,19 +493,30 @@ pub fn view(s: &State, t: Theme) -> El {
         .child(
             row()
                 .h(32.)
-                .px(10.)
+                .pl(8.)
                 .center_y()
                 .gap(8.)
-                .child(el().size(7., 7.).radius(4.).fill(status))
-                .child(label(
-                    if s.stream.offline {
-                        "Reconnecting…"
-                    } else {
-                        &s.status
-                    },
-                    12.,
-                    450.,
-                    t.muted,
-                )),
+                .child(
+                    t.button("settings", "Settings")
+                        .px(0.)
+                        .help(s.status.clone())
+                        .child(symbol(&glyph::Settings01, 16., t.secondary))
+                        .child(label(
+                            if s.stream.offline {
+                                "Settings · Reconnecting…"
+                            } else {
+                                "Settings"
+                            },
+                            13.5,
+                            400.,
+                            t.secondary,
+                        ))
+                        .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Settings)),
+                )
+                .child(spacer())
+                .child(
+                    t.icon("usage", "Usage", &glyph::DashboardSpeed01)
+                        .on_press(|s: &mut State| s.toggle(crate::workbench::Page::Limits)),
+                ),
         )
 }

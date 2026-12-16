@@ -85,6 +85,12 @@ impl Drafts {
     }
 }
 impl State {
+    pub fn starter(&mut self, text: &str, tx: &mut Tx) {
+        let d = &mut self.drafts.current;
+        d.editor = TextEdit::new(text);
+        d.revision += 1;
+        tx.focus_when_shown(format!("draft-{}", self.drafts.key), false);
+    }
     pub fn directory(&self) -> Option<&str> {
         self.thread
             .as_ref()
@@ -242,6 +248,10 @@ impl State {
 }
 pub fn thread_info(v: Value) -> crate::Result<Thread> {
     Ok(Thread {
+        pinned: v["metadata"]["opencodexPinned"].as_f64(),
+        done: v["metadata"]["opencodexDone"].as_f64(),
+        muted: v["metadata"]["opencodexMuted"] == true,
+        unread: v["metadata"]["opencodexUnread"].as_str().map(str::to_owned),
         id: v["id"].as_str().ok_or("Missing session ID")?.into(),
         title: v["title"].as_str().unwrap_or("New thread").into(),
         directory: v["location"]["directory"]

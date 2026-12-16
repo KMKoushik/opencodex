@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod board;
 mod browser;
 mod chat;
 mod composer;
@@ -19,6 +20,10 @@ use theme::*;
 
 type Update = Box<dyn FnOnce(&mut State) + Send>;
 struct State {
+    board: board::Board,
+    hero: Pixels,
+    history: Vec<(usize, Option<Thread>)>,
+    future: Vec<(usize, Option<Thread>)>,
     edits: editor::Edits,
     browser: Option<browser::Browser>,
     terminal: Option<terminal::Session>,
@@ -51,9 +56,16 @@ impl State {
     fn new() -> Self {
         let (tx, rx) = mpsc::sync_channel(128);
         let (w, h, bytes) =
-            rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/calico-96.png"))
+            rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/dev-96.png"))
+                .unwrap();
+        let (hw, hh, hbytes) =
+            rune::image::png_rgba_bytes(include_bytes!("../../web/src/assets/brand/dev-384.png"))
                 .unwrap();
         let mut s = Self {
+            board: Default::default(),
+            history: vec![],
+            future: vec![],
+            hero: Pixels::from_rgba(hw, hh, hbytes),
             edits: Default::default(),
             browser: None,
             terminal: None,
@@ -175,6 +187,7 @@ impl State {
         });
     }
     fn open(&mut self, i: usize, thread: Thread) {
+        self.remember();
         self.parent = None;
         self.child_reader = false;
         self.project = i;
@@ -182,13 +195,44 @@ impl State {
         self.navigate();
     }
     fn new_thread(&mut self, i: usize) {
+        self.remember();
         self.parent = None;
         self.child_reader = false;
         self.thread = None;
         self.project = i;
         self.navigate();
     }
+    fn remember(&mut self) {
+        if self.generation != 0 {
+            if self.history.len() == 100 {
+                self.history.remove(0);
+            }
+            self.history.push((self.project, self.thread.clone()));
+            self.future.clear();
+        }
+    }
+    fn back(&mut self, forward: bool) {
+        if self.board.title.is_some() {
+            self.board = Default::default();
+            self.close_panel();
+            return;
+        }
+        let (from, to) = if forward {
+            (&mut self.future, &mut self.history)
+        } else {
+            (&mut self.history, &mut self.future)
+        };
+        if let Some((project, thread)) = from.pop() {
+            to.push((self.project, self.thread.take()));
+            self.project = project;
+            self.thread = thread;
+            self.parent = None;
+            self.child_reader = false;
+            self.navigate()
+        }
+    }
     fn navigate(&mut self) {
+        self.board = Default::default();
         self.close_panel();
         self.generation += 1;
         self.snapshot.cancel();
@@ -220,6 +264,7 @@ impl State {
             self.models.take(),
             self.panel_read.take(),
             self.chat.permissions.take(),
+            self.board.update(),
         ]
         .into_iter()
         .flatten()
@@ -245,9 +290,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark.unwrap_or_else(|| cx.system_dark());
     let t = Theme::new(dark);
     let available = cx.window_size().0;
-    let hide = s.hidden || (available < 800. && s.panel.active());
+    let dock = s.panel.active() && !s.panel.popup();
+    let hide = s.hidden || (available < 800. && dock);
     let space = available - if hide { 0. } else { 301. };
-    let panel_width = if s.panel.active() {
+    let panel_width = if dock {
         (space * 0.44).clamp(340., 720.)
     } else {
         0.
@@ -258,7 +304,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h(40.)
         .w_full()
         .center_y()
-        .gap(12.)
+        .gap(10.)
         .px(20.)
         .window_drag();
     if hide {
@@ -282,7 +328,34 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .thread
         .as_ref()
         .map(|v| v.title.as_str())
-        .unwrap_or(project);
+        .unwrap_or("New thread");
+    if let Some(page) = s.board.title {
+        bar = bar.child(label(page, 13., 500., t.ink));
+        root = root.child(
+            col()
+                .w(0.)
+                .grow(1.)
+                .h_full()
+                .child(bar)
+                .child(el().h(1.).w_full().fill(t.border))
+                .child(board::view(s, t, space)),
+        );
+        if s.panel.active() {
+            root = root.child(workbench::panel(s, t, panel_width))
+        }
+        return root;
+    }
+    if s.api.is_some() {
+        bar = bar
+            .child(
+                row()
+                    .center_y()
+                    .gap(6.)
+                    .child(symbol(&glyph::Folder01, 14., t.secondary))
+                    .child(label(project, 13., 400., t.secondary)),
+            )
+            .child(label("/", 13., 400., t.muted));
+    }
     if let Some(parent) = &s.parent {
         let parent = parent.clone();
         bar = bar.child(
@@ -291,7 +364,33 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(move |s: &mut State| s.open(s.project, parent.clone())),
         );
     }
-    bar = bar.child(label(title, 14., 600., t.ink)).child(spacer());
+    bar = bar.child(label(title, 13., 500., t.ink)).child(spacer());
+    if s.thread.is_some() {
+        bar = bar
+            .child(
+                t.icon("thread-actions", "Thread actions", &glyph::MoreHorizontal)
+                    .on_press(|s: &mut State| s.toggle(workbench::Page::Actions)),
+            )
+            .child(
+                t.icon("details", "Session details", &glyph::InformationCircle)
+                    .on_press(|s: &mut State| s.toggle(workbench::Page::Details)),
+            )
+            .child(el().w(1.).h(14.).fill(t.border))
+            .child(
+                t.icon(
+                    "toggle-panel",
+                    "Toggle workspace panel",
+                    &glyph::PanelRightOpen,
+                )
+                .on_press(|s: &mut State| {
+                    if s.panel.active() {
+                        s.close_panel()
+                    } else {
+                        s.show(workbench::Page::Files(String::new()))
+                    }
+                }),
+            );
+    }
     let mut center = col().w_full().grow(1.).center().gap(12.).px(40.);
     if let Some(error) = &s.error {
         center = center.child(label(error, 14., 450., t.error).wrap()).child(
@@ -301,7 +400,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(State::connect),
         );
     } else if s.api.is_some() && !s.sidebar.projects.is_empty() {
-        let width = (space - panel_width - 48. - 44.).clamp(160., 768.);
+        let width = (space - panel_width - 48. - if s.thread.is_some() { 44. } else { 0. })
+            .clamp(160., 720.);
         center = chat::view(s, t, dark, width);
     } else {
         center = center
@@ -321,7 +421,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 t.muted,
             ));
     }
-    if !compact || !s.panel.active() {
+    if !compact || !dock {
         root = root.child(
             col()
                 .key("conversation")
@@ -329,18 +429,39 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.)
                 .h_full()
                 .child(bar)
+                .child(el().w_full().h(1.).fill(t.border))
                 .child(center),
         );
     }
-    if s.panel.active() {
+    if dock {
         root = root.child(workbench::panel(
             s,
             t,
             if compact { space - 44. } else { panel_width },
         ));
     }
-    if s.api.is_some() {
+    if s.api.is_some() && s.thread.is_some() {
         root = root.child(workbench::rail(s, t))
+    }
+    if s.panel.popup() {
+        root = root
+            .child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .on_press(State::close_panel),
+            )
+            .child(
+                workbench::actions(s, t)
+                    .absolute((available - 390.).max(0.), 38.)
+                    .w(250.)
+                    .max_h((cx.window_size().1 - 55.).max(120.))
+                    .padding(5.)
+                    .radius(9.)
+                    .fill(t.elevated)
+                    .border(1., t.border)
+                    .shadow(5., 18., t.shadow),
+            );
     }
     root
 }
@@ -360,11 +481,14 @@ fn main() {
         match e.key {
             rune::Key::Command('n') if s.directory().is_some() => s.new_thread(s.project),
             rune::Key::Command('b') => s.hidden = !s.hidden,
+            rune::Key::Command('[') => s.back(false),
+            rune::Key::Command(']') => s.back(true),
             rune::Key::Command('k') => s.lookup(false, tx),
             rune::Key::Command('o') => s.lookup(true, tx),
             rune::Key::Command('s') if s.edits.active() => s.save_file(),
             rune::Key::Command(',') if s.api.is_some() => s.toggle(workbench::Page::Settings),
             rune::Key::Escape if s.panel.active() => s.close_panel(),
+            rune::Key::Escape if s.board.title.is_some() => s.back(false),
             _ => return false,
         }
         true

@@ -1,4 +1,11 @@
 use rune::{Color, El, TextStyle, el, row, text};
+#[allow(non_upper_case_globals, dead_code)]
+pub mod glyph {
+    include!(concat!(env!("OUT_DIR"), "/icons.rs"));
+}
+pub fn symbol(svg: &'static rune::Icon, size: f32, color: Color) -> El {
+    rune::icon(svg, size).color(color)
+}
 
 /// Default light/dark output of apps/web/src/features/theme/theme.ts deriveTokens.
 #[derive(Clone, Copy)]
@@ -15,6 +22,9 @@ pub struct Theme {
     pub hover: Color,
     pub success: Color,
     pub error: Color,
+    pub accent: Color,
+    pub glaze: Color,
+    pub shadow: Color,
 }
 
 impl Theme {
@@ -34,6 +44,9 @@ impl Theme {
             hover: ink.alpha(if dark { 0.068 } else { 0.053 }),
             success: pair(0x1e7a3a, 0x5fd47f),
             error: pair(0xc0392b, 0xff7b72),
+            accent: pair(0x2464c0, 0x356fcd),
+            glaze: pair(0xffffff, 0x29292c),
+            shadow: Color::srgb(0).alpha(if dark { 0.28 } else { 0.085 }),
         }
     }
     pub fn button(self, key: &str, label: &str) -> El {
@@ -48,6 +61,19 @@ impl Theme {
             .px(9.)
             .radius(7.)
             .hover_fill(self.hover)
+    }
+    pub fn icon(self, key: &str, title: &str, svg: &'static rune::Icon) -> El {
+        self.button(key, title)
+            .help(title.to_owned())
+            .px(0.)
+            .size(28., 28.)
+            .center()
+            .child(symbol(svg, 16., self.secondary))
+    }
+    pub fn ceramic(self, base: El) -> El {
+        base.gradient(self.glaze, self.elevated)
+            .border_gradient(1., self.border, self.hover)
+            .shadow(2., 5., self.shadow)
     }
 }
 
