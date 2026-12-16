@@ -30,8 +30,9 @@ pub struct Browser {
     pub annotating: bool,
     loading: bool,
     crashed: bool,
-    web: Option<WebView>,
     navigation: Option<opencodex_webkit::Navigation>,
+    history: tabs::History,
+    web: Option<WebView>,
     hidden_at: Option<std::time::Instant>,
     host: Option<NativeView>,
     offscreen: Option<opencodex_webkit::Offscreen>,
@@ -141,7 +142,20 @@ impl Browser {
         if self.canvas.is_none() {
             let updates = self.updates.clone();
             self.navigation = opencodex_webkit::Navigation::observe(&web, move |event| {
-                updates.lock().unwrap().load = Some(tabs::Load::Progress(event));
+                let mut pending = updates.lock().unwrap();
+                match event {
+                    opencodex_webkit::Progress::AddressChanged => {
+                        if pending.address_changed {
+                            return;
+                        }
+                        pending.address_changed = true;
+                    }
+                    opencodex_webkit::Progress::Started => pending.load = Some(tabs::Load::Started),
+                    opencodex_webkit::Progress::Failed(url, e) => {
+                        pending.load = Some(tabs::Load::Failed(url, e))
+                    }
+                }
+                drop(pending);
                 progress()
             });
             if let Some(url) = self.files.destination(&self.url) {

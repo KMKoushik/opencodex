@@ -7,18 +7,73 @@ use url::Url;
 const MAX_TABS: usize = 12;
 const MAX_LIVE: usize = 4;
 pub(super) enum Load {
-    Progress(opencodex_webkit::Progress),
+    Started,
+    Failed(Option<String>, String),
     Location(String, bool, Option<String>),
     Crashed,
 }
 #[derive(Default)]
 pub(super) struct Pending {
+    pub address_changed: bool,
+    history: Option<(u64, [bool; 2])>,
     pub load: Option<Load>,
     pub title: Option<String>,
     pub comment: Option<(u64, Value)>,
     pub marked: Option<(u64, Option<Vec<u8>>)>,
     pub frame: Option<Vec<u8>>,
     pub open: Option<String>,
+}
+#[derive(Default)]
+pub(super) struct History {
+    native: [bool; 2],
+    document: [bool; 2],
+    generation: u64,
+    probing: bool,
+}
+impl Browser {
+    fn history_changed(
+        &mut self,
+        wake: rune::Waker,
+        result: Option<(u64, [bool; 2])>,
+        dirty: bool,
+    ) -> bool {
+        let Some(web) = &self.web else { return false };
+        let h = &mut self.history;
+        if dirty {
+            h.generation += 1;
+            h.native = [
+                web.can_go_back().unwrap_or(false),
+                web.can_go_forward().unwrap_or(false),
+            ];
+            h.document = [false; 2];
+        }
+        if let Some((generation, available)) = result {
+            h.probing = false;
+            if generation == h.generation {
+                h.document = available;
+                return true;
+            }
+        }
+        if !h.probing && !self.loading && !self.crashed && self.error.is_none() {
+            // WebKit omits script-created entries from its native back/forward
+            // list. Ask the isolated main frame about same-origin steps only.
+            h.probing = true;
+            let generation = h.generation;
+            let updates = self.updates.clone();
+            opencodex_webkit::isolated(
+                web,
+                "return JSON.stringify([!!window.navigation?.canGoBack,!!window.navigation?.canGoForward])",
+                move |value| {
+                    let available = value
+                        .and_then(|v| serde_json::from_str(&v).ok())
+                        .unwrap_or_default();
+                    updates.lock().unwrap().history = Some((generation, available));
+                    wake()
+                },
+            );
+        }
+        dirty
+    }
 }
 #[derive(Default)]
 pub(super) struct Tabs {
@@ -198,11 +253,18 @@ impl Browser {
     }
     pub(super) fn go(&mut self, url: String) {
         self.cancel();
-        if let (Some(nav), Some(web)) = (&self.navigation, &self.web) {
-            nav.stop(web);
+        if let Some(nav) = &self.navigation {
+            nav.stop();
         }
         self.files.reset();
-        *self.updates.lock().unwrap() = Pending::default();
+        self.history.generation += 1;
+        self.history.document = [false; 2];
+        let mut pending = self.updates.lock().unwrap();
+        if pending.history.is_some() {
+            self.history.probing = false
+        }
+        *pending = Pending::default();
+        drop(pending);
         self.loading = false;
         self.crashed = false;
         self.title.clear();
@@ -220,6 +282,9 @@ impl Browser {
             return self.cancel();
         }
         let Some(web) = &self.web else { return };
+        if self.host.as_ref().is_some_and(|host| host.in_window()) {
+            let _ = web.focus();
+        }
         let theme = annotation_theme(self.dark);
         self.annotating = true;
         self.review_id += 1;
@@ -411,18 +476,18 @@ impl State {
             b.frame = Some(rune::Pixels::from_rgba(w, h, rgba));
             changed = true;
         }
+        let history_changed = pending.load.is_some() || pending.address_changed;
+        let mut location = None;
         if let Some(event) = pending.load.take()
             && !b.files.waiting(&b.url)
         {
-            use opencodex_webkit::Progress;
             b.cancel();
             b.crashed = false;
             b.error = None;
             b.loading = false;
-            let mut location = None;
             match event {
-                Load::Progress(Progress::Started) => b.loading = true,
-                Load::Progress(Progress::Failed(url, error)) => {
+                Load::Started => b.loading = true,
+                Load::Failed(url, error) => {
                     b.error = Some(error);
                     location = url
                         .as_deref()
@@ -435,16 +500,37 @@ impl State {
                     b.loading = loading;
                 }
             }
-            if let Some(url) = location {
-                if b.address.text.as_str() != url
-                    && (tx.focused() != Some("address") || b.address.text.as_str() == b.url)
-                {
-                    b.address = TextEdit::new(&url)
-                }
-                self.pages.dirty |= b.url != url;
-                b.url = url;
-            }
             changed = true;
+        }
+        // Coalesce history edits without losing a simultaneous load event.
+        // Keep a typed address intact and never expose a local grant URL.
+        if pending.address_changed
+            && !b.loading
+            && !b.crashed
+            && b.error.is_none()
+            && !b.files.waiting(&b.url)
+            && let Some(raw) = b.web.as_ref().and_then(|w| w.url().ok())
+            && let Some(url) = files::display(&b.files.clone_grants(), &raw)
+        {
+            b.files.target = url.starts_with("file:").then_some(raw);
+            location = Some(url);
+            changed = true;
+        }
+        if let Some(url) = location {
+            if b.url != url && b.annotating {
+                b.cancel()
+            }
+            if b.address.text.as_str() != url
+                && (tx.focused() != Some("address") || b.address.text.as_str() == b.url)
+            {
+                b.address = TextEdit::new(&url)
+            }
+            self.pages.dirty |= b.url != url;
+            b.url = url;
+        }
+        if b.canvas.is_none() && (history_changed || pending.history.is_some()) {
+            changed |=
+                b.history_changed(self.wake.clone(), pending.history.take(), history_changed);
         }
         if let Some(title) = pending.title.take() {
             b.title = title;
@@ -580,17 +666,13 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
             "previous",
             "Back",
             &glyph::ArrowLeft01,
-            b.web
-                .as_ref()
-                .is_some_and(|v| v.can_go_back().unwrap_or(false)),
+            b.history.native[0] || b.history.document[0],
         ),
         (
             "next",
             "Forward",
             &glyph::ArrowRight01,
-            b.web
-                .as_ref()
-                .is_some_and(|v| v.can_go_forward().unwrap_or(false)),
+            b.history.native[1] || b.history.document[1],
         ),
         (
             "refresh-page",
@@ -625,12 +707,26 @@ pub(super) fn toolbar(b: &Browser, t: Theme) -> El {
                         }
                         let Some(web) = &b.web else { return };
                         b.error = match key {
+                            "previous" | "next"
+                                if b.history.document[usize::from(key == "next")] =>
+                            {
+                                opencodex_webkit::isolated(
+                                    web,
+                                    if key == "next" {
+                                        "history.forward()"
+                                    } else {
+                                        "history.back()"
+                                    },
+                                    |_| {},
+                                );
+                                Ok(())
+                            }
                             "previous" => web.go_back(),
                             "next" => web.go_forward(),
                             _ if b.loading => {
                                 b.loading = false;
                                 if let Some(nav) = &b.navigation {
-                                    nav.stop(web)
+                                    nav.stop()
                                 }
                                 Ok(())
                             }

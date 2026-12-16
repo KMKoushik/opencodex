@@ -216,7 +216,9 @@ thread at startup, also useful with `--snap`.
   are scoped to the page’s folder and limited to 32 MiB each. ⌘L selects the
   address, ⌘T opens a tab and ⌘W closes it. Stop pending connections from
   the toolbar, or use **Try again** after a load failure or renderer crash.
-  Each thread keeps up to 12 tabs. Up to four live pages retain navigation history;
+  Back and Forward follow page loads and same-document history, including
+  query and fragment changes. Each thread keeps up to 12 tabs. Up to four
+  live pages retain navigation history;
   the workspace file stores URLs and the selected tab, not cookies. Comment
   on a page or canvas to select elements, mark regions or draw. Attach the
   marks with or without a note. The draft includes the selection and a

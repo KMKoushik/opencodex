@@ -3,15 +3,20 @@
 use objc2::{
     ClassType, DeclaredClass, MainThreadOnly, Message, define_class, msg_send,
     rc::Retained,
-    runtime::{NSObject, NSObjectProtocol, ProtocolObject, Sel},
+    runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
 };
-use objc2_foundation::{NSError, NSURL, NSURLErrorCancelled, NSURLErrorFailingURLErrorKey};
+use objc2_foundation::{
+    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration, NSString, NSURL, NSURLErrorCancelled,
+    NSURLErrorFailingURLErrorKey, ns_string,
+};
 use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView};
 use std::cell::RefCell;
 use wry::{WebView, WebViewExtMacOS};
 
 pub enum Progress {
     Started,
+    AddressChanged,
     Failed(Option<String>, String),
 }
 struct Observer {
@@ -35,6 +40,18 @@ define_class!(
         }
     }
     impl Delegate {
+        // SAFETY: all observations are on a main-thread WKWebView. No
+        // change data or context pointers are dereferenced.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn url_changed(
+            &self,
+            _: Option<&NSString>,
+            _: Option<&AnyObject>,
+            _: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
+            _: *mut std::ffi::c_void,
+        ) {
+            (self.ivars().report)(Progress::AddressChanged)
+        }
         #[unsafe(method(forwardingTargetForSelector:))]
         fn forward(&self, _: Sel) -> &ProtocolObject<dyn WKNavigationDelegate> {
             &self.ivars().original
@@ -84,7 +101,32 @@ impl Delegate {
         ))
     }
 }
-pub struct Navigation(Retained<Delegate>);
+pub struct Navigation {
+    delegate: Retained<Delegate>,
+    view: Retained<WKWebView>,
+}
+fn observed() -> [&'static NSString; 3] {
+    [
+        ns_string!("URL"),
+        ns_string!("canGoBack"),
+        ns_string!("canGoForward"),
+    ]
+}
+impl Drop for Navigation {
+    fn drop(&mut self) {
+        // SAFETY: both objects are retained here. Unregister each key
+        // before either side can be released.
+        unsafe {
+            for key in observed() {
+                self.view.removeObserver_forKeyPath_context(
+                    &self.delegate,
+                    key,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+    }
+}
 impl Navigation {
     pub fn observe(web: &WebView, report: impl Fn(Progress) + 'static) -> Option<Self> {
         let view = web.webview();
@@ -99,12 +141,25 @@ impl Navigation {
             });
             let delegate: Retained<Delegate> = msg_send![super(delegate), init];
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            Some(Self(delegate))
+            // WKNavigationDelegate doesn't report history.pushState or hash
+            // changes. Observe WebKit's main-frame URL without page scripts.
+            for key in observed() {
+                view.addObserver_forKeyPath_options_context(
+                    &delegate,
+                    key,
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
+            Some(Self {
+                delegate,
+                view: view.into_super(),
+            })
         }
     }
-    pub fn stop(&self, web: &WebView) {
-        self.0.ivars().current.take();
+    pub fn stop(&self) {
+        self.delegate.ivars().current.take();
         // SAFETY: WKWebView stays retained for this main-thread call.
-        unsafe { web.webview().stopLoading() }
+        unsafe { self.view.stopLoading() }
     }
 }
