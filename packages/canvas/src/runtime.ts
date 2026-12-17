@@ -20,6 +20,7 @@ import type {
 } from '@opencodex/contracts/canvas';
 import type { Task } from '@opencodex/contracts';
 import { annotationOverlay } from './annotation-overlay';
+import { defineChartElement } from './chart-element';
 import { defineTaskElement } from './tasks-element';
 
 const CHANNEL = 'opencodex-canvas';
@@ -148,6 +149,7 @@ const canvas = Object.freeze({
 Object.defineProperty(window, 'canvas', { value: canvas, enumerable: true });
 
 function defineElements() {
+  defineChartElement();
   defineTaskElement({
     state: () => {
       watchTasks();

@@ -106,8 +106,8 @@ it again. Open views update live.
   \`--chart-6\` for series. \`prefers-color-scheme\` matches too.
 - OpenCodex also injects the kit stylesheet (see Design). Any rule you write wins over it.
 - Scripts, styles and fonts load from public CDNs: cdn.jsdelivr.net, unpkg.com,
-  cdnjs.cloudflare.com, esm.sh, and Google Fonts. Use a chart or diagram library when it
-  helps (Chart.js, D3, Mermaid). Nothing else is reachable: no requests to other hosts, no
+  cdnjs.cloudflare.com, esm.sh, and Google Fonts. Use Mermaid for diagrams when it helps.
+  Nothing else is reachable: no requests to other hosts, no
   local files, no localStorage. Data comes through \`canvas\`.
 - Links to web pages open in the browser; use \`#anchors\` to move within the page.
 - Build markup from data with \`textContent\`, or escape values you put in \`innerHTML\`.
@@ -169,7 +169,34 @@ Classes for the parts most pages need:
   "nothing here" line).
 
 Use them where they fit and adjust them with your own CSS where needed. Build anything else
-(charts, diagrams, timelines, custom visuals) yourself with the same tokens.
+(diagrams, timelines, custom visuals) yourself with the same tokens.
+
+### Charts
+
+Use \`<opencodex-chart>\` for standard charts instead of hand-drawing SVG. It handles theme,
+axes, resizing, a toggleable legend and values on hover, tap, drag or arrow keys. Reserve
+Chart.js or D3 for unusual visuals.
+
+\`\`\`html
+<opencodex-chart id="trend" aria-label="Orders and revenue"></opencodex-chart>
+<script>
+  const days = canvas.get('days', []);
+  document.querySelector('#trend').spec = {
+    labels: days.map(d => d.date),
+    series: [
+      { name: 'Orders', type: 'bar', values: days.map(d => d.orders) },
+      { name: 'Revenue', type: 'line', axis: 'right', format: 'usd', values: days.map(d => d.revenue) }
+    ]
+  };
+</script>
+\`\`\`
+
+One value per label (categories or YYYY-MM-DD): a number, \`null\` for a gap, or
+\`{ value: 42, estimate: true }\` for a faded bar. Series take \`type\` (line, area, bar),
+\`color\` (defaults to the chart palette) and \`format\` ('usd' or a number-to-string function;
+the first series on each axis formats its ticks). Bars group by default. Set \`stacked: true\`,
+\`sparkline: true\`, \`legend: false\`, \`estimateLabel\` or \`height\` in pixels on the spec as needed.
+Reassign \`.spec\` to update. For static markup the \`spec\` attribute accepts the same JSON.
 
 ### Principles
 
