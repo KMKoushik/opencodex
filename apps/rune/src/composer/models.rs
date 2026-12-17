@@ -274,6 +274,7 @@ impl State {
         };
         p.active = next;
         let height = list_height(model, p.rows.len());
+        tx.instant();
         tx.scroll_to_y(
             "picker-list",
             ((next as f32 + 0.5) * row_height(model) - height / 2.).max(0.),
@@ -442,6 +443,7 @@ pub(super) fn view(s: &State, t: Theme, menu: Menu) -> El {
                             .on_edit(|s: &mut State| &mut s.drafts.models.query)
                             .on_input_change(|s: &mut State, tx| {
                                 s.filter_models(None);
+                                tx.instant();
                                 tx.scroll_to_y("picker-list", 0.)
                             })
                             .on_key_preview(State::picker_key),

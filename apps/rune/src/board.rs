@@ -348,7 +348,7 @@ impl State {
         });
         tx.focus_when_shown("task-title", true);
         if n.is_none() {
-            tx.scroll_to_bottom(BUCKETS[bucket])
+            tx.scroll_to_bottom_instant(BUCKETS[bucket])
         }
     }
     fn finish_task_edit(&mut self) -> bool {

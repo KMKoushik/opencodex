@@ -398,7 +398,9 @@ impl State {
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let focused = cx.window_focused();
-    let frame = content(s, cx);
+    // Like OpenCode's app, changes land at once: Rune otherwise springs every layout change,
+    // fade and entrance, which reads as slow. Hover colours keep their short fades.
+    let frame = content(s, cx).instant_changes();
     if s.sidebar.focused == focused {
         return frame;
     }

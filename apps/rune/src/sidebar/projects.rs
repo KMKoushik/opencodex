@@ -265,6 +265,7 @@ impl State {
         p.error = None;
         if p.menu {
             self.sidebar.filter_projects();
+            tx.instant();
             tx.scroll_to_y("project-options", 0.);
             return;
         }
@@ -275,6 +276,7 @@ impl State {
         let parent = value[..=value.rfind('/').unwrap()].to_owned();
         if p.parent == parent {
             p.filter();
+            tx.instant();
             tx.scroll_to_y("folder-options", 0.);
             return;
         }

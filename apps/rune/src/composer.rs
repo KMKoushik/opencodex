@@ -548,7 +548,7 @@ impl State {
         self.drafts.current.error = None;
         let key = self.drafts.key.clone();
         if let Some(thread) = &self.thread {
-            tx.scroll_to_bottom(format!("timeline-{}", thread.id));
+            tx.scroll_to_bottom_instant(format!("timeline-{}", thread.id));
             self.start_prompt(key, capture);
             return;
         }

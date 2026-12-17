@@ -391,6 +391,7 @@ impl Draft {
         self.text.set_selection(r.start, r.end);
         let line = self.starts().partition_point(|&i| i <= r.start) - 1;
         let col = self.text.text[self.starts()[line]..r.start].chars().count();
+        tx.instant();
         tx.scroll_to_y("scroll", (line as f32 * ROW - height / 2.).max(0.));
         let x = col as f32 * 7.5;
         let end = x + (r.len().min(128) as f32) * 7.5;

@@ -447,6 +447,7 @@ impl State {
         let f = &mut self.panel.files;
         f.reveal = None;
         f.focus_row = None;
+        tx.instant();
         tx.scroll_to_y("file-tree", 0.);
         if f.changes || f.filter.text.trim().is_empty() {
             self.load_tree(false);

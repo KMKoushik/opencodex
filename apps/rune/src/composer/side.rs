@@ -128,7 +128,7 @@ impl State {
         if self.side_command() {
             return;
         }
-        tx.scroll_to_bottom(format!("timeline-{id}"));
+        tx.scroll_to_bottom_instant(format!("timeline-{id}"));
         self.admit_side(id)
     }
     pub(super) fn admit_side(&mut self, id: String) {
