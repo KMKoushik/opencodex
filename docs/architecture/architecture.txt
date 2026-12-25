@@ -10,7 +10,7 @@
   │  ┌───────── BROWSER ──────────┐     ┌──── ELECTRON RENDERER ─────┐   │               ┌───── ELECTRON MAIN ──────┐
   │  │                            │     │                            │   │  preload IPC  │                          │
   │  │  <>   Browser app          │     │  <>   Desktop app          ├───┼──────────────▶│  <>   apps/desktop       │
-  │  │                            │     │                            │◀──┼───────────────┤                          │
+  │  │                            │     │                            │◀──┼───────────────┤       Crash recovery     │
   │  │  localStorage: UI + type   │     │  Sandboxed UI + page tabs  │   │  web events   │  Window + browser guests │
   │  │  Models + session layout   │     │  Native IPC available      ├───┼──────────────▶│  Pick/reveal; local HTML │
   │  └────────────────────────────┘     └────────────────────────────┘   │               │  OS browser + clipboard  │
@@ -25,8 +25,8 @@
      ┌──────────────────────── LOCAL GATEWAY ──────────┴─────────────┐                   │  <>   Local app storage  │
 ┌────┤                                                               │                   │       electron-store     │
 │    │  <>   packages/gateway                                        │                   │  preferences.json        │
-│┌──▶│                                                               │                   │  Projects, UI + font size│
-││   │  Hono + V2 client; private service credentials                │                   │  Models + session layout │
+│┌──▶│                                                               │                   │  Projects, UI + models   │
+││   │  Hono + V2 client; private service credentials                │                   │  Logs + local crash dumps│
 ││   │  Bounded previews/logs; version-checked file writes           │                   │  Updater; browser profile│
 ││ ┌▶│  Native APIs; binary file handoff; ticketed PTY relay         │                   └──────────────────────────┘
 ││ │ │  Host files: video/PDF ranges, reveal targets, canvases       │

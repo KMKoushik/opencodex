@@ -4,6 +4,7 @@ import type { Connection, SessionPage } from '@opencodex/contracts';
 import { isAppSession, sessionSummary, sideChatParent } from '@opencodex/contracts';
 import { GatewayError } from './errors';
 import { previewFetch } from './preview-fetch';
+import type { GatewayLog } from './diagnostics';
 
 type ResolveEndpoint = (start: boolean) => Promise<Endpoint | undefined>;
 
@@ -33,10 +34,12 @@ export class OpenCodeBackend {
   private endpoint?: Endpoint;
   private client?: OpenCodeClient;
   private resolving?: Promise<OpenCodeClient | undefined>;
+  private lastStatus?: Connection['status'];
 
   constructor(
     private readonly resolveEndpoint: ResolveEndpoint = localEndpointResolver(),
     private readonly localFiles = true,
+    private readonly log?: GatewayLog,
   ) {}
 
   private async resolve(start = false): Promise<OpenCodeClient | undefined> {
@@ -65,6 +68,22 @@ export class OpenCodeBackend {
   }
 
   async connection(start = false): Promise<Connection> {
+    const started = performance.now();
+    const result = await this.health(start);
+    if (this.lastStatus !== result.status) {
+      this.lastStatus = result.status;
+      this.log?.(`opencode.${result.status}`);
+    }
+    this.log?.('opencode.health', {
+      status: result.status,
+      version: this.version,
+      timeouts: this.busy,
+      durationMs: Math.round(performance.now() - started),
+    });
+    return result;
+  }
+
+  private async health(start: boolean): Promise<Connection> {
     try {
       const client = await this.resolve(start);
       if (!client) {
@@ -193,7 +212,10 @@ export class OpenCodeBackend {
       }
     } finally {
       // A failed source must rediscover the service; cancellation by one browser must not reset it.
-      if (!signal.aborted && this.client === client) this.client = undefined;
+      if (!signal.aborted && this.client === client) {
+        this.log?.('opencode.stream.disconnected');
+        this.client = undefined;
+      }
     }
   }
 

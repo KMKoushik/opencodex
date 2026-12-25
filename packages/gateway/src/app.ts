@@ -49,6 +49,7 @@ import { Push, pushRoutes } from './push';
 import { appModelUpdateSchema, canvasIconUpdateSchema } from '@opencodex/contracts/canvas';
 import { playwrightRenderer, type PageRenderer } from './canvas-preview';
 import { hostUpdateRoutes, type HostUpdates } from './host-updates';
+import { traceRequests, type GatewayLog } from './diagnostics';
 
 /** OpenCode's app allows this for the title model plus its fallback to the thread's model. */
 const REGENERATE_TITLE_TIMEOUT = 90_000;
@@ -60,6 +61,7 @@ export function createApp(
     triggers?: boolean;
     remote?: RemoteAccess;
     push?: Push;
+    log?: GatewayLog;
     /** Renders canvas previews; the desktop app passes Electron's. */
     renderer?: PageRenderer;
     /** The desktop app's updater, so a paired phone can update it. */
@@ -67,6 +69,8 @@ export function createApp(
   } = {},
 ) {
   const app = new Hono();
+  const { log } = options;
+  if (log) app.use('*', traceRequests(log));
 
   app.use('*', async (c, next) => {
     const remote = remoteRequest(c);
@@ -125,8 +129,8 @@ export function createApp(
       ),
   });
   app.route('/api/tasks', taskRoutes(backend, tasks));
-  const canvasWatcher = createCanvasWatcher(CANVAS_ROOT);
-  const apps = new Apps(backend, CANVAS_ROOT, canvasWatcher.publish, tasks);
+  const canvasWatcher = createCanvasWatcher(CANVAS_ROOT, log);
+  const apps = new Apps(backend, CANVAS_ROOT, canvasWatcher.publish, tasks, log);
   if (options.triggers) {
     const stop = apps.schedule(canvasWatcher.subscribe);
     shutdown.addEventListener('abort', () => {
@@ -632,11 +636,15 @@ export function createApp(
     );
   });
 
+  let clients = 0;
   app.get('/api/events', (c) =>
     streamSSE(c, async (stream) => {
+      const requestId = c.get('requestId');
+      clients++;
+      log?.('sse.connected', { requestId, clients });
       const disconnected = new AbortController();
       stream.onAbort(() => disconnected.abort());
-      const signal = AbortSignal.any([disconnected.signal, shutdown]);
+      const signal = AbortSignal.any([disconnected.signal, c.req.raw.signal, shutdown]);
       const heartbeat = setInterval(() => {
         void stream.write(': keepalive\n\n').catch(() => disconnected.abort());
       }, 15_000);
@@ -659,6 +667,8 @@ export function createApp(
       } catch {
         if (!signal.aborted) await stream.writeSSE({ event: 'unavailable', data: '{}' });
       } finally {
+        clients--;
+        log?.('sse.disconnected', { requestId, clients, upstream: !signal.aborted });
         clearInterval(heartbeat);
         stopCanvases();
         disconnected.abort();
@@ -667,12 +677,14 @@ export function createApp(
   );
 
   app.all('/api/*', (c) => c.json({ message: 'Unknown API route.' }, 404));
-  app.onError((error, c) =>
-    error instanceof GatewayError
+  app.onError((error, c) => {
+    if (!(error instanceof GatewayError || error instanceof HTTPException))
+      log?.('gateway.handler.error', { requestId: c.get('requestId'), error });
+    return error instanceof GatewayError
       ? c.json({ message: error.message }, error.status)
       : error instanceof HTTPException
         ? c.json({ message: error.message || 'The request was rejected.' }, error.status)
-        : c.json({ message: 'The gateway could not complete this request.' }, 500),
-  );
+        : c.json({ message: 'The gateway could not complete this request.' }, 500);
+  });
   return app;
 }

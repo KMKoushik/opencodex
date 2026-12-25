@@ -443,6 +443,11 @@
       "value": "apps/desktop"
     },
     {
+      "x": 97,
+      "y": 12,
+      "value": "Crash recovery"
+    },
+    {
       "x": 92,
       "y": 13,
       "value": "Window + browser guests"
@@ -491,12 +496,12 @@
     {
       "x": 92,
       "y": 27,
-      "value": "Projects, UI + font size"
+      "value": "Projects, UI + models"
     },
     {
       "x": 92,
       "y": 28,
-      "value": "Models + session layout"
+      "value": "Logs + local crash dumps"
     },
     {
       "x": 92,

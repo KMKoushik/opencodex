@@ -22,6 +22,7 @@ import {
   type RemoteStatus,
 } from '@opencodex/contracts/remote';
 import { GatewayError } from './errors';
+import type { GatewayLog } from './diagnostics';
 
 const COOKIE = '__Host-opencodex';
 const COOKIE_AGE = 365 * 24 * 60 * 60;
@@ -504,7 +505,9 @@ export class RemoteAccess {
   private readonly file: string;
   private readonly served: boolean;
 
-  constructor(options: { file?: string; served: boolean }) {
+  private readonly log?: GatewayLog;
+  constructor(options: { file?: string; served: boolean; log?: GatewayLog }) {
+    this.log = options.log;
     this.file = options.file ?? join(homedir(), '.opencodex', 'remote.json');
     this.served = options.served;
     this.connector = new Connector(join(dirname(this.file), 'remote-cloudflared.pid'));
@@ -817,11 +820,16 @@ export class RemoteAccess {
         server.once('error', reject);
         server.listen(port, '127.0.0.1', () => {
           server.off('error', reject);
+          server.on('error', (error) => {
+            if (this.log) this.log('gateway.remote.error', { error });
+            else console.error('Remote listener error', error);
+          });
           resolve();
         });
       });
     } catch (error) {
       closeTerminals();
+      this.log?.('gateway.remote.error', { error });
       this.listener = {
         state: 'failed',
         message:

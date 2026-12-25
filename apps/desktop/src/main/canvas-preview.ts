@@ -38,9 +38,19 @@ export const renderCanvasPreview: PageRenderer = async ({ url, script, width, sc
     const { level, message } = event;
     // Development builds warn about the shell's CSP in every window; it isn't the page's.
     if (level === 'debug' || message.includes('Electron Security Warning')) return;
-    logs.push({ level: level === 'info' ? 'log' : level, text: message });
+    if (logs.length < 100)
+      logs.push({ level: level === 'info' ? 'log' : level, text: message.slice(0, 4000) });
   });
-  try {
+  // A crashed or blocked renderer may never resolve executeJavaScript itself.
+  const failed = Promise.withResolvers<never>();
+  contents.once('render-process-gone', (_event, details) =>
+    failed.reject(new Error(`Preview renderer stopped (${details.reason}).`)),
+  );
+  const timeout = setTimeout(
+    () => failed.reject(new Error('The page didn’t finish loading in 20 seconds.')),
+    PREVIEW_TIMEOUT,
+  );
+  async function render() {
     await window.loadURL(url);
     // Before any page is loaded the debugger never answers; the canvas is written after this.
     contents.debugger.attach();
@@ -48,9 +58,7 @@ export const renderCanvasPreview: PageRenderer = async ({ url, script, width, sc
       features: [{ name: 'prefers-color-scheme', value: scheme }],
     });
     await contents.executeJavaScript(script);
-    const deadline = Date.now() + PREVIEW_TIMEOUT;
     while (!(await contents.executeJavaScript('window.__opencodexRendered || 0'))) {
-      if (Date.now() > deadline) throw new Error('The page didn’t finish loading in 20 seconds.');
       await delay(100);
     }
     // Let charts and fonts settle after the load event.
@@ -67,7 +75,11 @@ export const renderCanvasPreview: PageRenderer = async ({ url, script, width, sc
       tiles.push((await contents.capturePage({ x: 0, y: top, width, height })).toPNG());
     }
     return { ...size, tiles, logs };
+  }
+  try {
+    return await Promise.race([render(), failed.promise]);
   } finally {
-    window.destroy();
+    clearTimeout(timeout);
+    if (!window.isDestroyed()) window.destroy();
   }
 };

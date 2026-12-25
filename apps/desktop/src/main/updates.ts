@@ -3,8 +3,9 @@ import updater from 'electron-updater';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { desktopChannels, type DesktopUpdateState } from '@opencodex/contracts/desktop';
+import type { DesktopLog } from './log';
 
-export function createUpdates(beforeInstall: () => Promise<void>) {
+export function createUpdates(beforeInstall: () => Promise<void>, log: DesktopLog['log']) {
   const disabledReason = !app.isPackaged
     ? 'Updates are available in installed builds, not development.'
     : process.platform !== 'darwin'
@@ -20,6 +21,8 @@ export function createUpdates(beforeInstall: () => Promise<void>) {
   const { autoUpdater } = updater;
   let finishingInstall = false;
   function publish(next: DesktopUpdateState) {
+    if (next.status !== state.status)
+      log('updates.state', { status: next.status, version: next.version });
     state = next;
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.webContents.isDestroyed())
@@ -28,7 +31,7 @@ export function createUpdates(beforeInstall: () => Promise<void>) {
   }
   function fail(error: unknown) {
     finishingInstall = false;
-    console.error('Desktop update failed:', error);
+    log('updates.error', { error, status: state.status });
     publish({
       ...state,
       status: state.status === 'installing' ? 'ready' : state.version ? 'available' : 'error',

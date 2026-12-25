@@ -22,6 +22,7 @@ import {
   type CanvasTasks,
 } from '@opencodex/contracts/canvas';
 import { GatewayError } from './errors';
+import type { GatewayLog } from './diagnostics';
 import { loadTypeScript, transpile, typeCheck } from './canvas-build';
 import {
   PREVIEW_THEMES,
@@ -623,7 +624,7 @@ function collect(logs: PageLog[], errors: Set<string>, warnings: Set<string>, ou
 }
 
 /** Watches the canvases folder and reports changes, while anyone is listening. */
-export function createCanvasWatcher(directory: string) {
+export function createCanvasWatcher(directory: string, log?: GatewayLog) {
   const listeners = new Set<(event: CanvasEvent) => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let watcher: FSWatcher | undefined;
@@ -667,7 +668,8 @@ export function createCanvasWatcher(directory: string) {
         }, 40),
       );
     });
-    watcher.on('error', () => {
+    watcher.on('error', (error) => {
+      log?.('gateway.watcher.error', { error });
       watcher?.close();
       watcher = undefined;
     });
@@ -677,7 +679,7 @@ export function createCanvasWatcher(directory: string) {
     publish: emit,
     subscribe(listener: (event: CanvasEvent) => void) {
       listeners.add(listener);
-      void start().catch(() => {});
+      void start().catch((error: unknown) => log?.('gateway.watcher.error', { error }));
       return () => {
         listeners.delete(listener);
         if (listeners.size) return;
@@ -823,7 +825,13 @@ export function canvasRoutes(apps: Apps, renderer: () => Promise<PageRenderer | 
     const input = canvasCallSchema.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ message: 'Send the arguments as { args: [] }.' }, 400);
     const source = c.req.query('source') === 'agent' ? 'agent' : 'view';
-    const value = await apps.call(c.req.param('id'), c.req.param('name'), input.data.args, source);
+    const value = await apps.call(
+      c.req.param('id'),
+      c.req.param('name'),
+      input.data.args,
+      source,
+      c.get('requestId'),
+    );
     return c.json({ value: value ?? null });
   });
   return app;
