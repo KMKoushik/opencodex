@@ -309,8 +309,12 @@ export class Connector {
         if (Number.isFinite(started))
           await writeFile(this.pidFile, `${pid} ${started}`, { mode: 0o600 });
       });
-    child.stderr?.on('error', () => undefined);
-    if (child.stderr) createInterface({ input: child.stderr }).on('line', (line) => this.log(line));
+    if (child.stderr)
+      createInterface({ input: child.stderr })
+        .on('line', (line) => this.log(line))
+        .on('error', (error) => {
+          if (this.child === child) this.message = error.message;
+        });
     let finished = false;
     const finish = (message: string) => {
       if (finished || this.child !== child) return;
@@ -322,7 +326,7 @@ export class Connector {
       this.message ??= message;
       this.retry(target);
     };
-    child.once('error', (error) => {
+    child.on('error', (error) => {
       this.message = error.message;
       // Spawn failures emit no exit event.
       if (child.pid === undefined) finish(error.message);

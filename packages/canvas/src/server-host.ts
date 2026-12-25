@@ -15,7 +15,12 @@ type Incoming =
   | { type: 'call'; call: string; name: string; args: unknown[] }
   | { type: 'reply'; id: number; value?: unknown; error?: string };
 
-const send = (message: unknown) => process.send?.(message);
+const send = (message: Record<string, unknown>) => {
+  // The gateway is the worker's only owner; a broken channel ends its lifetime.
+  process.send?.(message, (error: Error | null) => {
+    if (error) process.exit(1);
+  });
+};
 const current = new AsyncLocalStorage<string>();
 const waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 let nextID = 0;
@@ -36,8 +41,8 @@ function shell(input: { command: string; cwd?: string; input?: string; timeout?:
       if (target === 'stdout' && stdout.length < MAX_OUTPUT) stdout += chunk;
       if (target === 'stderr' && stderr.length < MAX_OUTPUT) stderr += chunk;
     };
-    child.stdout.on('data', collect('stdout'));
-    child.stderr.on('data', collect('stderr'));
+    child.stdout.on('data', collect('stdout')).on('error', reject);
+    child.stderr.on('data', collect('stderr')).on('error', reject);
     const timer = setTimeout(() => child.kill('SIGTERM'), input.timeout ?? 120_000);
     child.on('error', (error) => {
       clearTimeout(timer);
@@ -49,7 +54,9 @@ function shell(input: { command: string; cwd?: string; input?: string; timeout?:
     });
     // A command can exit before reading its input (`echo hi`), and writing to the closed pipe
     // then fails with EPIPE. Unhandled, that error crashed this whole app process.
-    child.stdin.on('error', () => {});
+    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') reject(error);
+    });
     if (input.input) child.stdin.end(input.input);
     else child.stdin.end();
   });

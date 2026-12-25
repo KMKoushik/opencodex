@@ -23,6 +23,7 @@ import type { TaskService } from './tasks';
 import { folder, listCanvases, readServerSource, readValue, SERVER, writeValue } from './canvases';
 import { CANVAS_SERVER_HOST } from './canvas-runtime.generated';
 import { originalLine } from './canvas-build';
+import type { GatewayLog } from './diagnostics';
 
 type Loaded = { functions: string[]; triggers: Record<string, { every: string }>; error?: string };
 type Source = NonNullable<Awaited<ReturnType<typeof readServerSource>>>;
@@ -39,7 +40,8 @@ const MAX_DELAY = 2 ** 31 - 1;
 
 /** One running `server.ts`: a child process that loads the files and runs calls. */
 class Worker {
-  readonly loaded: Promise<Loaded>;
+  private readonly loading = Promise.withResolvers<Loaded>();
+  readonly loaded = this.loading.promise;
   readonly abort = new AbortController();
   private readonly child: ChildProcess;
   private readonly calls = new Map<
@@ -57,6 +59,7 @@ class Worker {
     cwd: string,
     private readonly handle: (worker: Worker, request: Request) => Promise<unknown>,
     private readonly log: (call: string | undefined, line: string) => void,
+    private readonly report: GatewayLog,
   ) {
     this.child = spawn(process.execPath, ['-e', CANVAS_SERVER_HOST], {
       cwd,
@@ -64,15 +67,36 @@ class Worker {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
+    this.child.on('error', (error) => this.failed(error));
+    this.child.on('disconnect', () => {
+      if (this.alive) this.failed(new Error('IPC channel closed'));
+    });
+    this.child.on('exit', (code, signal) => {
+      this.finish(`server.ts exited (${signal ?? code}).`);
+    });
+    this.child.on('close', (code, signal) => {
+      this.report('worker.exit', {
+        pid: this.child.pid,
+        code,
+        signal,
+        retired: this.retired,
+        // Untrusted stderr may include source, prompts or secrets. Keep diagnostic frames only.
+        stderr: this.stderr
+          .split('\n')
+          .filter((line) => /^\s+at .*?(?:node:|canvas:\/\/\/).*:\d+:\d+\)?$/.test(line))
+          .slice(-6)
+          .join('\n'),
+      });
+    });
+    this.child.stderr?.on('error', (error) => this.report('worker.stderr.error', { error }));
     this.child.stderr?.on('data', (chunk: Buffer) => {
       this.stderr = (this.stderr + chunk.toString()).slice(-4000);
     });
-    let settle: (value: Loaded) => void = () => {};
-    this.loaded = new Promise((resolve) => (settle = resolve));
     this.child.on('message', (message: Record<string, unknown>) => {
+      if (!this.alive) return;
       if (message.type === 'loaded') {
         const { functions, triggers, error } = message as unknown as Loaded;
-        settle({ functions, triggers, ...(error ? { error } : {}) });
+        this.loading.resolve({ functions, triggers, ...(error ? { error } : {}) });
       } else if (message.type === 'log') this.log(message.call as string, String(message.line));
       else if (message.type === 'result') {
         const pending = this.calls.get(message.call as string);
@@ -82,46 +106,72 @@ class Worker {
         this.settled();
       } else if (message.type === 'request') {
         const request = message as unknown as Request;
+        const trace = { runId: request.call, ipcId: request.id, op: request.op };
+        const started = performance.now();
+        this.report('worker.request', trace);
+        const reply = (fields: Record<string, unknown>) => {
+          this.report('worker.reply', {
+            ...trace,
+            failed: 'error' in fields,
+            durationMs: Math.round(performance.now() - started),
+          });
+          this.send({ type: 'reply', id: request.id, ...fields }, trace);
+        };
         this.handle(this, request).then(
-          (value) => this.send({ type: 'reply', id: request.id, value: value ?? null }),
+          (value) => reply({ value: value ?? null }),
           (error: unknown) =>
-            this.send({
-              type: 'reply',
-              id: request.id,
-              error: error instanceof Error ? error.message : String(error),
-            }),
+            reply({ error: error instanceof Error ? error.message : String(error) }),
         );
       }
     });
-    this.child.on('exit', (code, signal) => {
-      this.alive = false;
-      this.abort.abort();
-      const reason = this.retired
-        ? 'server.ts stopped.'
-        : `server.ts exited (${signal ?? code}).${this.stderr ? `\n${this.stderr.trim()}` : ''}`;
-      settle({ functions: [], triggers: {}, error: reason });
-      for (const pending of this.calls.values()) pending.reject(new Error(reason));
-      this.calls.clear();
-    });
+    this.report('worker.spawn', { pid: this.child.pid });
     this.send({ type: 'load', modules: source.modules, entry: source.entry });
     this.settled();
   }
 
-  private send(message: unknown) {
-    if (this.alive && this.child.connected) this.child.send(message as never);
+  private finish(reason: string) {
+    if (!this.alive) return;
+    this.alive = false;
+    clearTimeout(this.idle);
+    this.abort.abort();
+    this.loading.resolve({ functions: [], triggers: {}, error: reason });
+    for (const pending of this.calls.values()) pending.reject(new Error(reason));
+    this.calls.clear();
+  }
+
+  private failed(error: unknown, trace?: Record<string, unknown>) {
+    if (!this.alive) return;
+    this.report('worker.error', { pid: this.child.pid, pending: this.calls.size, ...trace, error });
+    this.finish(
+      `server.ts disconnected: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    if (this.child.pid) this.child.kill();
+  }
+
+  private send(message: Record<string, unknown>, trace?: Record<string, unknown>) {
+    if (!this.alive) return;
+    // connected is only a snapshot. A write can still fail after the child has gone.
+    try {
+      this.child.send(message, (error) => {
+        if (error) this.failed(error, trace);
+      });
+    } catch (error) {
+      this.failed(error, trace);
+    }
   }
 
   call(call: string, name: string, args: unknown[]) {
+    if (!this.alive) return Promise.reject(new Error('server.ts is no longer running.'));
     clearTimeout(this.idle);
     return new Promise<unknown>((resolve, reject) => {
       this.calls.set(call, { resolve, reject });
-      this.send({ type: 'call', call, name, args });
+      this.send({ type: 'call', call, name, args }, { runId: call });
     });
   }
 
   /** No calls left: stop now if replaced, otherwise after a while idle. */
   private settled() {
-    if (this.calls.size) return;
+    if (!this.alive || this.calls.size) return;
     clearTimeout(this.idle);
     if (this.retired) this.stop();
     else this.idle = setTimeout(() => this.stop(), IDLE_MS);
@@ -134,9 +184,10 @@ class Worker {
   }
 
   stop() {
-    clearTimeout(this.idle);
+    if (!this.alive) return;
     this.retired = true;
-    if (this.alive) this.child.kill();
+    this.finish('server.ts stopped.');
+    this.child.kill();
   }
 }
 
@@ -152,6 +203,7 @@ export class Apps {
   private readonly live = new Map<string, Map<string, AppRun>>();
   private readonly saving = new Map<string, Promise<unknown>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>[]>();
+  private readonly firing = new Set<string>();
   private readonly announced = new Map<string, ReturnType<typeof setTimeout>>();
   /** A chat's project never changes, so each is looked up once. */
   private readonly projects = new Map<string, Promise<string | undefined>>();
@@ -165,6 +217,7 @@ export class Apps {
     private readonly publish: (event: CanvasEvent) => void,
     /** The task board, for `tasks` in server.ts and the page previews. */
     readonly tasks?: TaskService,
+    private readonly report?: GatewayLog,
   ) {}
 
   private async source(id: string) {
@@ -183,6 +236,10 @@ export class Apps {
       folder(this.root, id),
       (worker, request) => this.request(id, worker, request),
       (call, line) => this.log(id, call, line),
+      (event, fields) => {
+        if (this.report) this.report(event, { id, ...fields });
+        else if (event === 'worker.error') console.error(event, id, fields?.error);
+      },
     );
     this.workers.set(id, worker);
     return worker;
@@ -193,20 +250,27 @@ export class Apps {
     const source = await this.source(id);
     const cached = this.described.get(id);
     if (cached?.version === source.version) return cached.loaded;
-    const loaded = source.errors.length
-      ? { functions: [], triggers: {}, error: source.errors.join('\n') }
-      : await this.worker(id, source).loaded;
-    this.described.set(id, { version: source.version, loaded });
+    const worker = source.errors.length ? undefined : this.worker(id, source);
+    const loaded = worker
+      ? await worker.loaded
+      : { functions: [], triggers: {}, error: source.errors.join('\n') };
+    if (!worker || worker.alive) this.described.set(id, { version: source.version, loaded });
     return loaded;
   }
 
-  async call(id: string, name: string, args: unknown[], origin: AppRun['source']) {
+  async call(
+    id: string,
+    name: string,
+    args: unknown[],
+    origin: AppRun['source'],
+    requestId?: string,
+  ) {
     const source = await this.source(id);
     if (source.errors.length) throw new GatewayError(source.errors.join('\n'), 422);
     const worker = this.worker(id, source);
     const loaded = await worker.loaded;
-    this.described.set(id, { version: source.version, loaded });
     if (loaded.error) throw new GatewayError(loaded.error, 422);
+    this.described.set(id, { version: source.version, loaded });
     if (!loaded.functions.includes(name))
       throw new GatewayError(
         `server.ts exports no function ${name}(). It exports: ${loaded.functions.join(', ') || 'nothing'}.`,
@@ -224,6 +288,8 @@ export class Apps {
     let runs = this.live.get(id);
     if (!runs) this.live.set(id, (runs = new Map()));
     runs.set(run.id, run);
+    const trace = { id, runId: run.id, requestId, name, source: origin };
+    this.report?.('worker.run.start', trace);
     this.save(id, run);
     try {
       const value = await worker.call(run.id, name, args);
@@ -235,6 +301,11 @@ export class Apps {
       throw new GatewayError(run.error, 422);
     } finally {
       run.ended = Date.now();
+      this.report?.('worker.run.end', {
+        ...trace,
+        status: run.status,
+        durationMs: run.ended - run.started,
+      });
       runs.delete(run.id);
       if (!runs.size) this.live.delete(id);
       this.save(id, run);
@@ -333,7 +404,9 @@ export class Apps {
       else runs.unshift(snapshot);
       await writeJSON(directory, path, runs.slice(0, MAX_RUNS));
     });
-    const settled = next.catch(() => {});
+    const settled = next.catch((error: unknown) =>
+      this.report?.('worker.save.error', { id, runId: run.id, error }),
+    );
     this.saving.set(id, settled);
     void settled.then(() => {
       if (this.saving.get(id) === settled) this.saving.delete(id);
@@ -527,6 +600,7 @@ export class Apps {
           }
         }
         if (run) {
+          this.report?.('worker.session', { id, runId: call, sessionId: sessionID });
           run.sessions.push({ id: sessionID, title });
           this.save(id, run);
         }
@@ -742,30 +816,47 @@ export class Apps {
   private async plan(id: string) {
     this.clearTimers(id);
     if (!this.scheduling) return;
-    if (!(await exists(join(folder(this.root, id), SERVER)))) return;
+    // Claim this generation before any I/O. Older reads and running calls must never
+    // reinstall orphan timers after a source change, a concurrent plan or shutdown.
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    this.timers.set(id, timers);
+    const current = () => this.timers.get(id) === timers;
+    if (!(await exists(join(folder(this.root, id), SERVER))) || !current()) return;
     const loaded = await this.describe(id).catch(() => undefined);
     const triggers = Object.entries(loaded?.triggers ?? {});
-    if (!triggers.length) return;
+    if (!triggers.length || !current()) return;
+    await this.saving.get(id);
     const runs = await this.runs(id);
-    const timers: ReturnType<typeof setTimeout>[] = [];
+    if (!current()) return;
     for (const [name, trigger] of triggers) {
       const every = parseEvery(trigger.every);
       if (!every) continue;
       const last = runs.find((run) => run.fn === name)?.started;
-      const delay = last === undefined ? 0 : Math.max(0, last + every - Date.now());
-      timers.push(
-        setTimeout(
+      const key = `${id}:${name}`;
+      const slot = timers.length;
+      // Re-arm only this trigger from its actual start time. Re-reading runs.json on
+      // completion raced its queued write and could fire every overdue sibling again.
+      const arm = (due: number) => {
+        if (!current()) return;
+        timers[slot] = setTimeout(
           () => {
-            const fire = this.running(id).includes(name)
-              ? Promise.resolve()
-              : this.call(id, name, [], 'trigger').catch(() => {});
-            void fire.then(() => this.plan(id));
+            if (!current()) return;
+            const now = Date.now();
+            if (now < due) return arm(due);
+            if (this.firing.has(key) || this.running(id).includes(name)) return arm(now + every);
+            this.firing.add(key);
+            void this.call(id, name, [], 'trigger')
+              .catch(() => this.report?.('worker.trigger.failed', { id, name }))
+              .finally(() => {
+                this.firing.delete(key);
+                arm(now + every);
+              });
           },
-          Math.min(delay, MAX_DELAY),
-        ),
-      );
+          Math.min(Math.max(0, due - Date.now()), MAX_DELAY),
+        );
+      };
+      arm(last === undefined ? Date.now() : last + every);
     }
-    this.timers.set(id, timers);
   }
 
   close() {

@@ -18,6 +18,36 @@ afterEach(async () => {
 });
 
 describe('apps', () => {
+  it('rejects a pending reply on a broken IPC pipe and starts a fresh worker', async () => {
+    const { id, path } = await createCanvas(root, { title: 'Broken pipe' });
+    await writeFile(
+      join(path, 'server.ts'),
+      `import { tasks } from '@opencodex/canvas/server';
+export function list() { return tasks.list() }
+export function ping() { return 'pong' }`,
+    );
+    const board = {
+      async list() {
+        // Let the OS close the pipe without yielding to Node's exit/disconnect events.
+        apps['workers'].get(id)!['child'].kill('SIGKILL');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        return [];
+      },
+    };
+    apps = new Apps(
+      {} as OpenCodeBackend,
+      root,
+      () => {},
+      board as unknown as typeof apps.tasks,
+      () => {},
+    );
+    await expect(apps.call(id, 'list', [], 'view')).rejects.toThrow(
+      /server\.ts (disconnected|exited)/,
+    );
+    expect(await apps.call(id, 'ping', [], 'view')).toBe('pong');
+    await Promise.all(apps['saving'].values());
+  });
+
   it('runs server.ts functions in a child process against the canvas data', async () => {
     const { id, path } = await createCanvas(root, { title: 'Counter' });
     await writeFile(

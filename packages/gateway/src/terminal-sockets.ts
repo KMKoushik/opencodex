@@ -28,6 +28,9 @@ export function attachTerminalSockets(
   const upstreams = new Set<WebSocket>();
   const shutdown = new AbortController();
   server.on('upgrade', (request, socket, head) => {
+    // Even a rejected upgrade can lose its peer during the HTTP error write.
+    const abort = new AbortController();
+    socket.on('error', () => abort.abort());
     const reject = (status: number) =>
       socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     const url = URL.parse(request.url ?? '/', `http://${request.headers.host ?? 'invalid'}`);
@@ -51,8 +54,6 @@ export function attachTerminalSockets(
       reject(400);
       return;
     }
-    const abort = new AbortController();
-    socket.on('error', () => abort.abort());
     socket.on('close', () => abort.abort());
     const signal = AbortSignal.any([abort.signal, shutdown.signal]);
     void backend
