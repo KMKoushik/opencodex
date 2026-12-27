@@ -680,6 +680,13 @@ export function createApp(
   app.onError((error, c) => {
     if (!(error instanceof GatewayError || error instanceof HTTPException))
       log?.('gateway.handler.error', { requestId: c.get('requestId'), error });
+    else if (error instanceof GatewayError && error.status >= 500)
+      // The user sees a friendly message; keep the underlying cause for debugging.
+      log?.('gateway.handler.error', {
+        requestId: c.get('requestId'),
+        message: error.message,
+        error: error.cause ?? error,
+      });
     return error instanceof GatewayError
       ? c.json({ message: error.message }, error.status)
       : error instanceof HTTPException

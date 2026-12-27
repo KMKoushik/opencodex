@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { LegendList } from '@legendapp/list/react';
 import { Search01Icon, Folder01Icon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
@@ -20,15 +20,23 @@ export function ThreadSearch({
   onSelect: (session: Session) => void;
 }) {
   const [search, setSearch] = useState('');
-  const query = search.trim();
+  const [typed, setTyped] = useState('');
+  useEffect(() => {
+    // Message search scans the whole local history; wait until typing pauses.
+    const timer = setTimeout(() => setTyped(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const query = search.trim() ? typed : '';
   const sessions = useInfiniteQuery({
-    queryKey: ['sessions', 'search', query],
+    // Only the plain recent list joins `sessions`: live session events refresh that prefix
+    // constantly, which would rerun a full message search every second while agents work.
+    queryKey: query ? ['session-search', query] : ['sessions', 'search', ''],
     queryFn: ({ pageParam, signal }) => api.searchSessions(query, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     gcTime: 0,
     enabled: connected,
-    refetchInterval: connected && !live ? 15_000 : false,
+    refetchInterval: connected && !live && !query ? 15_000 : false,
   });
   const rows = useMemo(
     () => sessions.data?.pages.flatMap((page) => page.sessions) ?? [],

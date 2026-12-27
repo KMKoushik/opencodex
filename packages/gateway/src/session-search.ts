@@ -49,7 +49,8 @@ export async function searchSessions(
       throw new GatewayError('This search page has expired. Search again.', 400);
     }
   }
-  signal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  // A rare word scans every message once: a few seconds on a multi-GB history.
+  signal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
   // Match the local database to a session from the connected service, not an old release channel.
   const sample = await backend.request(signal, (client, options) =>
     client.session.list({ parentID: null, limit: 1, order: 'desc' }, options),
@@ -147,25 +148,41 @@ export function readSearchPage(input: SearchInput, signal: AbortSignal): Promise
 function searchWorker(input: SearchInput, parentPort: MessagePort, Database: typeof DatabaseSync) {
   const { paths, query, anchor, sample } = input;
   let database: InstanceType<typeof DatabaseSync> | undefined;
+  // OpenCode 2.6 moved sessions to `session_v2`; the old `session` table stays behind, frozen.
+  let table = 'session';
+  const tried: string[] = [];
   for (const path of paths) {
     try {
       const candidate = new Database(path, { readOnly: true, timeout: 1000 });
       try {
-        const found = candidate
-          .prepare('SELECT time_created FROM session WHERE id = ?')
-          .get(sample.id);
-        if (found?.time_created === sample.created) {
-          database = candidate;
-          break;
+        for (const name of ['session_v2', 'session']) {
+          const exists = candidate
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .get(name);
+          if (!exists) continue;
+          const found = candidate
+            .prepare(`SELECT time_created FROM ${name} WHERE id = ?`)
+            .get(sample.id);
+          if (found?.time_created === sample.created) {
+            database = candidate;
+            table = name;
+            break;
+          }
         }
+        if (database !== candidate) tried.push(`${path}: no matching session`);
       } finally {
         if (database !== candidate) candidate.close();
       }
-    } catch {
+      if (database) break;
+    } catch (error) {
       // Other release channels may not contain this service's session/schema.
+      tried.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (!database) throw new Error('No database for the connected service');
+  if (!database)
+    throw new Error(
+      `No database holds the connected service's session ${sample.id}. Tried ${tried.join('; ') || 'nothing'}`,
+    );
   try {
     database.exec('BEGIN');
     const root = `s.parent_id IS NULL
@@ -180,8 +197,8 @@ function searchWorker(input: SearchInput, parentPort: MessagePort, Database: typ
         ...(database
           .prepare(
             `
-        SELECT s.id, s.time_created AS created, 0 AS rank FROM session s
-        WHERE ${root} AND instr(lower(s.title), lower($query)) > 0 ${after}
+        SELECT s.id, s.time_created AS created, 0 AS rank FROM ${table} s
+        WHERE ${root} AND instr(lower(coalesce(s.title, '')), lower($query)) > 0 ${after}
         ORDER BY s.time_created DESC, s.id DESC LIMIT 51
       `,
           )
@@ -189,32 +206,47 @@ function searchWorker(input: SearchInput, parentPort: MessagePort, Database: typ
       );
     }
     if (rows.length < 51) {
-      // Search only visible user/assistant text, not reasoning, system prompts, or tool payloads.
-      const text = `
-        SELECT json_extract(m.data, '$.text') AS text
-        FROM session_message m WHERE m.session_id = s.id AND m.type = 'user'
-        UNION ALL
-        SELECT json_extract(c.value, '$.text') AS text
+      // A cheap raw-JSON prefilter skips the JSON parsing of almost every message. JSON escapes
+      // quotes, backslashes and control characters, so those queries go without it.
+      const like =
+        JSON.stringify(query) !== `"${query}"`
+          ? '%'
+          : `%${query.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+      const userText = `SELECT json_extract(m.data, '$.text') AS text
+        FROM session_message m WHERE m.session_id = o.id AND m.type = 'user'
+          AND m.data LIKE $like ESCAPE '\\'`;
+      const assistantText = `SELECT json_extract(c.value, '$.text') AS text
         FROM session_message m, json_each(m.data, '$.content') c
-        WHERE m.session_id = s.id AND m.type = 'assistant'
-          AND json_extract(c.value, '$.type') = 'text'
-      `;
+        WHERE m.session_id = o.id AND m.type = 'assistant' AND m.data LIKE $like ESCAPE '\\'
+          AND json_extract(c.value, '$.type') = 'text'`;
+      const found = 'instr(lower(text), lower($query)) > 0';
+      // Newest sessions first, stopping at a full page: common words return at once, and a
+      // rare one scans the history once rather than per session.
       rows.push(
         ...(database
           .prepare(
             `
-        SELECT * FROM (
-          SELECT s.id, s.time_created AS created, 1 AS rank,
-            (SELECT substr(text, max(1, instr(lower(text), lower($query)) - 60), 220)
-             FROM (${text}) WHERE instr(lower(text), lower($query)) > 0 LIMIT 1) AS excerpt
-          FROM session s WHERE ${root} AND instr(lower(s.title), lower($query)) = 0
+        WITH ordered AS MATERIALIZED (
+          SELECT s.id, s.time_created AS created FROM ${table} s
+          WHERE ${root} AND instr(lower(coalesce(s.title, '')), lower($query)) = 0
             ${anchor?.rank === 1 ? after : ''}
-        ) WHERE excerpt IS NOT NULL
-        ORDER BY created DESC, id DESC LIMIT $limit
+          ORDER BY s.time_created DESC, s.id DESC
+        ), hits AS (
+          SELECT o.id, o.created FROM ordered o
+          WHERE EXISTS (SELECT 1 FROM (${userText}) WHERE ${found})
+            OR EXISTS (SELECT 1 FROM (${assistantText}) WHERE ${found})
+          LIMIT $limit
+        )
+        SELECT o.id, o.created, 1 AS rank,
+          (SELECT substr(text, max(1, instr(lower(text), lower($query)) - 60), 220)
+           FROM (${userText} UNION ALL ${assistantText}) WHERE ${found} LIMIT 1) AS excerpt
+        FROM hits o
+        ORDER BY o.created DESC, o.id DESC
       `,
           )
           .all({
             query,
+            like,
             limit: 51 - rows.length,
             ...(anchor?.rank === 1 ? { created: anchor.created, id: anchor.id } : {}),
           }) as Match[]),
