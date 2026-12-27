@@ -33,7 +33,7 @@ nonisolated struct TranscriptItem: Hashable, Sendable {
     case tool(ToolCall, open: Bool)
     case skill(name: String, status: ToolCall.Status, error: String?)
     /// A reasoning part; `preview` is its first words, shown while it's closed.
-    case thinking(open: Bool, empty: Bool, preview: String)
+    case thinking(open: Bool, completed: Bool, preview: String?)
     case shell(ShellMessage, open: Bool)
     case note(String)
     case failure(String)
@@ -147,12 +147,12 @@ nonisolated final class TranscriptItemBuilder {
           let isOpen = open.contains(reasoning.id)
           let shown = text(reasoning.id, reasoning.text, isOpen)
           let empty = shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          // A finished, empty part (some models end a reply with one) has nothing to show.
-          if empty && reasoning.completed { continue }
           items.append(
             TranscriptItem(
               id: reasoning.id,
-              content: .thinking(open: isOpen, empty: empty, preview: Self.thoughtPreview(shown)),
+              content: .thinking(
+                open: isOpen, completed: reasoning.completed,
+                preview: isOpen || empty ? nil : Self.thoughtPreview(shown)),
               row: group, indent: 1))
           if isOpen && !empty {
             let parts = blocks(reasoning.id, shown, streaming: !reasoning.completed)
@@ -170,8 +170,7 @@ nonisolated final class TranscriptItemBuilder {
     }
   }
 
-  /// A thought's opening words on one line: `activity.tsx`'s `Thought` shows its text rather
-  /// than a bare "Thinking", so what the agent worked out is visible without opening it.
+  /// A thought's opening words on one line beside the disclosure label.
   static func thoughtPreview(_ text: String) -> String {
     let words = text.prefix(400).replacingOccurrences(of: "**", with: "")
       .split(whereSeparator: \.isWhitespace).joined(separator: " ")

@@ -26,11 +26,13 @@ const copyable = (rows: DisplayRow[]) =>
 it('offers copy only for each finished turn’s last nonempty answer, even when work is expanded', () => {
   const markdown = '| Decision | Detail |\n| --- | --- |\n| **Keep it** | `code` |';
   const final = assistant('answer', ['Earlier part', markdown, '   ']);
+  const progress = assistant('progress', ['Checking the implementation.']);
+  progress.content.push({ type: 'reasoning', text: 'I should check the types.' });
   const messages = [
     user('older-user'),
     assistant('older-answer', ['Previous answer']),
     user('current-user'),
-    assistant('progress', ['Checking the implementation.']),
+    progress,
     final,
   ];
   const project = createTimelineProjector();
@@ -43,10 +45,20 @@ it('offers copy only for each finished turn’s last nonempty answer, even when 
   const answer = done.find((row) => row.id === 'answer:text:1');
   expect(answer).toMatchObject({ text: markdown });
   const header = done.find((row) => row.type === 'turn');
-  const expanded = group(rows, messages, false, new Map([[header!.id, true]]));
-  expect(copyable(expanded)).toEqual(copyable(done));
-  expect(expanded.find((row) => row.id === answer!.id)).toBe(answer);
-  expect(expanded.some((row) => row.id === 'progress:text:0')).toBe(true);
+  const closed = new Map([[header!.id, false]]);
+  const folded = group(rows, messages, false, closed);
+  expect(copyable(folded)).toEqual(copyable(done));
+  expect(folded.find((row) => row.id === answer!.id)).toBe(answer);
+  expect(folded.some((row) => row.type === 'activity')).toBe(false);
+  expect(folded.filter((row) => row.type === 'text').map((row) => row.id)).toEqual([
+    'older-answer:text:0',
+    'progress:text:0',
+    'answer:text:0',
+    'answer:text:1',
+  ]);
+  expect(group(rows, messages, true, closed).some((row) => row.id === 'progress:text:0')).toBe(
+    true,
+  );
   const streaming = [...messages.slice(0, -1), assistant('answer', ['Partial answer'], false)];
   expect(copyable(group(project(streaming), streaming, false, new Map()))).toEqual([
     'older-answer:text:0',

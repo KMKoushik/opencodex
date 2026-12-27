@@ -1977,24 +1977,35 @@ svg {
   line-height: 1.6;
   white-space: pre-wrap;
 }
-/* A thought in a turn's work: its own text, two lines until opened. */
 .activity-thought {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   padding: 5px 8px 5px 2px;
   border-radius: 5px;
   color: var(--text-tertiary);
   font-size: 12px;
   cursor: pointer;
+  line-height: 1.55;
 }
-.activity-thought:empty::before {
-  content: 'Thinking…';
+.thought-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+.activity-thought[data-open='true'] .thought-label svg {
+  transform: rotate(90deg);
 }
 .activity-thought .reasoning-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 0;
   background: none;
   color: inherit;
   font-size: inherit;
-  line-height: 1.55;
+  line-height: inherit;
 }
 .activity-thought .reasoning-text p {
   margin: 0;

@@ -123,7 +123,6 @@ export function Timeline({
     if (distanceFromEnd() > FOLLOW_BAND)
       void list.current?.scrollToEnd({ animated: animated && !reducedMotion() });
   };
-  const openTurn = useCallback((id: string) => toggleTurn(id, true), [toggleTurn]);
   const stopFollowing = useCallback(() => setFollowing(false), [setFollowing]);
   const find = useTimelineFind({
     sessionID,
@@ -131,8 +130,6 @@ export function Timeline({
     list,
     rows,
     projected,
-    ownerOf: group.ownerOf,
-    openTurn,
     stopFollowing,
   });
   useFindScope(scope, find.open);

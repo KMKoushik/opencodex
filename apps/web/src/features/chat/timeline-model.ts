@@ -141,7 +141,7 @@ export function createTimelineProjector() {
   };
 }
 
-/** Header for a turn's work: tool activity, reasoning, and progress text before the answer. */
+/** Header for a turn's activity groups: tools, skills, and reasoning. */
 export type TurnRow = {
   id: string;
   type: 'turn';
@@ -155,9 +155,8 @@ export type DisplayRow = TimelineRow | TurnRow;
 type TurnTime = { start: number; end: number | undefined; outcome: string | undefined };
 
 /**
- * Folds each turn's work under one header, Codex-style. OpenCode does not mark which text is
- * the final answer, so a finished turn's last text is the answer and everything else is work.
- * While a turn runs, its newest text stays below the header until more work follows it.
+ * Only activity folds. Every assistant text part stays visible in its original position.
+ * OpenCode has no final-answer phase, so only Copy depends on which text came last.
  * Runs on snapshots and toggles only; header IDs survive older pages and turn completion.
  */
 export function createTurnGrouper() {
@@ -173,7 +172,7 @@ export function createTurnGrouper() {
     answers.set(row, answer);
     return answer;
   }
-  const group = (
+  return (
     rows: TimelineRow[],
     messages: SessionMessageInfo[],
     running: boolean,
@@ -193,29 +192,22 @@ export function createTurnGrouper() {
       const turn = rows.slice(user ? start + 1 : start, end);
       const latest = end === rows.length;
       const live = running && latest;
-      let answer = -1;
-      for (let i = turn.length - 1; i >= 0; i--) {
-        const row = turn[i]!;
-        if (row.type === 'text') {
-          answer = i;
-          break;
-        }
-        // While running, text is only the answer so far if no work has followed it.
-        if (live && row.type === 'activity') break;
-      }
-      const response = turn[answer];
-      const final = response && !live ? withCopy(response) : response;
-      const members = new Set(
-        turn.filter((row, i) => i !== answer && (row.type === 'activity' || row.type === 'text')),
-      );
-      if (!members.size) {
-        for (const row of turn) out.push(row === response ? final! : row);
+      const answer = live ? undefined : turn.findLast((row) => row.type === 'text');
+      const first = turn.find((row) => row.type === 'activity');
+      if (!first) {
+        for (const row of turn) out.push(row === answer ? withCopy(row) : row);
         start = end;
         continue;
       }
-      const id =
-        [...members].map((row) => owners.get(row.id)).find((key) => key && !claimed.has(key)) ??
-        `turn:${user?.id ?? [...members][0]!.id}`;
+      let id = `turn:${user?.id ?? first.id}`;
+      for (const row of turn) {
+        if (row.type !== 'activity') continue;
+        const key = owners.get(row.id);
+        if (key && !claimed.has(key)) {
+          id = key;
+          break;
+        }
+      }
       claimed.add(id);
       const time = times.get(user?.id ?? '');
       const status = live ? 'working' : time?.outcome === 'interrupted' ? 'stopped' : 'worked';
@@ -239,15 +231,13 @@ export function createTurnGrouper() {
               open,
             };
       nextHeaders.set(id, header);
-      let placed = false;
       for (const row of turn) {
-        const member = members.has(row);
-        if (member) nextOwners.set(row.id, id);
-        if (member && !placed) {
-          out.push(header);
-          placed = true;
+        if (row.type === 'activity') {
+          nextOwners.set(row.id, id);
+          if (row === first) out.push(header);
+          if (!open) continue;
         }
-        if (!member || open) out.push(row === response ? final! : row);
+        out.push(row === answer ? withCopy(row) : row);
       }
       start = end;
     }
@@ -255,9 +245,6 @@ export function createTurnGrouper() {
     owners = nextOwners;
     return out;
   };
-  /** The turn whose header folds this row, if any; find opens it to reveal a match. */
-  const ownerOf = (id: string) => owners.get(id);
-  return Object.assign(group, { ownerOf });
 }
 
 function isUser(row: TimelineRow) {

@@ -672,11 +672,10 @@ final class TranscriptViewController: UIViewController, UICollectionViewDelegate
         chevron: .none, expandable: false, icon: "square.stack.3d.up", iconTint: theme.activitySkill, title: title.string,
         attributedTitle: title, titleFont: typography.small, height: typography.px(32), below: error,
         accessibilityIdentifier: "transcript.skill")
-    case .thinking(let open, let empty, let preview):
+    case .thinking(let open, let completed, let preview):
       return .init(
-        chevron: .none, open: open,
-        title: open ? "Thought" : empty ? "Thinking…" : preview,
-        titleFont: typography.small, titleColor: theme.textTertiary,
+        open: open, title: completed ? "Thought" : "Thinking",
+        titleFont: typography.small, detail: preview, detailFills: true,
         accessibilityIdentifier: "transcript.thinking")
     case .shell(let shell, let open):
       var body: NSAttributedString?

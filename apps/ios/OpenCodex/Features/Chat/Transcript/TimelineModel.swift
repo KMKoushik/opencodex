@@ -147,13 +147,15 @@ nonisolated final class TimelineProjector {
         switch part {
         case .tool(let tool): entries.append(.work(.tool(tool)))
         case .reasoning(let body):
+          let ordinal = reasoning
+          reasoning += 1
+          if completed && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
           entries.append(
             .work(
               .reasoning(
                 .init(
-                  id: "\(assistant.id):reasoning:\(reasoning)", messageID: assistant.id,
-                  ordinal: reasoning, text: body, completed: completed))))
-          reasoning += 1
+                  id: "\(assistant.id):reasoning:\(ordinal)", messageID: assistant.id,
+                  ordinal: ordinal, text: body, completed: completed))))
         case .text(let body):
           let ordinal = text
           text += 1
@@ -192,16 +194,12 @@ nonisolated final class TimelineProjector {
   }
 }
 
-/// Folds each turn's work under one header. OpenCode does not mark which text is the final
-/// answer, so a finished turn's last text is the answer and everything else is work. While a
-/// turn runs, its newest text stays below the header until more work follows it.
+/// Only activity folds. Every assistant text part stays visible in its original position.
+/// The last text in a finished turn gets the Copy action.
 nonisolated final class TurnGrouper {
   private var owners: [String: String] = [:]
 
   init() {}
-
-  /// The turn whose header folds this row, if any.
-  func owner(of id: String) -> String? { owners[id] }
 
   func group(
     _ rows: [TimelineRow], messages: [SessionMessage], running: Bool,
@@ -221,37 +219,29 @@ nonisolated final class TurnGrouper {
       let turn = rows[(user != nil ? start + 1 : start)..<end]
       let latest = end == rows.count
       let live = running && latest
-      var answer: Int?
-      for index in turn.indices.reversed() {
-        if case .text = turn[index] {
-          answer = index
-          break
-        }
-        // While running, text is only the answer so far if no work has followed it.
-        if live, case .activity = turn[index] { break }
+      let answer = live ? nil : turn.indices.last { index in
+        if case .text = turn[index] { return true }
+        return false
       }
       func shown(_ index: Int) -> TimelineRow {
-        guard index == answer, !live, case .text(var text) = turn[index], text.completed
+        guard index == answer, case .text(var text) = turn[index], text.completed
         else { return turn[index] }
         text.copyable = true
         return .text(text)
       }
-      let members = turn.indices.filter { index in
-        guard index != answer else { return false }
-        switch turn[index] {
-        case .activity, .text: return true
-        default: return false
-        }
+      let members = turn.lazy.filter { row in
+        if case .activity = row { return true }
+        return false
       }
-      if members.isEmpty {
+      guard let first = members.first else {
         for index in turn.indices { out.append(shown(index)) }
         start = end
         continue
       }
       let userID: String? = if case .message(let message)? = user { message.id } else { nil }
       let id =
-        members.lazy.compactMap { self.owners[turn[$0].id] }.first { !claimed.contains($0) }
-        ?? "turn:\(userID ?? turn[members[0]].id)"
+        members.compactMap { self.owners[$0.id] }.first { !claimed.contains($0) }
+        ?? "turn:\(userID ?? first.id)"
       claimed.insert(id)
       let time = times[userID ?? ""]
       let status: TurnRow.Status =
@@ -261,16 +251,13 @@ nonisolated final class TurnGrouper {
       let open = overrides[id] ?? latest
       let header = TurnRow(
         id: id, status: status, start: time?.start ?? 0, end: live ? nil : time?.end, open: open)
-      let memberSet = Set(members)
-      var placed = false
       for index in turn.indices {
-        let member = memberSet.contains(index)
-        if member { nextOwners[turn[index].id] = id }
-        if member && !placed {
-          out.append(.turn(header))
-          placed = true
+        if case .activity(let activity) = turn[index] {
+          nextOwners[activity.id] = id
+          if activity.id == first.id { out.append(.turn(header)) }
+          if !open { continue }
         }
-        if !member || open { out.append(shown(index)) }
+        out.append(shown(index))
       }
       start = end
     }

@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { LegendList } from '@legendapp/list/react';
 import {
+  ArrowRight01Icon,
   CheckmarkCircle02Icon,
   AlertCircleIcon,
   File01Icon,
@@ -67,10 +68,7 @@ const VIRTUAL_AFTER = 30;
 const workHeight = (entries: WorkEntry[]) =>
   entries.reduce((sum, entry) => sum + (entry.type === 'reasoning' ? 46 : 38), 24);
 
-/**
- * A reasoning part shown as its own text, like T3 Code: two lines until clicked, then all of
- * it. A bare "Thinking" label hid what the agent found unless it was opened.
- */
+/** Keep the label beside the preview: a reasoning summary can read just like a reply. */
 function Thought({
   entry,
   sessionID,
@@ -86,7 +84,6 @@ function Thought({
       className="activity-thought"
       data-open={open}
       aria-expanded={open}
-      aria-label={open ? undefined : 'Thought, collapsed'}
       onClick={() => {
         // Selecting text to copy it shouldn't fold the thought.
         if (!window.getSelection()?.isCollapsed) return;
@@ -100,6 +97,10 @@ function Thought({
         }
       }}
     >
+      <span className="thought-label">
+        <HugeiconsIcon icon={ArrowRight01Icon} size={14} aria-hidden="true" />
+        {entry.completed ? 'Thought' : 'Thinking'}
+      </span>
       <StreamText
         sessionID={sessionID}
         messageID={entry.messageID}

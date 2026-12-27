@@ -1050,9 +1050,8 @@ test('browser: real gateway, projects, live sessions, and mobile navigation', as
       .getByRole('navigation', { name: 'Sessions', exact: true })
       .getByRole('button', { name: /^New chat/ })
       .click();
-    // The recovered text is now the answer; earlier progress text folds into the turn's work.
+    // Earlier assistant text stays visible alongside the recovered answer.
     await expect(page.getByText('Recovered after reconnect.', { exact: true })).toBeVisible();
-    await page.locator('.turn-work').last().click();
     await expect(page.getByRole('article', { name: 'Assistant' }).locator('strong')).toHaveText(
       'streaming response',
     );
