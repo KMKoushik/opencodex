@@ -1,6 +1,20 @@
 import type { SessionMessageInfo, SessionMessageAssistantTool } from '@opencodex/contracts';
 
 type Assistant = Extract<SessionMessageInfo, { type: 'assistant' }>;
+
+/** Native scheduled prompts are synthetic. Show their origin instead of the raw prompt. */
+export function automationTurn(message: SessionMessageInfo) {
+  if (message.type !== 'synthetic') return;
+  const marker = message.metadata?.automation;
+  if (
+    marker &&
+    typeof marker === 'object' &&
+    !Array.isArray(marker) &&
+    typeof marker.name === 'string' &&
+    typeof marker.run === 'number'
+  )
+    return `${marker.name} · Run ${marker.run}`;
+}
 export type WorkEntry =
   | { id: string; type: 'tool'; tool: SessionMessageAssistantTool }
   | { id: string; type: 'skill'; message: Extract<SessionMessageInfo, { type: 'skill' }> }
@@ -120,7 +134,7 @@ export function createTimelineProjector() {
         else if (
           message.type !== 'idle' &&
           message.type !== 'system' &&
-          message.type !== 'synthetic'
+          (message.type !== 'synthetic' || automationTurn(message))
         )
           entries.push({ id: message.id, type: 'message', message });
         cache.set(message, entries);
@@ -261,7 +275,9 @@ export function createTurnGrouper() {
 }
 
 function isUser(row: TimelineRow) {
-  return row.type === 'message' && row.message.type === 'user';
+  return (
+    row.type === 'message' && (row.message.type === 'user' || row.message.type === 'synthetic')
+  );
 }
 
 /** Start, end, and outcome per turn, keyed by its user message ('' before the first). */
@@ -269,7 +285,7 @@ function turnTimes(messages: SessionMessageInfo[]) {
   const times = new Map<string, TurnTime>();
   let current: TurnTime | undefined;
   for (const message of messages) {
-    if (message.type === 'user') {
+    if (message.type === 'user' || automationTurn(message)) {
       current = { start: message.time.created, end: undefined, outcome: undefined };
       times.set(message.id, current);
       continue;

@@ -29,6 +29,27 @@ export type AutomationSummary = Pick<
   Automation,
   'id' | 'name' | 'status' | 'schedule' | 'running' | 'lastOutcome' | 'nextDueAt'
 >;
+export type AutomationRow = AutomationSummary &
+  Pick<
+    Automation,
+    'directory' | 'sessionID' | 'tz' | 'lastRunAt' | 'runCount' | 'expires' | 'time'
+  > & {
+    kind: Automation['action']['type'];
+    trigger: Automation['trigger'];
+    target?: string;
+    subagent?: string;
+    matchesBody?: boolean;
+  };
+export type AutomationRun = {
+  messageID: string;
+  run: number;
+  started: number;
+  dueAt?: number;
+  late: boolean;
+  manual: boolean;
+  outcome?: 'succeeded' | 'failed' | 'interrupted';
+  duration?: number;
+};
 export type PermissionRequest = NativePermissionRequest & {
   automation?: { name: string; schedule?: string; body: string; tools: string[] };
 };

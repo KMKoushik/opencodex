@@ -3,6 +3,8 @@ import {
   apiErrorSchema,
   type Automation,
   type AutomationChange,
+  type AutomationRow,
+  type AutomationRun,
   type AutomationSummary,
   connectionSchema,
   projectSchema,
@@ -340,7 +342,18 @@ export const api = {
     nativeRequest<{ values: CanvasData; errors: string[] }>(`${canvasPath(id)}/data`, { signal }),
   writeCanvasValue,
   deleteCanvas: (id: string) => nativeRequest<{ ok: true }>(canvasPath(id), { method: 'DELETE' }),
-  automations: (signal: AbortSignal) => nativeRequest<Automation[]>('/automations', { signal }),
+  automations: (search: string, signal: AbortSignal) =>
+    nativeRequest<AutomationRow[]>(
+      `/automations${search ? `?${new URLSearchParams({ search })}` : ''}`,
+      { signal },
+    ),
+  automation: (id: string, signal: AbortSignal) =>
+    nativeRequest<Automation>(`/automations/${encodeURIComponent(id)}`, { signal }),
+  automationRuns: (id: string, sessionID: string, signal: AbortSignal) =>
+    nativeRequest<AutomationRun[]>(
+      `/automations/${encodeURIComponent(id)}/runs?${new URLSearchParams({ sessionID })}`,
+      { signal },
+    ),
   automationDraft: (directory: string | undefined, signal: AbortSignal) =>
     nativeRequest<{ directory: string | null }>(
       `/automations/draft${directory ? `?${new URLSearchParams({ directory })}` : ''}`,

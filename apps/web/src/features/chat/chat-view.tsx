@@ -33,6 +33,8 @@ import { WorkspaceBar, type WorkspaceChoice } from '../worktrees/workspace-bar';
 
 export function ChatView({
   sessionID,
+  runTarget,
+  onRunShown,
   live,
   projectName,
   project,
@@ -48,6 +50,8 @@ export function ChatView({
   onFocusHandled,
 }: {
   sessionID: string;
+  runTarget?: string;
+  onRunShown?: () => void;
   live: boolean;
   projectName?: string;
   project: Project | null;
@@ -461,6 +465,8 @@ export function ChatView({
         <Timeline
           ref={timeline}
           sessionID={sessionID}
+          runTarget={runTarget}
+          onRunShown={onRunShown}
           messages={unique}
           hasEarlier={chat.messages.hasNextPage}
           loadingEarlier={chat.messages.isFetchingNextPage}

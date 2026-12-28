@@ -1,5 +1,6 @@
 import { createContext } from 'react';
-import type { Automation } from '@opencodex/contracts';
+import type { Automation, AutomationRow, AutomationSummary } from '@opencodex/contracts';
+import { api } from '../../lib/api';
 
 export function actionBody(action: Automation['action']) {
   return action.type === 'code'
@@ -15,7 +16,15 @@ export const automationExample = '/automation Summarize open PRs every weekday a
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const clock = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 export const localDate = (at: number) => clock.format(at);
-export function triggerLabel(job: Automation) {
+export const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+export const sessionQuery = (id: string) => ({
+  queryKey: ['chat', id, 'info'],
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.session(id, signal),
+  staleTime: 60_000,
+  retry: false,
+  select: (session: Awaited<ReturnType<typeof api.session>>) => session.title || 'Untitled chat',
+});
+export function triggerLabel(job: Automation | AutomationRow) {
   const { trigger, tz, schedule } = job;
   if (trigger.type === 'at') {
     const at =
@@ -27,10 +36,21 @@ export function triggerLabel(job: Automation) {
     : schedule;
 }
 
-const relative = new Intl.RelativeTimeFormat('en');
-export function relativeTime(at: number) {
-  const minutes = (at - Date.now()) / 60_000;
-  if (Math.abs(minutes) < 1) return minutes > 0 ? 'in less than a minute' : 'just now';
-  const unit = Math.abs(minutes) < 60 ? 'minute' : Math.abs(minutes) < 1440 ? 'hour' : 'day';
-  return relative.format(Math.round(minutes / { minute: 1, hour: 60, day: 1440 }[unit]), unit);
+export function outcomeLabel(job: AutomationSummary, prompt: boolean) {
+  switch (job.lastOutcome) {
+    case 'fired':
+      return prompt ? 'Prompt sent' : 'Succeeded';
+    case 'failed':
+      return 'Failed';
+    case 'skipped':
+      return 'Skipped';
+    case 'late':
+      return 'Ran late';
+    case 'expired':
+      return 'Expired';
+    case 'disabled':
+      return 'Disabled';
+    default:
+      return 'No runs yet';
+  }
 }

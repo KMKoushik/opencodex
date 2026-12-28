@@ -3,8 +3,14 @@ import {
   type AutomationInfo,
   type AutomationTrigger,
   type OpenCodeClient,
+  type SessionMessageInfo,
 } from '@opencode/client';
-import type { AutomationSummary, PermissionRequest } from '@opencodex/contracts';
+import type {
+  AutomationRow,
+  AutomationRun,
+  AutomationSummary,
+  PermissionRequest,
+} from '@opencodex/contracts';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -165,6 +171,66 @@ function detail(info: AutomationInfo) {
   return result;
 }
 
+function row(info: AutomationInfo, search: string): AutomationRow {
+  const { directory, sessionID, action, trigger, tz, lastRunAt, runCount, expires, time } = info;
+  const to = action.type === 'prompt' ? action.to : undefined;
+  const body =
+    action.type === 'prompt'
+      ? action.prompt
+      : action.type === 'code'
+        ? action.code
+        : action.command;
+  return {
+    ...summary(info),
+    directory,
+    sessionID,
+    tz,
+    lastRunAt,
+    runCount,
+    expires,
+    time,
+    kind: action.type,
+    target: to?.session,
+    subagent: to?.subagent,
+    trigger: trigger.type === 'event' ? { ...trigger, args: undefined } : trigger,
+    matchesBody: search ? body.toLowerCase().includes(search) : undefined,
+  };
+}
+
+// One newest-first page. An idle marker describes the chat turn, not the scheduler.
+// Never carry it past an intervening prompt or attribute a shared turn to one job.
+export function recentRuns(messages: SessionMessageInfo[], id: string) {
+  const runs: AutomationRun[] = [];
+  let idle: Extract<SessionMessageInfo, { type: 'idle' }> | undefined;
+  for (const message of messages) {
+    if (message.type === 'idle') idle = message;
+    if (message.type !== 'synthetic' && message.type !== 'user') continue;
+    const marker = message.metadata?.automation;
+    if (
+      marker &&
+      typeof marker === 'object' &&
+      !Array.isArray(marker) &&
+      marker.id === id &&
+      typeof marker.run === 'number'
+    ) {
+      const started = message.time.created;
+      runs.push({
+        messageID: message.id,
+        run: marker.run,
+        started,
+        dueAt: typeof marker.dueAt === 'number' ? marker.dueAt : undefined,
+        late: marker.late === true,
+        manual: marker.trigger === 'manual',
+        outcome: idle?.outcome,
+        duration: idle && idle.time.created - started,
+      });
+      if (runs.length === 10) break;
+    }
+    idle = undefined;
+  }
+  return runs;
+}
+
 type Native = OpenCodeClient['experimental']['automation'];
 type Options = { signal: AbortSignal };
 
@@ -228,11 +294,10 @@ export function automationRoutes(backend: OpenCodeBackend, shutdown: AbortSignal
             .map(summary),
         ),
       );
-    // Search includes the prompt/script. Like OpenCode, project one native list, without
-    // transferring private code state or fetching every row individually.
-    return c.json(
-      await read('', async (api, options) => (await api.list(undefined, options)).map(detail)),
-    );
+    // Keep action bodies, arguments, output and private script state off the list wire.
+    const search = c.req.query('search')?.trim().toLowerCase() ?? '';
+    const items = await read('', (api, options) => api.list(undefined, options));
+    return c.json(items.map((item) => row(item, search)));
   });
   // Use OpenCode's default location when no project is open yet.
   routes.get('/draft', async (c) => {
@@ -264,6 +329,14 @@ export function automationRoutes(backend: OpenCodeBackend, shutdown: AbortSignal
         detail(await api.get({ automationID }, options)),
       ),
     );
+  });
+  routes.get('/:id/runs', async (c) => {
+    const sessionID = c.req.query('sessionID');
+    if (!sessionID || !/^ses_[\w-]+$/.test(sessionID)) throw new GatewayError('Invalid chat.', 400);
+    const page = await backend.request(c.req.raw.signal, (client, options) =>
+      client.message.list({ sessionID, limit: 40, order: 'desc' }, options),
+    );
+    return c.json(recentRuns(page.data, c.req.param('id')));
   });
   for (const action of ['pause', 'resume', 'run'] as const)
     routes.post(`/:id/${action}`, async (c) =>

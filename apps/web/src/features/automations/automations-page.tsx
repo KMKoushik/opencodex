@@ -1,33 +1,44 @@
-import { memo, useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Add01Icon,
-  ArrowDown01Icon,
+  ArrowLeft01Icon,
   ArrowRight01Icon,
   Clock01Icon,
   CommandLineIcon,
   Message01Icon,
   Search01Icon,
   SourceCodeIcon,
+  Folder01Icon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
-import type { Automation, AutomationChange, SessionInfo } from '@opencodex/contracts';
+import type { Automation, AutomationChange, AutomationRow } from '@opencodex/contracts';
 import { Button } from '../../components/ui/button';
 import { Dialog } from '../../components/ui/dialog';
+import { Select } from '../../components/ui/select';
+import { SegmentedControl } from '../../components/ui/segmented-control';
 import { api, GatewayRequestError } from '../../lib/api';
 import { useDraftStore } from '../chat/draft-context';
 import { NEW_CHAT_DRAFT } from '../chat/draft-store';
-import { actionBody, automationExample, triggerLabel } from './navigation';
+import {
+  automationExample,
+  outcomeLabel,
+  projectName,
+  sessionQuery,
+  triggerLabel,
+} from './navigation';
+import { NextRun, Stamp } from './timing';
 import { AutomationDetail } from './detail';
 import { EditAutomation } from './edit';
 import './automations.css';
 
 const groups = ['active', 'paused', 'done'] as const;
+const labels = { all: 'All', active: 'Active', paused: 'Paused', done: 'Completed' };
 const icons = { prompt: Message01Icon, code: SourceCodeIcon, shell: CommandLineIcon };
-const labels = { active: 'Active', paused: 'Paused', done: 'Completed' };
-const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-const order = (a: Automation, b: Automation) =>
+const pageSize = 30;
+const order = (a: AutomationRow, b: AutomationRow) =>
   groups.indexOf(a.status) - groups.indexOf(b.status) ||
+  Number(!!b.running) - Number(!!a.running) ||
   (a.status === 'active' ? (a.nextDueAt ?? Infinity) - (b.nextDueAt ?? Infinity) : 0) ||
   b.time.updated - a.time.updated ||
   a.id.localeCompare(b.id);
@@ -37,43 +48,108 @@ type Props = {
   selected: string;
   directory?: string;
   select: (id: string) => void;
-  openSession: (id: string) => Promise<void>;
+  openSession: (id: string, messageID?: string) => Promise<void>;
   draft: (directory: string, text: string) => void;
 };
 
-const AutomationRow = memo(function AutomationRow({
+function Row({
   job,
-  current,
+  title,
   select,
 }: {
-  job: Automation;
-  current: boolean;
+  job: AutomationRow;
+  title?: string;
   select: Props['select'];
 }) {
-  const failed = job.lastOutcome === 'failed' && job.status !== 'done';
-  const live = job.status === 'active' && job.trigger.type === 'event';
-  const note = job.running ? 'Running' : failed ? 'Failed' : live ? 'Live' : undefined;
+  const chat = job.subagent ? `${job.subagent} subagent` : title;
   return (
-    <button
-      className="auto-row"
-      aria-current={current ? 'true' : undefined}
-      aria-label={note ? `${job.name}, ${note}` : job.name}
-      onClick={() => select(job.id)}
-      title={job.name}
-    >
-      <span
-        className="auto-icon"
-        data-state={failed ? 'failed' : job.running || live ? 'live' : undefined}
-      >
-        <HugeiconsIcon icon={icons[job.action.type]} size={16} />
+    <button type="button" className="auto-row" data-job={job.id} onClick={() => select(job.id)}>
+      <HugeiconsIcon icon={icons[job.kind]} size={17} />
+      <span className="auto-name">
+        <strong>{job.name}</strong>
+        <span className="auto-context" title={chat}>
+          {projectName(job.directory)}
+          {chat && (
+            <>
+              {' '}
+              <span>/</span> {chat}
+            </>
+          )}
+        </span>
       </span>
-      <span className="truncate">
-        {job.name}
-        <small className="truncate">{triggerLabel(job)}</small>
+      <span className="auto-schedule">
+        {triggerLabel(job)}
+        {job.expires && job.status !== 'done' && (
+          <small>
+            Ends <Stamp at={job.expires} inline />
+          </small>
+        )}
       </span>
+      {job.status === 'active' || job.running ? (
+        <NextRun job={job} />
+      ) : (
+        <span className="auto-count">
+          {job.runCount} {job.runCount === 1 ? 'run' : 'runs'}
+        </span>
+      )}
+      <span className="auto-result">
+        <span data-outcome={job.lastOutcome}>{outcomeLabel(job, job.kind === 'prompt')}</span>
+        {job.lastRunAt && (
+          <small>
+            <Stamp at={job.lastRunAt} />
+          </small>
+        )}
+      </span>
+      <HugeiconsIcon icon={ArrowRight01Icon} size={15} />
     </button>
   );
-});
+}
+
+function move(event: KeyboardEvent<HTMLElement>) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.auto-row'));
+  const index = items.indexOf(event.target as HTMLButtonElement);
+  if (index < 0 && !(event.target instanceof HTMLInputElement && event.key === 'ArrowDown')) return;
+  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[
+    event.key
+  ];
+  if (next === undefined) return;
+  event.preventDefault();
+  items[next]?.focus();
+}
+
+// Resolve each destination once per page. Reuse the chat cache without subscribing
+// the whole overview to session invalidations while an agent is streaming.
+function useTitles(jobs: AutomationRow[]) {
+  const client = useQueryClient();
+  const ids = Array.from(
+    new Set(jobs.flatMap((job) => (job.subagent ? [] : (job.target ?? job.sessionID ?? [])))),
+  ).sort();
+  return useQuery({
+    queryKey: ['automations', 'titles', ids],
+    enabled: ids.length > 0,
+    staleTime: 60_000,
+    gcTime: 60_000,
+    placeholderData: keepPreviousData,
+    queryFn: async ({ signal }) => {
+      const titles: Record<string, string> = {};
+      for (let i = 0; i < ids.length; i += 4) {
+        signal.throwIfAborted();
+        await Promise.all(
+          ids.slice(i, i + 4).map(async (id) => {
+            try {
+              const session = await client.fetchQuery(sessionQuery(id));
+              titles[id] = session.title || 'Untitled chat';
+            } catch {
+              titles[id] = 'Chat unavailable';
+            }
+          }),
+        );
+      }
+      return titles;
+    },
+  });
+}
 
 export default function AutomationsPage({
   version,
@@ -86,15 +162,28 @@ export default function AutomationsPage({
   const client = useQueryClient();
   const drafts = useDraftStore();
   const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState(false);
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState<keyof typeof labels>('all');
+  const [project, setProject] = useState('');
+  const [limit, setLimit] = useState(pageSize);
   const [dialog, setDialog] = useState<{ kind: 'delete' | 'edit'; job: Automation }>();
   const [replacement, setReplacement] = useState<{ directory: string; text: string }>();
+  const last = useRef('');
+  const root = useRef<HTMLDivElement>(null);
+  const needle = query.trim().toLowerCase();
+  useEffect(() => {
+    if (!needle) return;
+    const timeout = setTimeout(() => setSearch(needle), 250);
+    return () => clearTimeout(timeout);
+  }, [needle]);
   const list = useQuery({
-    queryKey: ['automations', 'list'],
-    queryFn: ({ signal }) => api.automations(signal),
-    enabled: !!version,
+    queryKey: ['automations', 'list', search],
+    queryFn: ({ signal }) => api.automations(search, signal),
+    enabled: !!version && !selected,
     retry: false,
     staleTime: 0,
+    gcTime: search ? 10_000 : 60_000,
+    placeholderData: keepPreviousData,
     refetchInterval: ({ state }) =>
       state.error instanceof GatewayRequestError && state.error.status === 422
         ? false
@@ -103,36 +192,75 @@ export default function AutomationsPage({
           : 5000,
     refetchOnWindowFocus: true,
   });
+  const detail = useQuery({
+    queryKey: ['automations', 'detail', selected],
+    queryFn: ({ signal }) => api.automation(selected, signal),
+    enabled: !!version && !!selected,
+    retry: false,
+    staleTime: 0,
+    refetchInterval: ({ state }) =>
+      state.error instanceof GatewayRequestError && [404, 422].includes(state.error.status)
+        ? false
+        : state.data?.running
+          ? 1000
+          : 5000,
+    refetchOnWindowFocus: true,
+  });
   const jobs = useMemo(() => [...(list.data ?? [])].sort(order), [list.data]);
-  const needle = query.trim().toLowerCase();
-  const entries = useMemo(() => {
-    if (!needle) return jobs;
-    const title = (id?: string) =>
-      id && client.getQueryData<SessionInfo>(['chat', id, 'info'])?.title;
-    return jobs.filter((job) => {
-      const target = job.action.type === 'prompt' ? job.action.to?.session : undefined;
-      return [
-        job.name,
-        job.id,
-        triggerLabel(job),
-        job.directory,
-        job.sessionID,
-        title(job.sessionID),
-        target,
-        title(target),
-        actionBody(job.action),
-      ].some((part) => part?.toLowerCase().includes(needle));
-    });
-  }, [client, jobs, needle]);
-  const current = entries.find((item) => item.id === selected) ?? entries[0];
-  const folder = current?.directory ?? directory;
+  const projects = useMemo(
+    () => Array.from(new Set(jobs.map((job) => job.directory))).sort(),
+    [jobs],
+  );
+  const folder = project || directory || jobs[0]?.directory;
   const command = useQuery({
     queryKey: ['workspace', 'automation-command', folder],
     queryFn: ({ signal }) => api.automationDraft(folder, signal),
-    enabled: !!version && list.isSuccess,
+    enabled: !!version && !selected && list.isSuccess,
     retry: false,
     staleTime: 30_000,
   });
+  const scoped = selected ? [] : jobs.filter((job) => !project || job.directory === project);
+  const filtered = scoped.filter((job) => status === 'all' || status === job.status);
+  const matches = (job: AutomationRow) =>
+    [
+      job.name,
+      job.id,
+      triggerLabel(job),
+      job.directory,
+      job.sessionID,
+      job.subagent,
+      job.target,
+      job.kind,
+      job.lastOutcome,
+    ].some((value) => value?.toLowerCase().includes(needle)) ||
+    (search === needle && !list.isPlaceholderData && job.matchesBody);
+  const first = filtered.slice(0, limit);
+  const titles = useTitles(
+    needle && needle === search && filtered.length > limit
+      ? first.concat(filtered.slice(limit).filter(matches).slice(0, limit))
+      : first,
+  );
+  const title = (job: AutomationRow) => titles.data?.[job.target ?? job.sessionID ?? ''];
+  const entries = filtered.filter(
+    (job) => !needle || matches(job) || title(job)?.toLowerCase().includes(needle),
+  );
+  const visible = entries.slice(0, limit);
+  const moreChats =
+    needle &&
+    filtered
+      .slice(limit)
+      .some((job) => !job.subagent && (job.target || job.sessionID) && !title(job));
+  useLayoutEffect(() => {
+    if (selected) {
+      if (last.current !== selected) root.current?.scrollTo(0, 0);
+      last.current = selected;
+    } else if (last.current && list.data) {
+      root.current
+        ?.querySelector<HTMLButtonElement>(`[data-job="${CSS.escape(last.current)}"]`)
+        ?.focus();
+      last.current = '';
+    }
+  }, [selected, list.data]);
   function start(path: string, text: string) {
     const previous = drafts.getState().capture(NEW_CHAT_DRAFT);
     if (
@@ -150,11 +278,7 @@ export default function AutomationsPage({
     retry: false,
     onSuccess: (result, { id, operation }) => {
       setDialog(undefined);
-      if ('id' in result) {
-        client.setQueryData<Automation[]>(['automations', 'list'], (rows) =>
-          rows?.map((row) => (row.id === id ? result : row)),
-        );
-      }
+      if ('id' in result) client.setQueryData(['automations', 'detail', id], result);
       if (operation === 'delete' && id === selected) select('');
     },
     onSettled: () => client.invalidateQueries({ queryKey: ['automations'] }),
@@ -169,129 +293,198 @@ export default function AutomationsPage({
       {change.error.message}
     </p>
   );
-  const create = target && (() => start(target, automationExample));
-  const showDone = expanded || !!needle;
-  const multi = jobs.some((job) => projectName(job.directory) !== projectName(jobs[0]!.directory));
+  const create = target && (
+    <Button onClick={() => start(target, automationExample)}>
+      <HugeiconsIcon icon={Add01Icon} size={16} />
+      New automation
+    </Button>
+  );
   const [major, minor] = (version ?? '').split('.').map(Number);
   const editable = Number(major) > 2 || (major === 2 && Number(minor) >= 6);
-
+  const current = detail.data;
+  const snapshot = selected ? detail : list;
+  const empty = !selected && list.isSuccess && !jobs.length;
+  const back = (
+    <button type="button" className="auto-back" onClick={() => select('')}>
+      <HugeiconsIcon icon={ArrowLeft01Icon} size={16} />
+      Automations
+    </button>
+  );
   return (
-    <div className="automations">
-      {!version || !jobs.length || list.isError ? (
-        <>
-          <h1 className="auto-title">Automations</h1>
-          <div className="auto-empty" role={list.error ? 'alert' : 'status'}>
-            <HugeiconsIcon icon={Clock01Icon} size={20} />
+    <div className="automations scrollbar-on-hover" ref={root}>
+      {!version ||
+      !snapshot.data ||
+      empty ||
+      (selected && detail.error instanceof GatewayRequestError && detail.error.status === 404) ? (
+        <div className="auto-panel">
+          {selected ? back : <h1>Automations</h1>}
+          <div className="auto-empty" role={snapshot.error ? 'alert' : 'status'}>
+            <HugeiconsIcon icon={Clock01Icon} size={24} />
             <h2>
               {!version
-                ? 'Connect to OpenCode to see automations.'
-                : list.isError
-                  ? 'Couldn’t load automations.'
-                  : list.isPending
-                    ? 'Loading automations…'
-                    : 'No automations yet'}
+                ? 'Connect to OpenCode to see automations'
+                : snapshot.error
+                  ? 'Couldn’t load automations'
+                  : empty
+                    ? 'No automations yet'
+                    : 'Loading automations…'}
             </h2>
-            {version && list.error && (
+            {version && snapshot.error && (
               <>
-                <p>{list.error.message}</p>
-                <Button size="sm" variant="secondary" onClick={() => void list.refetch()}>
+                <p>{snapshot.error.message}</p>
+                <Button variant="secondary" onClick={() => void snapshot.refetch()}>
                   Retry
                 </Button>
               </>
             )}
-            {version && list.isSuccess && create && (
+            {version && empty && (
               <>
-                <p>Describe a trigger and what should happen in a new session.</p>
-                <Button size="sm" variant="secondary" onClick={create}>
-                  <HugeiconsIcon icon={Add01Icon} size={14} />
-                  Create an automation
-                </Button>
+                <p>
+                  Schedule a one-time reminder or a recurring check. Type <code>/automation</code>{' '}
+                  in a chat and describe what to do and when.
+                </p>
+                {create}
               </>
             )}
           </div>
-        </>
-      ) : (
-        <div className="auto-panel">
-          <nav className="auto-index" aria-label="Automations">
-            <div className="auto-title">
-              <h1>Automations</h1>
-              {create && (
-                <Button size="icon" variant="ghost" title="New automation" onClick={create}>
-                  <HugeiconsIcon icon={Add01Icon} size={18} />
-                </Button>
-              )}
-            </div>
-            <label className="auto-search">
-              <HugeiconsIcon icon={Search01Icon} size={15} />
-              <input
-                type="search"
-                aria-label="Search automations"
-                placeholder="Search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-            <div className="auto-scroll scrollbar-on-hover">
-              {!entries.length && <p className="sidebar-note">No automations match your search.</p>}
-              {groups.map((status) => {
-                const rows = entries.filter((item) => item.status === status);
-                if (!rows.length) return null;
-                return (
-                  <section key={status} aria-label={labels[status]}>
-                    {status === 'paused' && (
-                      <h2 className="auto-group">
-                        Paused <span>{rows.length}</span>
-                      </h2>
-                    )}
-                    {status === 'done' && (
-                      <button
-                        className="auto-group"
-                        aria-expanded={showDone}
-                        onClick={() => setExpanded(!expanded)}
-                      >
-                        Completed <span>{rows.length}</span>
-                        <HugeiconsIcon
-                          icon={showDone ? ArrowDown01Icon : ArrowRight01Icon}
-                          size={12}
-                        />
-                      </button>
-                    )}
-                    {(status !== 'done' || showDone) &&
-                      rows.map((job) => (
-                        <AutomationRow
-                          job={job}
-                          key={job.id}
-                          current={job.id === current?.id}
-                          select={select}
-                        />
-                      ))}
-                  </section>
-                );
-              })}
-            </div>
-          </nav>
-          {current && (
-            <AutomationDetail
-              key={current.id}
-              job={current}
-              project={multi ? projectName(current.directory) : undefined}
-              openSession={openSession}
-              draft={start}
-              busy={busy}
-              running={
-                busy && change.variables?.id === current.id && change.variables.operation === 'run'
-              }
-              error={!dialog && change.variables?.id === current.id ? failure : null}
-              mutate={(operation) => change.mutate({ id: current.id, operation })}
-              edit={editable ? () => setDialog({ kind: 'edit', job: current }) : undefined}
-              remove={() => setDialog({ kind: 'delete', job: current })}
-            />
-          )}
         </div>
+      ) : selected && current ? (
+        <AutomationDetail
+          key={current.id}
+          job={current}
+          back={back}
+          openSession={openSession}
+          draft={start}
+          busy={busy}
+          running={
+            busy && change.variables?.id === current.id && change.variables.operation === 'run'
+          }
+          error={!dialog && change.variables?.id === current.id ? failure : null}
+          mutate={(operation) => change.mutate({ id: current.id, operation })}
+          edit={editable ? () => setDialog({ kind: 'edit', job: current }) : undefined}
+          remove={() => setDialog({ kind: 'delete', job: current })}
+        />
+      ) : (
+        <nav className="auto-panel auto-index" aria-label="Automations" onKeyDown={move}>
+          <header className="auto-title">
+            <h1>Automations</h1>
+            {create}
+          </header>
+          <div className="auto-filters">
+            <SegmentedControl
+              label="Status"
+              value={status}
+              onChange={(value) => {
+                setStatus(value);
+                setLimit(pageSize);
+              }}
+              options={(['all', ...groups] as const).map((value) => ({
+                value,
+                label: labels[value],
+                badge:
+                  value === 'all'
+                    ? scoped.length
+                    : scoped.filter((job) => job.status === value).length,
+              }))}
+            />
+            <div className="auto-tools">
+              {(projects.length > 1 || project) && (
+                <Select
+                  label="Project"
+                  value={project}
+                  onChange={(value) => {
+                    setProject(value);
+                    setLimit(pageSize);
+                  }}
+                  options={[
+                    { value: '', label: 'All projects' },
+                    ...projects.map((value) => ({ value, label: projectName(value) })),
+                  ]}
+                  renderOption={(item) => (
+                    <>
+                      <HugeiconsIcon icon={Folder01Icon} size={15} />
+                      <span className="truncate" title={item.value}>
+                        {item.label}
+                      </span>
+                    </>
+                  )}
+                />
+              )}
+              <label className="auto-search">
+                <HugeiconsIcon icon={Search01Icon} size={16} />
+                <input
+                  type="search"
+                  name="search"
+                  aria-label="Search automations"
+                  placeholder="Search"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    if (!e.target.value.trim()) setSearch('');
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+          {groups.map((group) => {
+            const rows = visible.filter((item) => item.status === group);
+            if (!rows.length) return null;
+            return (
+              <section key={group} aria-label={labels[group]}>
+                <div className="auto-columns">
+                  <h2>{labels[group]}</h2>
+                  <span>Schedule</span>
+                  <span>{group === 'active' ? 'Next run' : 'Total runs'}</span>
+                  <span>Last run</span>
+                </div>
+                {rows.map((job) => (
+                  <Row job={job} key={job.id} select={select} title={title(job)} />
+                ))}
+              </section>
+            );
+          })}
+          {!entries.length && (
+            <div className="auto-empty" role="status">
+              <h2>
+                {search !== needle || list.isPlaceholderData || titles.isFetching
+                  ? 'Searching…'
+                  : moreChats
+                    ? 'No matches so far'
+                    : 'No matching automations'}
+              </h2>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setProject('');
+                  setQuery('');
+                  setSearch('');
+                  setStatus('all');
+                }}
+              >
+                Clear filters
+              </Button>
+            </div>
+          )}
+          {(entries.length > limit || moreChats) && (
+            <Button variant="secondary" onClick={() => setLimit(limit + pageSize)}>
+              {entries.length > limit ? 'Show more' : 'Search more chat titles'}
+            </Button>
+          )}
+        </nav>
       )}
+      {snapshot.data &&
+        snapshot.error &&
+        !(snapshot.error instanceof GatewayRequestError && snapshot.error.status === 404) && (
+          <p className="auto-refresh text-error" role="alert">
+            Refresh failed: {snapshot.error.message}{' '}
+            <Button variant="secondary" onClick={() => void snapshot.refetch()}>
+              Retry
+            </Button>
+          </p>
+        )}
       {dialog?.kind === 'delete' && (
         <Dialog title="Delete automation" busy={busy} onClose={close}>
-          <p className="message-note">Delete “{dialog.job.name}”? It will not fire again.</p>
+          <p className="message-note">Delete “{dialog.job.name}”? This can’t be undone.</p>
           {failure}
           <div className="dialog-actions">
             <Button disabled={busy} variant="ghost" onClick={close}>

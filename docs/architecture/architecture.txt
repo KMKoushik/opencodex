@@ -28,7 +28,7 @@
 │┌──▶│                                                               │                   │  Projects, UI + models   │
 ││   │  Hono + V2 client; private service credentials                │                   │  Logs + local crash dumps│
 ││   │  Bounded previews/logs; version-checked file writes           │                   │  Updater; browser profile│
-││ ┌▶│  Native automations; binary handoff; ticketed PTY relay       │                   └──────────────────────────┘
+││ ┌▶│  Automation summaries + runs; binary handoff; PTY relay       │                   └──────────────────────────┘
 ││ │ │  Host files: video/PDF ranges, reveal targets, canvases       │
 ││ │ │  Opt-in plugin files + global AGENTS.md                       ├──────────┐
 ││ │ │  Canvas app servers: child processes, runs + triggers         │          │

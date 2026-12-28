@@ -4,6 +4,7 @@ import { Disclosure } from './disclosure';
 import { UserPrompt } from './user-prompt';
 import { SkillUsage } from './skill';
 import { variantLabel } from './variant-label';
+import { automationTurn } from './timeline-model';
 
 export const Message = memo(function Message({ message }: { message: SessionMessageInfo }) {
   switch (message.type) {
@@ -67,8 +68,9 @@ export const Message = memo(function Message({ message }: { message: SessionMess
       );
     case 'location-switched':
       return <p className="message-note">Directory: {message.location.directory}</p>;
-    case 'system':
     case 'synthetic':
+      return <p className="message-note">{automationTurn(message)}</p>;
+    case 'system':
       return null;
     case 'skill':
       return <SkillUsage name={message.name || message.skill} />;

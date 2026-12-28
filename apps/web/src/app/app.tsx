@@ -109,6 +109,7 @@ export function App() {
   const [project, setProject] = useState(readProject);
   const [projects, setProjects] = useState(readProjects);
   const [selectedID, setSelectedID] = useState<string>();
+  const [runTarget, setRunTarget] = useState<{ sessionID: string; messageID: string }>();
   const [composerFocus, setComposerFocus] = useState<{ sessionID: string; token: number }>();
   const composerFocusToken = useRef(0);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
@@ -330,12 +331,13 @@ export function App() {
     setSidebarOpen(false);
   }
 
-  async function openSessionByID(sessionID: string) {
+  async function openSessionByID(sessionID: string, messageID?: string) {
     const session = await queryClient.fetchQuery({
       queryKey: ['chat', sessionID, 'info'],
       queryFn: ({ signal }) => api.session(sessionID, signal),
     });
     openSession(sessionSummary(session));
+    if (messageID) setRunTarget({ sessionID, messageID });
   }
 
   function openApps(id = '') {
@@ -569,7 +571,8 @@ export function App() {
     if (sidebarOpen && matchMedia('(max-width: 720px)').matches) {
       setSidebarOpen(false);
       main.current?.focus({ preventScroll: true });
-    } else if (page) navigate(null);
+    } else if (automation) openAutomations();
+    else if (page) navigate(null);
     else return false;
   });
 
@@ -866,6 +869,12 @@ export function App() {
                               <ChatView
                                 key={selectedID}
                                 sessionID={selectedID}
+                                runTarget={
+                                  runTarget?.sessionID === selectedID
+                                    ? runTarget.messageID
+                                    : undefined
+                                }
+                                onRunShown={() => setRunTarget(undefined)}
                                 focusRequest={
                                   composerFocus?.sessionID === selectedID
                                     ? composerFocus.token

@@ -48,6 +48,8 @@ function scrollsInside(target: EventTarget, root: HTMLElement) {
 export function Timeline({
   ref,
   sessionID,
+  runTarget,
+  onRunShown,
   messages,
   hasEarlier,
   loadingEarlier,
@@ -59,6 +61,8 @@ export function Timeline({
 }: {
   ref?: Ref<TimelineHandle>;
   sessionID: string;
+  runTarget?: string;
+  onRunShown?: () => void;
   messages: SessionMessageInfo[];
   hasEarlier: boolean;
   loadingEarlier: boolean;
@@ -89,8 +93,11 @@ export function Timeline({
   // Following stops only on a reading gesture, never on scroll position alone: the list's
   // own measuring and end-following scrolls would otherwise be mistaken for the reader.
   // History anchoring is enabled only while reading, so it cannot fight end-following on refresh.
-  const [following, setFollowingState] = useState(true);
-  const followingRef = useRef(true);
+  const [initialIndex] = useState(() =>
+    runTarget ? rows.findIndex((row) => row.id === runTarget) : -1,
+  );
+  const [following, setFollowingState] = useState(initialIndex < 0);
+  const followingRef = useRef(following);
   const setFollowing = useCallback((value: boolean) => {
     if (followingRef.current === value) return;
     followingRef.current = value;
@@ -100,6 +107,18 @@ export function Timeline({
     const node = list.current?.getScrollableNode();
     return node ? node.scrollHeight - node.scrollTop - node.clientHeight : 0;
   };
+  // A cached first page can predate the run. Wait for the regular refresh, never
+  // walk old pages looking for a message that may have been removed.
+  useEffect(() => {
+    if (!runTarget) return;
+    if (initialIndex < 0) {
+      const index = rows.findIndex((row) => row.id === runTarget);
+      if (index < 0) return;
+      setFollowing(false);
+      void list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.15 });
+    }
+    onRunShown?.();
+  }, [initialIndex, runTarget, rows, onRunShown, setFollowing]);
   const loadEarlier = useCallback(() => {
     if (!ready.current || !hasEarlier || loadingEarlier || fetching.current || historyError) return;
     fetching.current = true;
@@ -184,7 +203,10 @@ export function Timeline({
           renderItem={renderItem}
           estimatedItemSize={100}
           drawDistance={500}
-          initialScrollAtEnd
+          initialScrollAtEnd={initialIndex < 0}
+          initialScrollIndex={
+            initialIndex < 0 ? undefined : { index: initialIndex, viewPosition: 0.15 }
+          }
           maintainVisibleContentPosition={!following}
           maintainScrollAtEnd={
             following ? (running && !reducedMotion() ? followOutputSmooth : followOutput) : false
@@ -193,6 +215,7 @@ export function Timeline({
           onReady={() => {
             ready.current = true;
             const node = list.current?.getScrollableNode();
+            if (initialIndex >= 0 && distanceFromEnd() <= FOLLOW_BAND) setFollowing(true);
             if (node && node.scrollHeight <= node.clientHeight + 32) loadEarlier();
           }}
           onStartReached={loadEarlier}
