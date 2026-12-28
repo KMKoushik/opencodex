@@ -12,6 +12,8 @@ import { useStore } from 'zustand';
 import { ArrowUp02Icon, PlusSignIcon, StopIcon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Button } from '../../components/ui/button';
+import { automationExample } from '../automations/navigation';
+import { AutomationPill } from '../automations/automation-pill';
 import { useCommand } from '../shortcuts/use-command';
 import { shortcutProps } from '../shortcuts/commands';
 import { useDraftStore } from './draft-context';
@@ -76,6 +78,8 @@ export function Composer({
   useLayoutEffect(() => {
     if (focusRequest === undefined) return;
     textarea.current?.focus({ preventScroll: true });
+    if (textarea.current?.value === automationExample)
+      textarea.current.setSelectionRange('/automation '.length, automationExample.length);
     onFocusHandled?.();
   }, [focusRequest, onFocusHandled]);
   useTypeToCompose(textarea, sessionID);
@@ -176,6 +180,7 @@ export function Composer({
   }
   return (
     <>
+      {shortcuts && sessionID.startsWith('ses_') && <AutomationPill sessionID={sessionID} />}
       <ComposerComments sessionID={sessionID} />
       <form
         className="composer"

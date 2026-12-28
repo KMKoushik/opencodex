@@ -56,6 +56,7 @@ import { readTerminalPlacement, type TerminalPlacement } from '../features/termi
 import { readStorage, writeStorage } from '../lib/storage';
 import { useDraftStore } from '../features/chat/draft-context';
 import { NEW_CHAT_DRAFT } from '../features/chat/draft-store';
+import { AutomationNavigation } from '../features/automations/navigation';
 import { BrandIcon, DevelopmentBadge } from '../features/brand/brand';
 import { appName } from '../features/brand/identity';
 import { Sidebar } from '../features/sidebar/sidebar';
@@ -93,6 +94,7 @@ const TaskBoard = lazy(() =>
 const UsagePage = lazy(() =>
   import('../features/usage/usage-page').then((module) => ({ default: module.UsagePage })),
 );
+const AutomationsPage = lazy(() => import('../features/automations/automations-page'));
 const AppsPage = lazy(() =>
   import('../features/apps/apps-page').then((module) => ({ default: module.AppsPage })),
 );
@@ -111,9 +113,23 @@ export function App() {
   const composerFocusToken = useRef(0);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [tasks, setTasks] = useState(false);
+  const [automation, setAutomation] = useState<string | null>(() => {
+    const match = /^#\/automations(?:\/(aut_[\w-]+))?$/.exec(location.hash);
+    return match ? (match[1] ?? '') : null;
+  });
+  useEffect(() => {
+    if (automation !== null || location.hash.startsWith('#/automations'))
+      window.history.replaceState(
+        null,
+        '',
+        location.pathname +
+          location.search +
+          (automation === null ? '' : `#/automations${automation ? `/${automation}` : ''}`),
+      );
+  }, [automation]);
   const [app, setApp] = useState<string | null>(null);
   // Settings, Tasks, and Apps replace the chat column and its session tools.
-  const page = settings !== null || tasks || app !== null;
+  const page = settings !== null || tasks || app !== null || automation !== null;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sessionCardVisible, setSessionCardVisible] = useState(
@@ -159,7 +175,7 @@ export function App() {
   const chatColumn = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const drafts = useDraftStore();
-  const { connected } = useConnection();
+  const { connected, connection } = useConnection();
   // Usage opens on plan limits: load them (and the page) once connected, so it opens at once.
   useEffect(() => {
     if (!connected) return;
@@ -283,6 +299,7 @@ export function App() {
     setProject(next);
     storeProject(next);
     setSelectedID(undefined);
+    setAutomation(null);
     setTasks(false);
     setApp(null);
     setSidebarOpen(false);
@@ -307,6 +324,7 @@ export function App() {
     };
     if (project?.directory !== next.directory) selectProject(next);
     setSelectedID(session.id);
+    setAutomation(null);
     setTasks(false);
     setApp(null);
     setSidebarOpen(false);
@@ -321,6 +339,7 @@ export function App() {
   }
 
   function openApps(id = '') {
+    setAutomation(null);
     setSettings(null);
     setTasks(false);
     setApp(id);
@@ -338,6 +357,7 @@ export function App() {
   );
 
   function openTasks() {
+    setAutomation(null);
     setSettings(null);
     setTasks(true);
     setApp(null);
@@ -346,11 +366,26 @@ export function App() {
   }
 
   function navigate(next: SettingsSection | null) {
+    setAutomation(null);
     setSettings(next);
     setTasks(false);
     setApp(null);
     setSidebarOpen(false);
     main.current?.focus({ preventScroll: true });
+  }
+
+  function openAutomations(id = '') {
+    navigate(null);
+    setAutomation(id);
+  }
+
+  function automationDraft(directory: string, text: string) {
+    const next = projects.find((item) => item.directory === directory) ?? {
+      directory,
+      name: directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory,
+    };
+    if (newProjectChat(next) === false) return;
+    drafts.getState().editText(NEW_CHAT_DRAFT, text);
   }
 
   useNotificationTarget((session) => {
@@ -416,11 +451,12 @@ export function App() {
   }
 
   const history = useNavigationHistory(
-    { project, sessionID: selectedID, settings, tasks, app },
+    { project, sessionID: selectedID, settings, tasks, app, automation },
     (location) => {
       if (project?.directory !== location.project?.directory) selectProject(location.project);
       setSelectedID(location.sessionID);
-      if (location.app !== null) openApps(location.app);
+      if (location.automation !== null) openAutomations(location.automation);
+      else if (location.app !== null) openApps(location.app);
       else if (location.tasks) openTasks();
       else navigate(location.settings);
     },
@@ -528,6 +564,8 @@ export function App() {
   useCommand('shortcuts.open', () => navigate('shortcuts'));
   useCommand('tab.close', () => (closeFocusedTab() ? undefined : false));
   useCommand('view.dismiss', () => {
+    // A dialog can temporarily lose focus when its current control is replaced.
+    if (document.querySelector('dialog:modal')) return false;
     if (sidebarOpen && matchMedia('(max-width: 720px)').matches) {
       setSidebarOpen(false);
       main.current?.focus({ preventScroll: true });
@@ -555,6 +593,7 @@ export function App() {
         <Sidebar
           settings={settings}
           tasks={tasks}
+          automations={automation !== null}
           app={app}
           connected={connected}
           live={live}
@@ -567,6 +606,7 @@ export function App() {
           onNewChat={newChat}
           onOpenProject={openProject}
           onTasks={openTasks}
+          onAutomations={() => openAutomations()}
           onApps={openApps}
           onSettings={navigate}
           onSelectSession={(session) => {
@@ -605,6 +645,7 @@ export function App() {
                     if (project?.directory !== next.directory) selectProject(next);
                     setSelectedID(id);
                     setTasks(false);
+                    setAutomation(null);
                     setApp(null);
                     setSidebarOpen(false);
                   }}
@@ -765,6 +806,21 @@ export function App() {
                       />
                     )}
                   </div>
+                ) : automation !== null ? (
+                  <Suspense fallback={null}>
+                    <AutomationsPage
+                      version={
+                        connected && connection.data?.status === 'connected'
+                          ? connection.data.version
+                          : undefined
+                      }
+                      selected={automation}
+                      select={openAutomations}
+                      directory={project?.directory ?? projects[0]?.directory}
+                      openSession={openSessionByID}
+                      draft={automationDraft}
+                    />
+                  </Suspense>
                 ) : tasks ? (
                   <Suspense
                     fallback={
@@ -806,45 +862,47 @@ export function App() {
                       <SideChatQuoteContext.Provider value={askSideChat}>
                         <SideChatOpenContext.Provider value={showSideChat}>
                           <CanvasOpenContext.Provider value={openCanvas}>
-                            <ChatView
-                              key={selectedID}
-                              sessionID={selectedID}
-                              focusRequest={
-                                composerFocus?.sessionID === selectedID
-                                  ? composerFocus.token
-                                  : undefined
-                              }
-                              onFocusHandled={() => setComposerFocus(undefined)}
-                              onOpenSession={setSelectedID}
-                              onNewChat={newChat}
-                              onOpenSubagent={(childID) => {
-                                setSubagentRequest({ sessionID: selectedID, childID });
-                                setWorkbenchLoaded(true);
-                                setWorkbenchPanel(subagentsPanel);
-                                setWorkbenchOpen(true);
-                              }}
-                              onOpenSideChat={(sideID) =>
-                                openSideChat({ sessionID: selectedID, kind: 'open', sideID })
-                              }
-                              live={live}
-                              projectName={currentProject?.name}
-                              project={currentProject}
-                              projects={projects}
-                              switching={switchProject.isPending}
-                              switchError={
-                                switchProject.variables?.sourceSessionID === selectedID
-                                  ? switchProject.error?.message
-                                  : undefined
-                              }
-                              onSwitchProject={(next, model) => {
-                                if (switchProject.isPending) return;
-                                switchProject.mutate({
-                                  project: next,
-                                  sourceSessionID: selectedID,
-                                  model,
-                                });
-                              }}
-                            />
+                            <AutomationNavigation.Provider value={openAutomations}>
+                              <ChatView
+                                key={selectedID}
+                                sessionID={selectedID}
+                                focusRequest={
+                                  composerFocus?.sessionID === selectedID
+                                    ? composerFocus.token
+                                    : undefined
+                                }
+                                onFocusHandled={() => setComposerFocus(undefined)}
+                                onOpenSession={setSelectedID}
+                                onNewChat={newChat}
+                                onOpenSubagent={(childID) => {
+                                  setSubagentRequest({ sessionID: selectedID, childID });
+                                  setWorkbenchLoaded(true);
+                                  setWorkbenchPanel(subagentsPanel);
+                                  setWorkbenchOpen(true);
+                                }}
+                                onOpenSideChat={(sideID) =>
+                                  openSideChat({ sessionID: selectedID, kind: 'open', sideID })
+                                }
+                                live={live}
+                                projectName={currentProject?.name}
+                                project={currentProject}
+                                projects={projects}
+                                switching={switchProject.isPending}
+                                switchError={
+                                  switchProject.variables?.sourceSessionID === selectedID
+                                    ? switchProject.error?.message
+                                    : undefined
+                                }
+                                onSwitchProject={(next, model) => {
+                                  if (switchProject.isPending) return;
+                                  switchProject.mutate({
+                                    project: next,
+                                    sourceSessionID: selectedID,
+                                    model,
+                                  });
+                                }}
+                              />
+                            </AutomationNavigation.Provider>
                           </CanvasOpenContext.Provider>
                         </SideChatOpenContext.Provider>
                       </SideChatQuoteContext.Provider>

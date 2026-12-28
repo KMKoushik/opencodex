@@ -15,7 +15,7 @@
   │  │  Models + session layout   │     │  Native IPC available      ├───┼──────────────▶│  Pick/reveal; local HTML │
   │  └────────────────────────────┘     └────────────────────────────┘   │               │  OS browser + clipboard  │
   │                                                                      │               │  OS edit + spelling menus│
-  │           Zustand drafts + session layout; Query API state           │               │  Updates; canvas previews│
+  │       Zustand drafts + session layout; Query polls automations       │               │  Updates; canvas previews│
   │            Warm session card; small screens use a popover            │               └─────────────┬────────────┘
   │       Workspace, terminal; canvases + apps in sandboxed frames       │               read / write  │
   └────────────────────┬─────────────────────────────────────────────────┘                             │
@@ -28,7 +28,7 @@
 │┌──▶│                                                               │                   │  Projects, UI + models   │
 ││   │  Hono + V2 client; private service credentials                │                   │  Logs + local crash dumps│
 ││   │  Bounded previews/logs; version-checked file writes           │                   │  Updater; browser profile│
-││ ┌▶│  Native APIs; binary file handoff; ticketed PTY relay         │                   └──────────────────────────┘
+││ ┌▶│  Native automations; binary handoff; ticketed PTY relay       │                   └──────────────────────────┘
 ││ │ │  Host files: video/PDF ranges, reveal targets, canvases       │
 ││ │ │  Opt-in plugin files + global AGENTS.md                       ├──────────┐
 ││ │ │  Canvas app servers: child processes, runs + triggers         │          │
@@ -41,7 +41,7 @@
 ││ │ │                                                               │      │   │        │  packages/contracts      │
 ││ │ │  <>   Shared backend; survives app shutdown                   │      │   │        │                          │
 ││ │ │                                                               │      │   │        │  API types + schemas     │
-││ │ │  Owns sessions, permission rules + execution                  │      │   │        │  Native bridge types     │
+││ │ │  Owns sessions, automation schedules, grants + execution      │      │   │        │  Native bridge types     │
 ││ │ │  Providers, tools, worktrees, VCS + filesystem                │      │   │        │                          │
 ││ │ │  Project copies: .opencode/opencodex-attachments              │      │   │        └──────────────────────────┘
 ││ │ │  Durable sessions; native agent shells + PTY replay           │      │   │

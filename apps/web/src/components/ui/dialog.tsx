@@ -8,6 +8,7 @@ import { cn } from '../../lib/utils';
 export function Dialog({
   title,
   onClose,
+  onRequestClose,
   children,
   busy = false,
   initialFocus,
@@ -15,6 +16,7 @@ export function Dialog({
 }: {
   title: string;
   onClose: () => void;
+  onRequestClose?: () => void;
   children: ReactNode;
   busy?: boolean;
   initialFocus?: RefObject<HTMLElement | null>;
@@ -23,6 +25,7 @@ export function Dialog({
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const backdrop = useRef(false);
+  const requestClose = onRequestClose ?? (() => ref.current?.close());
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -35,7 +38,8 @@ export function Dialog({
       className={cn('dialog', className)}
       aria-labelledby={heading}
       onCancel={(event) => {
-        if (busy) event.preventDefault();
+        if (busy || onRequestClose) event.preventDefault();
+        if (!busy) onRequestClose?.();
       }}
       onClose={(event) => {
         if (!event.currentTarget.open) onClose();
@@ -44,7 +48,7 @@ export function Dialog({
         backdrop.current = event.target === event.currentTarget;
       }}
       onClick={(event) => {
-        if (!busy && backdrop.current && event.target === event.currentTarget) ref.current?.close();
+        if (!busy && backdrop.current && event.target === event.currentTarget) requestClose();
       }}
     >
       <div className="dialog-content">
@@ -55,7 +59,7 @@ export function Dialog({
             size="icon"
             aria-label={`Close ${title.toLowerCase()}`}
             disabled={busy}
-            onClick={() => ref.current?.close()}
+            onClick={requestClose}
           >
             <HugeiconsIcon icon={Cancel01Icon} size={16} />
           </Button>

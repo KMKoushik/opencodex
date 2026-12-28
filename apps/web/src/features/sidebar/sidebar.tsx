@@ -4,6 +4,7 @@ import {
   ArrowRight02Icon,
   ArrowDown01Icon,
   CheckListIcon,
+  Clock01Icon,
   DashboardSpeed01Icon,
   FolderOpenIcon,
   GridViewIcon,
@@ -37,6 +38,7 @@ export function Sidebar({
   children,
   settings,
   tasks,
+  automations,
   app,
   connected,
   live,
@@ -49,6 +51,7 @@ export function Sidebar({
   onNewChat,
   onOpenProject,
   onTasks,
+  onAutomations,
   onApps,
   onSettings,
   onSelectSession,
@@ -56,6 +59,7 @@ export function Sidebar({
   children: ReactNode;
   settings: SettingsSection | null;
   tasks: boolean;
+  automations: boolean;
   /** The open app: an id, '' for the Apps page's default, null when elsewhere. */
   app: string | null;
   connected: boolean;
@@ -69,6 +73,7 @@ export function Sidebar({
   onNewChat: () => void;
   onOpenProject: () => void;
   onTasks: () => void;
+  onAutomations: () => void;
   onApps: (id?: string) => void;
   onSettings: (section: SettingsSection) => void;
   onSelectSession: (session: Session) => void;
@@ -212,6 +217,14 @@ export function Sidebar({
             >
               <HugeiconsIcon icon={CheckListIcon} size={16} />
               <span>Tasks</span>
+            </button>
+            <button
+              className="nav-row"
+              aria-current={automations ? 'page' : undefined}
+              onClick={onAutomations}
+            >
+              <HugeiconsIcon icon={Clock01Icon} size={16} />
+              <span>Automations</span>
             </button>
             <button
               className="nav-row"

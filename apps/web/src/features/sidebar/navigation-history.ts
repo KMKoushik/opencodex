@@ -7,6 +7,7 @@ export type SidebarLocation = {
   sessionID?: string;
   settings: SettingsSection | null;
   tasks: boolean;
+  automation: string | null;
   app: string | null;
 };
 
@@ -16,6 +17,7 @@ const key = (location: SidebarLocation) =>
     location.sessionID,
     location.settings,
     location.tasks,
+    location.automation,
     location.app,
   ]);
 

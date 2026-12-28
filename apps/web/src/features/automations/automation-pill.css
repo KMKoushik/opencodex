@@ -1,0 +1,42 @@
+.automation-pill {
+  margin: 0 0 8px;
+}
+.automation-pill > button {
+  anchor-name: --automation-pill;
+}
+.automation-menu {
+  position: fixed;
+  position-anchor: --automation-pill;
+  inset: auto;
+  bottom: anchor(top);
+  left: anchor(left);
+  position-try-fallbacks: flip-block, flip-inline;
+  margin: 0 0 6px;
+  padding: 6px;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  max-width: min(440px, 90vw);
+  max-height: 40vh;
+  overflow: auto;
+}
+.automation-menu button {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  align-items: center;
+  padding: 8px;
+  width: 100%;
+  border-radius: 7px;
+}
+.automation-menu button:hover {
+  background: var(--hover);
+}
+.automation-menu small {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}

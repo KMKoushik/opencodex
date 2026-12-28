@@ -410,7 +410,7 @@
     {
       "x": 38,
       "y": 17,
-      "value": "Zustand drafts + session layout; Query API state",
+      "value": "Zustand drafts + session layout; Query polls automations",
       "anchor": "center"
     },
     {
@@ -550,7 +550,7 @@
     {
       "x": 8,
       "y": 30,
-      "value": "Native APIs; binary file handoff; ticketed PTY relay"
+      "value": "Native automations; binary handoff; ticketed PTY relay"
     },
     {
       "x": 8,
@@ -583,7 +583,7 @@
     {
       "x": 8,
       "y": 43,
-      "value": "Owns sessions, permission rules + execution"
+      "value": "Owns sessions, automation schedules, grants + execution"
     },
     {
       "x": 8,

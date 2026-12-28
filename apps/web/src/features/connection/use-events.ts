@@ -171,6 +171,7 @@ export function useEvents(enabled: boolean) {
       void client.invalidateQueries({ queryKey: ['attention'] });
       // Subscriptions are live-only. Refetch after every reconnect to recover missed changes.
       void client.invalidateQueries({ queryKey: ['connection'] });
+      void client.invalidateQueries({ queryKey: ['automations'] });
       void client.invalidateQueries({ queryKey: ['models'] });
       void client.invalidateQueries({ queryKey: ['tasks'] });
       void client.invalidateQueries({ queryKey: ['canvas'] });
@@ -257,12 +258,12 @@ export function useEvents(enabled: boolean) {
         refreshWorkspace(directory, ['mcp']);
         return;
       }
-      if (event.type === 'skill.updated') {
-        refreshWorkspace(directory, ['skills', 'commands']);
+      if (event.type === 'command.updated' || event.type === 'skill.updated') {
+        refreshWorkspace(directory, ['skills', 'commands', 'automation-command']);
         return;
       }
       if (event.type === 'config.updated') {
-        refreshWorkspace(directory, ['mcp', 'skills', 'commands']);
+        refreshWorkspace(directory, ['mcp', 'skills', 'commands', 'automation-command']);
       }
       if (
         /^(model|provider|credential|config|agent)\./.test(event.type) ||

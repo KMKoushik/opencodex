@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import {
   apiErrorSchema,
+  type Automation,
+  type AutomationChange,
+  type AutomationSummary,
   connectionSchema,
   projectSchema,
   folderListSchema,
@@ -62,6 +65,15 @@ import type {
 import type { RemoteConfig, RemotePairCode, RemoteStatus } from '@opencodex/contracts/remote';
 import { requirePairing } from './remote';
 
+export class GatewayRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function nativeRequest<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
     ...options,
@@ -72,8 +84,9 @@ async function nativeRequest<T>(path: string, options?: RequestInit): Promise<T>
   const body = await response.json();
   if (!response.ok) {
     const error = apiErrorSchema.safeParse(body);
-    throw new Error(
+    throw new GatewayRequestError(
       error.success ? error.data.message : 'The gateway could not complete this request.',
+      response.status,
     );
   }
   return body;
@@ -327,6 +340,26 @@ export const api = {
     nativeRequest<{ values: CanvasData; errors: string[] }>(`${canvasPath(id)}/data`, { signal }),
   writeCanvasValue,
   deleteCanvas: (id: string) => nativeRequest<{ ok: true }>(canvasPath(id), { method: 'DELETE' }),
+  automations: (signal: AbortSignal) => nativeRequest<Automation[]>('/automations', { signal }),
+  automationDraft: (directory: string | undefined, signal: AbortSignal) =>
+    nativeRequest<{ directory: string | null }>(
+      `/automations/draft${directory ? `?${new URLSearchParams({ directory })}` : ''}`,
+      { signal },
+    ),
+  sessionAutomations: (sessionID: string, signal: AbortSignal) =>
+    nativeRequest<AutomationSummary[]>(`/automations?${new URLSearchParams({ sessionID })}`, {
+      signal,
+    }),
+  changeAutomation: (id: string, change: AutomationChange) => {
+    const path = `/automations/${encodeURIComponent(id)}`;
+    if (typeof change === 'object')
+      return nativeRequest<Automation>(path, { method: 'PATCH', body: JSON.stringify(change) });
+    if (change === 'delete') return nativeRequest<{ ok: true }>(path, { method: 'DELETE' });
+    return nativeRequest<Automation>(`${path}/${change}`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(600_000),
+    });
+  },
   apps: (signal: AbortSignal) => nativeRequest<AppInfo[]>('/apps', { signal }),
   appRuns: (id: string, signal: AbortSignal) =>
     nativeRequest<AppRun[]>(`/apps/${encodeURIComponent(id)}/runs`, { signal }),

@@ -20,7 +20,7 @@ import { api } from '../../lib/api';
 import { readStorage, writeStorage } from '../../lib/storage';
 import { projectFolders, projectName } from '../projects/project-metadata';
 import { SessionRow } from '../sessions/session-row';
-import { ACTIVE_WINDOW, deriveFocus, threadStatus, type ThreadRow } from './focus';
+import { ACTIVE_WINDOW, activityAt, deriveFocus, threadStatus, type ThreadRow } from './focus';
 import { rememberPinned, usePinnedIDs } from './pins';
 import { ProjectFilter } from './project-filter';
 import { dismissUndo, useFocusMany, useMovePin, useUndo } from './use-thread-focus';
@@ -30,6 +30,8 @@ import './threads.css';
 type View = 'focus' | 'projects';
 const MAX_ACTIVE_PAGES = 4;
 const INACTIVE_STEP = 10;
+const FLOW_LIMIT = 64;
+type FlowGroup = { day: string; rows: ThreadRow[]; running: number; total: number };
 
 export function ThreadsView({
   connected,
@@ -142,14 +144,51 @@ export function ThreadsView({
     refetchInterval,
   });
   const requests = directories.length ? attention.data : undefined;
-  const focus = useMemo(
-    () => deriveFocus(loaded, running.data, requests, now, excluded),
-    [loaded, running.data, requests, now, excluded],
-  );
+  const [flowOpen, setFlowOpen] = useState(false);
+  const focus = useMemo(() => {
+    const { active, inactive } = deriveFocus(loaded, running.data, requests, now, excluded);
+    // Rune Home recognizes Flow-created sessions by this exact title prefix.
+    // Keep pending requests outside the fold so they remain actionable.
+    const today = new Date(now).setHours(0, 0, 0, 0);
+    const yesterday = new Date(today).setDate(new Date(today).getDate() - 1);
+    const buckets: FlowGroup[] = ['Today', 'Yesterday', 'Older'].map((day) => ({
+      day,
+      rows: [],
+      running: 0,
+      total: 0,
+    }));
+    const regular = (row: ThreadRow) => {
+      if (
+        !row.session.title.startsWith('flow:') ||
+        row.status === 'permission' ||
+        row.status === 'question'
+      )
+        return true;
+      const at = activityAt(row.session);
+      const group = buckets[at >= today ? 0 : at >= yesterday ? 1 : 2]!;
+      group.rows.push(row);
+      group.total++;
+      if (row.status === 'running') group.running++;
+      return false;
+    };
+    const shown = active.filter(regular);
+    const older = inactive.filter(regular);
+    const flow = buckets.filter((group) => group.total);
+    for (const group of flow) {
+      group.rows.sort((a, b) => activityAt(b.session) - activityAt(a.session));
+      group.rows = group.rows.slice(0, FLOW_LIMIT);
+    }
+    return {
+      active: shown,
+      inactive: older,
+      flow,
+      visible: flowOpen ? [...shown, ...flow.flatMap((group) => group.rows)] : shown,
+    };
+  }, [loaded, running.data, requests, now, excluded, flowOpen]);
   const shortcutSessions = useMemo(
     () =>
-      [...pinned, ...(view === 'focus' ? focus.active.map((row) => row.session) : [])].slice(0, 9),
-    [pinned, focus.active, view],
+      [...pinned, ...(view === 'focus' ? focus.visible.map((row) => row.session) : [])].slice(0, 9),
+    [pinned, focus.visible, view],
   );
   const shortcutNumbers = useMemo(
     () => new Map(shortcutSessions.map((session, index) => [session.id, index + 1])),
@@ -169,7 +208,7 @@ export function ThreadsView({
     () => [
       ...pinned.map((session) => session.id),
       ...(view === 'focus'
-        ? [...focus.active, ...focus.inactive].map((row) => row.session.id)
+        ? [...focus.visible, ...focus.inactive].map((row) => row.session.id)
         : []),
     ],
     [pinned, focus, view],
@@ -364,6 +403,9 @@ export function ThreadsView({
               </span>
             }
             active={focus.active}
+            flow={focus.flow}
+            flowOpen={flowOpen}
+            toggleFlow={() => setFlowOpen(!flowOpen)}
             inactive={focus.inactive}
             loading={recent.isPending}
             error={recent.isError ? recent.error.message : undefined}
@@ -411,6 +453,9 @@ export function ThreadsView({
 function FocusSections({
   toggle,
   active,
+  flow,
+  flowOpen,
+  toggleFlow,
   inactive,
   loading,
   error,
@@ -422,6 +467,9 @@ function FocusSections({
 }: {
   toggle: ReactNode;
   active: ThreadRow[];
+  flow: FlowGroup[];
+  flowOpen: boolean;
+  toggleFlow: () => void;
   inactive: ThreadRow[];
   loading: boolean;
   error: string | undefined;
@@ -460,7 +508,19 @@ function FocusSections({
     <>
       <section className="thread-section" aria-label="Focus threads">
         {heading}
-        {active.length ? active.map(row) : <p className="sidebar-note">Nothing needs focus</p>}
+        {active.map(row)}
+        {!active.length && !flow.length && <p className="sidebar-note">Nothing needs focus</p>}
+        {flow.map(({ day, rows, running, total }) => (
+          <div key={day}>
+            <button className="nav-row session-more" aria-expanded={flowOpen} onClick={toggleFlow}>
+              <HugeiconsIcon icon={flowOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+              Flow{(flow.length > 1 || day !== 'Today') && ` · ${day}`}
+              {running > 0 && ` · ${running} running`}
+              {total > running && ` · ${total - running} done`}
+            </button>
+            {flowOpen && rows.map(row)}
+          </div>
+        ))}
       </section>
       <section className="thread-section" aria-label="Inactive threads">
         <h2 className="sidebar-heading">
