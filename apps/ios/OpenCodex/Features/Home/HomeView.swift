@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The threads screen, laid out like the desktop sidebar: the brand menu on top, New thread,
-/// Tasks and Apps, pinned threads, then the Projects groups or the Focus list. Settings, search
+/// Tasks, Automations and Apps, pinned threads, then the Projects groups or the Focus list. Settings, search
 /// and the usage shortcut sit in the bottom bar, where the sidebar's foot is.
 struct HomeView: View {
   let client: GatewayClient
@@ -61,13 +61,17 @@ struct HomeView: View {
             // depth, and SwiftUI would otherwise keep the old screen and its model.
             .id(route)
         }
-        // The desktop sidebar's Tasks and Apps pages.
+        .navigationDestination(for: AutomationRoute.self) { route in
+          AutomationDetail(client: client, events: connection.events, id: route.id) { path.append($0) }
+        }
         .navigationDestination(for: HomeRoute.self) { route in
           switch route {
           case .tasks:
             TasksScreen(client: client, events: connection.events) {
               path.append(ChatRoute.session($0))
             }
+          case .automations:
+            AutomationsScreen(client: client, events: connection.events) { path.append($0) }
           case .apps:
             AppsScreen(client: client, events: connection.events) {
               path.append(ChatRoute.session($0))
@@ -144,6 +148,7 @@ struct HomeView: View {
         newThread: { sheet = .newChat },
         newThreadIn: { path.append(ChatRoute.new(directory: $0)) },
         tasks: { path.append(HomeRoute.tasks) },
+        automations: { path.append(HomeRoute.automations) },
         apps: { path.append(HomeRoute.apps) }
       )
     }
@@ -285,7 +290,7 @@ struct IconButtonStyle: ButtonStyle {
   }
 }
 
-/// Pages the sidebar opens besides chats, like the desktop's Tasks and Apps entries.
+/// Pages the sidebar opens besides chats.
 enum HomeRoute: Hashable {
-  case tasks, apps
+  case tasks, automations, apps
 }

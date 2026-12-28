@@ -138,6 +138,13 @@ nonisolated struct ModelCatalog: Codable, Sendable {
 }
 
 nonisolated struct PermissionRequest: Codable, Hashable, Identifiable, Sendable {
+  struct Automation: Codable, Hashable, Sendable {
+    var name: String
+    var schedule: String?
+    var body: String
+    var tools: [String]
+  }
+  var automation: Automation?
   var id: String
   var sessionID: String
   var action: String

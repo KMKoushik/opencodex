@@ -129,6 +129,9 @@ struct ChatScreen: View {
         // Always mounted for a thread: it loads the running shells and subagents the toolbar
         // badge reads, and shows itself only while something runs.
         ActivityTray(model: model)
+        if let id = model.sessionID {
+          AutomationPill(model: model, sessionID: id)
+        }
       }
       // A draft moved to another project gets a fresh composer for its new model.
       ComposerView(model: model)

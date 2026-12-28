@@ -9,6 +9,7 @@ struct ThreadList: View {
   let newThread: () -> Void
   let newThreadIn: (String) -> Void
   let tasks: () -> Void
+  let automations: () -> Void
   let apps: () -> Void
   @Environment(\.palette) private var palette
   /// The project whose instructions are being edited.
@@ -26,7 +27,7 @@ struct ThreadList: View {
         .buttonStyle(NavRowStyle())
         .accessibilityIdentifier("new-chat")
 
-        // The desktop sidebar's Tasks and Apps, under New thread.
+        // The desktop sidebar's shortcuts, under New thread.
         Button(action: tasks) {
           Label("Tasks", systemImage: "checklist")
             .labelStyle(NavLabelStyle())
@@ -35,6 +36,14 @@ struct ThreadList: View {
         }
         .buttonStyle(NavRowStyle())
         .accessibilityIdentifier("home.tasks")
+        Button(action: automations) {
+          Label("Automations", systemImage: "clock")
+            .labelStyle(NavLabelStyle())
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(NavRowStyle())
+        .accessibilityIdentifier("home.automations")
         Button(action: apps) {
           Label("Apps", systemImage: "square.grid.2x2")
             .labelStyle(NavLabelStyle())

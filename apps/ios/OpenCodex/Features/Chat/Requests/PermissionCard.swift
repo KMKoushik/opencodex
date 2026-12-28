@@ -83,7 +83,7 @@ struct PermissionCard: View {
     let summary = PermissionSummary(request)
     let resources = (request.resources ?? []).filter { !$0.isEmpty }
     VStack(alignment: .leading, spacing: 0) {
-      Text(request.action)
+      Text(request.automation == nil ? request.action : automationTitle)
         .font(.callout.weight(.semibold))
         .foregroundStyle(palette.color("text"))
         .padding(.bottom, 8)
@@ -95,7 +95,26 @@ struct PermissionCard: View {
           .fixedSize(horizontal: false, vertical: true)
           .padding(.bottom, 8)
       }
-      if summary.files.isEmpty {
+      if let job = request.automation {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(job.name).font(.subheadline.weight(.semibold))
+          if let schedule = job.schedule {
+            Label(schedule, systemImage: "clock").font(.footnote)
+          }
+          let lines = [job.body, job.tools.isEmpty ? "" : "Tools: \(job.tools.joined(separator: ", "))"]
+            + resources.filter { $0 != job.body }
+          Text(verbatim: lines.filter { !$0.isEmpty }.joined(separator: "\n"))
+            .font(.footnote.monospaced())
+            .textSelection(.enabled)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.color("code-bg"), in: .rect(cornerRadius: 8))
+          Text("This approval covers future runs of this automation.")
+            .font(.footnote)
+            .foregroundStyle(palette.color("text-secondary"))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+      } else if summary.files.isEmpty {
         let code = summary.code ?? resources.joined(separator: "\n")
         if !code.isEmpty {
           Text(code)
@@ -118,10 +137,10 @@ struct PermissionCard: View {
       }
 
       FlowLayout(spacing: 8) {
-        decision(.once, "Allow once", .primary)
-        if canAlways { decision(.always, "Always allow", .secondary) }
-        decision(.reject, "Reject", .plain)
-        PermissionControl(model: model, disabled: busy != nil)
+        decision(.once, request.automation == nil ? "Allow once" : "Allow automation", .primary)
+        if request.automation == nil && canAlways { decision(.always, "Always allow", .secondary) }
+        decision(.reject, request.automation == nil ? "Reject" : "Deny", .plain)
+        if request.automation == nil { PermissionControl(model: model, disabled: busy != nil) }
       }
       .padding(.top, 12)
       .disabled(busy != nil)
@@ -142,6 +161,12 @@ struct PermissionCard: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Permission request")
     .accessibilityIdentifier("request.permission")
+  }
+
+  private var automationTitle: String {
+    request.action == "read"
+      ? "Allow this automation to read files?"
+      : "Allow this automation to use \(request.action)?"
   }
 
   private func decision(
