@@ -39,6 +39,7 @@ final class ActivityModel {
   /// The chat's running direct children, oldest first.
   private(set) var subagents: [RunningSubagent] = []
   private(set) var subagentStatus: Status = .pending
+  private(set) var automations: [ChatAutomation] = []
   /// Pending requests per running child; missing means none.
   private(set) var attention: [String: Attention] = [:]
   private var forms: [String: [FormInfo]] = [:]
@@ -72,6 +73,20 @@ final class ActivityModel {
 
   var visible: Bool {
     subagentStatus == .failed || shellStatus == .failed || !subagents.isEmpty || !shells.isEmpty
+      || !automations.isEmpty
+  }
+
+  /// The count and rows share one summary request. Detail loads only on navigation.
+  func refreshAutomations(for id: String) async -> Int? {
+    do {
+      let items: [ChatAutomation] = try await client.get("/automations", ["sessionID": id])
+      if !Task.isCancelled, sessionID == id, items != automations { automations = items }
+    } catch let error as GatewayError where [404, 422].contains(error.status) {
+      return nil
+    } catch {
+      // Keep the last known schedules through a transient connection failure.
+    }
+    return 30
   }
 
   // MARK: Running

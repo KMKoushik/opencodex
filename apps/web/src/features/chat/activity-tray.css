@@ -12,6 +12,13 @@
 .composer-area > .activity-tray[data-active='true'] {
   margin: 0 14px -14px;
 }
+/* Review chips between the tray and composer need their own space. */
+.composer-area > .activity-tray[data-active='true']:has(+ .composer-context) {
+  margin-bottom: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 14px;
+}
 .activity-tray-status {
   position: absolute;
   width: 1px;
@@ -29,6 +36,10 @@
 }
 .activity-tray-tabs {
   flex: 1;
+  flex-wrap: wrap;
+}
+.activity-tray-tabs:has(> :nth-child(3)) {
+  container: activity-tabs / inline-size;
 }
 .activity-tray-tab.button {
   gap: 6px;
@@ -125,4 +136,36 @@
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
+}
+.activity-tray-background > svg {
+  display: none;
+}
+@container (max-width: 540px) {
+  .activity-tray-background > svg {
+    display: block;
+  }
+  .activity-tray-background > span {
+    display: none;
+  }
+}
+@container activity-tabs (max-width: 365px) {
+  .activity-tray-tab.button {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+}
+@container activity-tabs (min-width: 285px) and (max-width: 320px) {
+  .activity-tray-tab:not(:last-child) > svg {
+    display: none;
+  }
+}
+@container activity-tabs (max-width: 284px) {
+  .activity-tray-tab:not(:last-child) .activity-tray-name {
+    display: none;
+  }
+}
+@container activity-tabs (max-width: 239px) {
+  .activity-tray-name {
+    display: none;
+  }
 }

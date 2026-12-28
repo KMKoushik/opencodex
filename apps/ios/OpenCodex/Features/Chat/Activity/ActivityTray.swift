@@ -13,18 +13,15 @@ final class ActivityTrayPreference {
   private init() { open = UserDefaults.standard.bool(forKey: Self.key) }
 }
 
-/// Running shells and subagents above the composer, with tabs, "Move to background" and a
+/// Shells, subagents and automations above the composer, with tabs, "Move to background" and a
 /// collapse chevron. Port of the desktop `activity-tray.tsx`. Ticking rows live inside it, so
 /// neither the transcript nor the composer re-renders for them.
 struct ActivityTray: View {
   let model: ChatModel
+  let sessionID: String
+  @Environment(\.scenePhase) private var phase
   /// Opens a subagent; by default the tray shows it read-only in a sheet.
   var onOpenSubagent: ((String) -> Void)?
-
-  init(model: ChatModel, onOpenSubagent: ((String) -> Void)? = nil) {
-    self.model = model
-    self.onOpenSubagent = onOpenSubagent
-  }
 
   private var activity: ActivityModel { model.activity }
   /// The open output sheet and reader live here, not in the tray body, so they stay open
@@ -65,7 +62,13 @@ struct ActivityTray: View {
       .presentationContentInteraction(.scrolls)
     }
     .animation(.snappy(duration: 0.25), value: activity.visible)
-    .task(id: model.sessionID) { await activity.run() }
+    .task(id: sessionID) { await activity.run() }
+    .pollAutomations(
+      events: model.events, active: phase == .active,
+      scope: [sessionID] + model.permissions.filter { $0.automation != nil }.map(\.id)
+    ) {
+      await activity.refreshAutomations(for: sessionID)
+    }
     // Shells are listed per project, which a chat knows once its session loads.
     .onChange(of: model.projectDirectory) { activity.retry(.shells) }
   }
@@ -74,7 +77,7 @@ struct ActivityTray: View {
 private struct Identified: Identifiable, Hashable { let id: String }
 
 private struct TrayBody: View {
-  enum Tab { case subagents, shell }
+  enum Tab: String { case subagents, shell, automations }
 
   let model: ChatModel
   let activity: ActivityModel
@@ -93,7 +96,11 @@ private struct TrayBody: View {
   private var hasSubagents: Bool {
     activity.subagentStatus == .failed || !activity.subagents.isEmpty
   }
-  private var tab: Tab { selected ?? (hasSubagents ? .subagents : .shell) }
+  private var hasShells: Bool { activity.shellStatus == .failed || !activity.shells.isEmpty }
+  private var tab: Tab {
+    if let selected, selected != .automations || !activity.automations.isEmpty { return selected }
+    return hasSubagents ? .subagents : hasShells ? .shell : .automations
+  }
   private var open: Bool { preference.open }
   private var blocked: Int { blocking.shells.count + blocking.subagents.count }
   private var approvals: Int { activity.attention.values.filter { $0 == .permission }.count }
@@ -102,7 +109,8 @@ private struct TrayBody: View {
 
   private var rows: Int {
     let failed = activity.subagentStatus == .failed || activity.shellStatus == .failed
-    return min(4, max(failed ? 2 : 1, activity.subagents.count, activity.shells.count))
+    let count = max(activity.subagents.count, activity.shells.count, activity.automations.count)
+    return min(4, max(failed ? 2 : 1, count))
   }
 
   var body: some View {
@@ -142,8 +150,12 @@ private struct TrayBody: View {
         withAnimation(.bouncy(duration: 0.4)) { preference.open = true }
       } label: {
         HStack(spacing: 7) {
-          RingSpinner(size: 12)
-          Text(pillText).lineLimit(1)
+          if hasShells || hasSubagents {
+            RingSpinner(size: 12)
+          } else {
+            Image(systemName: "clock").font(.caption)
+          }
+          Text(pillText).lineLimit(1).minimumScaleFactor(0.8)
           if approvals > 0 || questions > 0 {
             Text(approvals > 0 ? "!" : "?")
               .font(.caption2.weight(.bold))
@@ -164,7 +176,7 @@ private struct TrayBody: View {
       .buttonStyle(.plain)
       .accessibilityLabel(pillText)
       .accessibilityValue(summary)
-      .accessibilityHint("Shows the running shells and subagents.")
+      .accessibilityHint("Shows the chat’s background activity.")
       .accessibilityIdentifier("activity.pill")
 
       if blocked > 0 {
@@ -194,28 +206,36 @@ private struct TrayBody: View {
     let subagents = activity.subagents.count
     if subagents > 0 { parts.append("\(subagents) \(subagents == 1 ? "subagent" : "subagents")") }
     if shells > 0 { parts.append("\(shells) \(shells == 1 ? "shell" : "shells")") }
+    if !activity.automations.isEmpty { parts.append(automationCount) }
     if activity.subagentStatus == .failed || activity.shellStatus == .failed {
       parts.append("couldn't check")
     }
     return parts.isEmpty ? "Running" : parts.joined(separator: " · ")
   }
 
+  private var automationCount: String {
+    let count = activity.automations.count
+    return "\(count) \(count == 1 ? "automation" : "automations")"
+  }
+
   // MARK: Header
 
   private var header: some View {
-    // Narrow phones drop the tab icons, then shorten the background action.
+    // Keep the clock when space allows, then use icons and counts on compact phones.
     ViewThatFits(in: .horizontal) {
-      headerRow(icons: true, shortAction: false)
-      headerRow(icons: false, shortAction: false)
-      headerRow(icons: false, shortAction: true)
+      headerRow(.full)
+      headerRow(.labels)
+      headerRow(.compact)
     }
     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
   }
 
-  private func headerRow(icons: Bool, shortAction: Bool) -> some View {
+  private enum HeaderStyle { case full, labels, compact }
+
+  private func headerRow(_ style: HeaderStyle) -> some View {
     HStack(spacing: 4) {
       tabButton(
-        .subagents, icons: icons,
+        .subagents, style: style,
         count: activity.subagentStatus == .failed
           ? "?" : activity.subagentStatus == .pending ? "…" : "\(activity.subagents.count)",
         alert: activity.subagentStatus == .failed || requestErrors
@@ -226,19 +246,28 @@ private struct TrayBody: View {
             ? "Could not check requests"
             : approvals > 0 ? "\(approvals) need approval" : "\(questions) have questions")
       tabButton(
-        .shell, icons: icons,
+        .shell, style: style,
         count: activity.shellStatus == .failed
           ? "?"
           : activity.shellStatus == .pending && model.projectDirectory != nil
             ? "…" : "\(activity.shells.count)",
         alert: activity.shellStatus == .failed ? .error : nil,
         alertLabel: "Could not check running shell commands")
+      if !activity.automations.isEmpty {
+        tabButton(.automations, style: style, count: "\(activity.automations.count)")
+      }
       Spacer(minLength: 0)
       if blocked > 0 {
         Button {
           Task { await moveToBackground() }
         } label: {
-          Text(moving ? "Moving…" : shortAction ? "Background" : "Move to background")
+          Group {
+            if style == .compact {
+              Image(systemName: "square.3.layers.3d").frame(width: 28)
+            } else {
+              Text(moving ? "Moving…" : style == .labels ? "Background" : "Move to background")
+            }
+          }
             .font(.caption.weight(.medium))
             .foregroundStyle(palette.color("text-secondary"))
             .lineLimit(1)
@@ -271,10 +300,11 @@ private struct TrayBody: View {
   }
 
   private func tabButton(
-    _ value: Tab, icons: Bool, count: String, alert: AttentionDot.Kind?, alertLabel: String
+    _ value: Tab, style: HeaderStyle, count: String, alert: AttentionDot.Kind? = nil,
+    alertLabel: String = ""
   ) -> some View {
     let isSelected = tab == value
-    let name = value == .subagents ? "Subagents" : "Shell"
+    let name = value.rawValue.capitalized
     return Button {
       // The glass selection slides and morphs to the tapped tab.
       withAnimation(.bouncy(duration: 0.4, extraBounce: 0.1)) {
@@ -283,21 +313,22 @@ private struct TrayBody: View {
       }
     } label: {
       HStack(spacing: 6) {
-        if icons {
+        if style != .labels || value == .automations {
           if value == .subagents {
             RobotIcon(size: 14)
           } else {
-            Image(systemName: ActivitySymbol.shell).font(.caption)
+            Image(systemName: value == .automations ? "clock" : ActivitySymbol.shell).font(.caption)
           }
         }
-        Text("\(name) \(Text("(\(count))").foregroundStyle(palette.color("text-tertiary")).monospacedDigit())")
+        let prefix = style == .compact ? "" : name + " "
+        Text("\(prefix)\(Text("(\(count))").foregroundStyle(palette.color("text-tertiary")).monospacedDigit())")
           .lineLimit(1)
           .fixedSize()
         if let alert { AttentionDot(kind: alert) }
       }
       .font(.caption.weight(.medium))
       .foregroundStyle(palette.color(isSelected ? "text" : "text-tertiary"))
-      .padding(.horizontal, 8)
+      .padding(.horizontal, style == .labels ? 4 : 8)
       .frame(minHeight: 36)
       // A Liquid Glass capsule, concentric with the 22 pt panel, that moves between tabs.
       .background {
@@ -314,7 +345,7 @@ private struct TrayBody: View {
     .buttonStyle(.plain)
     .accessibilityLabel("\(name) (\(count))\(alert == nil ? "" : " · \(alertLabel)")")
     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    .accessibilityIdentifier(value == .subagents ? "activity.tab.subagents" : "activity.tab.shell")
+    .accessibilityIdentifier("activity.tab.\(value.rawValue)")
   }
 
   // MARK: Panel
@@ -325,6 +356,14 @@ private struct TrayBody: View {
         switch tab {
         case .subagents: subagentPanel
         case .shell: shellPanel
+        case .automations:
+          TimelineView(.periodic(from: .now, by: 10)) { context in
+            LazyVStack(spacing: 0) {
+              ForEach(activity.automations) { job in
+                AutomationActivityRow(job: job, now: context.date)
+              }
+            }
+          }
         }
       }
       .padding(.bottom, 4)
@@ -411,6 +450,7 @@ private struct TrayBody: View {
     if questions > 0 { parts.append("\(questions) have questions") }
     if requestErrors { parts.append("Could not check subagent requests") }
     if blocked > 0 { parts.append("The reply is waiting on \(blocked) of them") }
+    if !activity.automations.isEmpty { parts.append(automationCount) }
     return parts.joined(separator: " · ")
   }
 }

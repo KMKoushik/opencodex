@@ -125,13 +125,8 @@ struct ChatScreen: View {
   private var dock: some View {
     VStack(spacing: 0) {
       RequestsView(model: model)
-      if model.sessionID != nil {
-        // Always mounted for a thread: it loads the running shells and subagents the toolbar
-        // badge reads, and shows itself only while something runs.
-        ActivityTray(model: model)
-        if let id = model.sessionID {
-          AutomationPill(model: model, sessionID: id)
-        }
+      if let id = model.sessionID {
+        ActivityTray(model: model, sessionID: id)
       }
       // A draft moved to another project gets a fresh composer for its new model.
       ComposerView(model: model)

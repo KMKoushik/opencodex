@@ -13,7 +13,6 @@ import { ArrowUp02Icon, PlusSignIcon, StopIcon } from '@hugeicons/core-free-icon
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Button } from '../../components/ui/button';
 import { automationExample } from '../automations/navigation';
-import { AutomationPill } from '../automations/automation-pill';
 import { useCommand } from '../shortcuts/use-command';
 import { shortcutProps } from '../shortcuts/commands';
 import { useDraftStore } from './draft-context';
@@ -180,7 +179,6 @@ export function Composer({
   }
   return (
     <>
-      {shortcuts && sessionID.startsWith('ses_') && <AutomationPill sessionID={sessionID} />}
       <ComposerComments sessionID={sessionID} />
       <form
         className="composer"

@@ -1,10 +1,18 @@
 import { useId, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import type { FormInfo } from '@opencodex/contracts';
-import { ArrowRight01Icon, BotIcon, CommandLineIcon } from '@hugeicons/core-free-icons';
+import {
+  ArrowRight01Icon,
+  BotIcon,
+  Clock01Icon,
+  CommandLineIcon,
+  Layers01Icon,
+} from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Button } from '../../components/ui/button';
 import { readStorage, writeStorage } from '../../lib/storage';
 import { cn } from '../../lib/utils';
+import { AutomationRows } from '../automations/automation-rows';
+import { useSessionAutomations } from '../automations/session-automations';
 import { useSubagentActivity } from '../subagents/subagent-attention';
 import { SubagentRows } from '../subagents/subagent-rows';
 import { useRunningShells } from '../shell/running-shells';
@@ -15,8 +23,14 @@ import { useCommand } from '../shortcuts/use-command';
 import { blocksReply, type BlockingWork } from './blocking-work';
 import { QuestionDock } from './question-dock';
 import './activity-tray.css';
+import './activity-rows.css';
 
-type Tab = 'subagents' | 'shell';
+const activityTabs = {
+  subagents: { name: 'Subagents', icon: BotIcon },
+  shell: { name: 'Shell', icon: CommandLineIcon },
+  automations: { name: 'Automations', icon: Clock01Icon },
+};
+type Tab = keyof typeof activityTabs;
 
 // One app-wide disclosure, collapsed by default; the tray remounts with each chat.
 let trayOpen: boolean | undefined;
@@ -67,14 +81,18 @@ export function ChatDock({
   const subagents = useSubagentActivity(sessionID, live);
   const form = forms[0] ?? subagents.forms[0];
   const shells = useRunningShells(directory, sessionID, live);
+  const automations = useSessionAutomations(sessionID);
+  const jobCount = automations?.items.length ?? 0;
   const items = shells.data ?? [];
   const [selected, setSelected] = useState<Tab>();
   const open = useSyncExternalStore(subscribeTray, getTrayOpen);
   const [shellID, setShellID] = useState<string>();
   const id = useId();
   const hasSubagents = subagents.failed || subagents.items.length > 0;
-  const visible = hasSubagents || shells.isError || items.length > 0;
-  const tab = selected ?? (hasSubagents ? 'subagents' : 'shell');
+  const hasShells = shells.isError || items.length > 0;
+  const visible = hasSubagents || hasShells || jobCount > 0;
+  const initial = hasSubagents ? 'subagents' : hasShells ? 'shell' : 'automations';
+  const tab = selected === 'automations' && !automations ? initial : (selected ?? initial);
   const approvals = subagents.attention.filter((value) => value === 'permission').length;
   const questions = subagents.attention.filter((value) => value === 'question').length;
   const requestErrors = subagents.attention.some((value) => value === 'error');
@@ -92,6 +110,7 @@ export function ChatDock({
     questions > 0 && `${questions} have questions`,
     requestErrors && 'Could not check subagent requests',
     blocked > 0 && `The reply is waiting on ${blocked} of them`,
+    jobCount > 0 && `${jobCount} ${jobCount === 1 ? 'automation' : 'automations'}`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -113,6 +132,7 @@ export function ChatDock({
                 subagents.failed || shells.isError ? 2 : 1,
                 subagents.items.length,
                 items.length,
+                jobCount,
               ),
             ),
           } as CSSProperties
@@ -183,6 +203,15 @@ export function ChatDock({
                   alert={shells.isError ? 'error' : undefined}
                   alertLabel="Could not check running shell commands"
                 />
+                {automations && (
+                  <ActivityTab
+                    value="automations"
+                    baseID={id}
+                    selected={tab}
+                    onSelect={select}
+                    count={jobCount}
+                  />
+                )}
               </div>
               {blocked > 0 && (
                 <Button
@@ -192,8 +221,10 @@ export function ChatDock({
                   disabled={moving}
                   onClick={onBackground}
                   {...shortcutProps('chat.background')}
+                  aria-label={moving ? 'Moving…' : 'Move to background'}
                 >
-                  {moving ? 'Moving…' : 'Move to background'}
+                  <HugeiconsIcon icon={Layers01Icon} size={14} aria-hidden="true" />
+                  <span>{moving ? 'Moving…' : 'Move to background'}</span>
                 </Button>
               )}
               <Button
@@ -269,6 +300,17 @@ export function ChatDock({
                   </p>
                 ))}
             </div>
+            {automations && (
+              <div
+                id={`${id}-automations-panel`}
+                role="tabpanel"
+                aria-labelledby={`${id}-automations-tab`}
+                className="activity-tray-panel"
+                hidden={!open || tab !== 'automations'}
+              >
+                {open && tab === 'automations' && <AutomationRows {...automations} />}
+              </div>
+            )}
           </>
         )}
       </section>
@@ -309,10 +351,11 @@ function ActivityTab({
   selected: Tab;
   count: number | string;
   alert?: 'error' | 'approval' | 'question';
-  alertLabel: string;
+  alertLabel?: string;
   onSelect: (value: Tab) => void;
   className?: string;
 }) {
+  const { name, icon } = activityTabs[value];
   return (
     <Button
       variant="ghost"
@@ -322,17 +365,13 @@ function ActivityTab({
       id={`${baseID}-${value}-tab`}
       aria-selected={selected === value}
       aria-controls={`${baseID}-${value}-panel`}
-      aria-label={`${value === 'subagents' ? 'Subagents' : 'Shell'} (${count})${alert ? ` · ${alertLabel}` : ''}`}
+      aria-label={`${name} (${count})${alert ? ` · ${alertLabel}` : ''}`}
       tabIndex={selected === value ? 0 : -1}
       onClick={() => onSelect(value)}
     >
-      <HugeiconsIcon
-        icon={value === 'subagents' ? BotIcon : CommandLineIcon}
-        size={14}
-        aria-hidden="true"
-      />
+      <HugeiconsIcon icon={icon} size={14} aria-hidden="true" />
       <span>
-        {value === 'subagents' ? 'Subagents' : 'Shell'}{' '}
+        <span className="activity-tray-name">{name} </span>
         <span className="activity-tray-count">({count})</span>
       </span>
       {alert && (

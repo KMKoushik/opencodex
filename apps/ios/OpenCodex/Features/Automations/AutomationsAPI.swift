@@ -13,10 +13,13 @@ nonisolated struct ChatAutomation: Decodable, Identifiable, Equatable, Sendable 
   let running: Bool?
   let nextDueAt: Millis?
 
-  var subtitle: String {
+  let lastOutcome: String?
+
+  func timing(at now: Date) -> String {
     if running == true { return "Running now" }
     if status == "paused" { return "Paused" }
-    return nextDueAt.map { Automation.next($0, now: Date()) } ?? schedule
+    if status == "done" { return "Completed" }
+    return nextDueAt.map { Automation.next($0, now: now) } ?? "Waiting"
   }
 }
 
@@ -111,7 +114,11 @@ nonisolated struct Automation: Decodable, Identifiable, Equatable, Sendable {
     }
   }
   var resultTone: String {
-    switch lastOutcome {
+    Self.resultTone(lastOutcome)
+  }
+
+  static func resultTone(_ outcome: String?) -> String {
+    switch outcome {
     case "fired": "success"
     case "failed": "error"
     case "late", "skipped": "warning"

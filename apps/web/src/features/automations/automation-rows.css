@@ -1,0 +1,50 @@
+.automation-row [data-outcome] {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline: 4px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.automation-row [data-outcome='fired'] {
+  background: var(--success);
+}
+.automation-row [data-outcome='failed'] {
+  background: var(--error);
+}
+.automation-row :is([data-outcome='late'], [data-outcome='skipped']) {
+  background: var(--warning);
+}
+.automation-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.automation-row-info > :first-child {
+  color: var(--text);
+  font-weight: 500;
+}
+.automation-row-info > :last-child,
+.automation-row .auto-next {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.automation-row .auto-next {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.automation-row [data-tone='warning'] {
+  color: var(--warning);
+}
+.automation-row [data-tone='success'] {
+  color: var(--success);
+}
+@container (max-width: 460px) {
+  .automation-row-info {
+    display: grid;
+    gap: 0;
+    line-height: 14px;
+  }
+}

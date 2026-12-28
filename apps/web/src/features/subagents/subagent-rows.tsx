@@ -5,7 +5,6 @@ import { formatDuration, useTicker } from '../chat/elapsed';
 import type { RunningSubagent } from './running-subagents';
 import type { SubagentAttention } from './subagent-attention';
 import { RunMode } from '../shell/shell-rows';
-import './subagent-tray.css';
 
 const agentName = (agent?: string) =>
   agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : 'Subagent';
@@ -26,7 +25,7 @@ export function SubagentRows({
 }) {
   const now = useTicker(items.some((item) => item.started !== undefined));
   return (
-    <ul className={cn('subagent-tray-list', className)} aria-label="Running subagents">
+    <ul className={cn('activity-list', className)} aria-label="Running subagents">
       {items.map((item, index) => {
         const status = attention[index] ?? null;
         const title = item.title || 'Untitled subagent';
@@ -34,7 +33,7 @@ export function SubagentRows({
           <li key={item.id}>
             <button
               type="button"
-              className="subagent-tray-row"
+              className="activity-row"
               data-tooltip={`Open ${title}`}
               onClick={() => onOpen(item.id)}
             >
@@ -62,7 +61,7 @@ export function SubagentRows({
               <HugeiconsIcon
                 icon={ArrowRight01Icon}
                 size={14}
-                className="subagent-tray-open"
+                className="activity-row-open"
                 aria-hidden="true"
               />
             </button>

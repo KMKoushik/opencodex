@@ -171,6 +171,49 @@ struct SubagentRow: View {
   }
 }
 
+struct AutomationActivityRow: View {
+  let job: ChatAutomation
+  let now: Date
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    let timing = job.timing(at: now)
+    NavigationLink(value: AutomationRoute(id: job.id)) {
+      HStack(spacing: 8) {
+        Circle()
+          .fill(palette.color(Automation.resultTone(job.lastOutcome)))
+          .frame(width: 7, height: 7)
+          .frame(width: 14)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(job.name)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(palette.color("text"))
+          Text(job.schedule)
+            .font(.caption)
+            .foregroundStyle(palette.color("text-secondary"))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Text(timing)
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(palette.color(
+            timing.hasPrefix("Overdue") ? "warning" : job.running == true ? "success" : "text-tertiary"))
+          .layoutPriority(1)
+        Image(systemName: ActivitySymbol.open)
+          .font(.caption2.weight(.medium))
+          .foregroundStyle(palette.color("text-tertiary"))
+      }
+      .lineLimit(1)
+      .padding(.horizontal, 8)
+      .frame(minHeight: 44)
+      .contentShape(.rect)
+    }
+    .buttonStyle(TrayRowStyle())
+    .accessibilityLabel(job.name)
+    .accessibilityValue("\(job.schedule), \(timing), last result: \(job.lastOutcome ?? "no runs yet")")
+    .accessibilityIdentifier("activity.automation.\(job.id)")
+  }
+}
+
 /// Rows highlight with `hover` while pressed, like the desktop's hover.
 struct TrayRowStyle: ButtonStyle {
   @Environment(\.palette) private var palette
