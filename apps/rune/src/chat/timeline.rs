@@ -350,13 +350,23 @@ impl Chat {
             }
             let latest = end == blocks.len();
             let live = latest && self.active;
-            let answer = (i..end).rfind(|n| matches!(blocks[*n].kind, Kind::Reply(_)));
+            let answer = (i..end)
+                .rev()
+                .find(|n| matches!(blocks[*n].kind, Kind::Reply(_)) || live && work(blocks[*n]))
+                .filter(|n| !work(blocks[*n]));
             let key = format!("turn:{}", blocks[start].key);
-            let open = self.overrides.get(&key).copied().unwrap_or(latest);
+            let hit = |slice: &[&Block]| {
+                needle.as_ref().is_some_and(|q| {
+                    slice.iter().any(|b| {
+                        matches!(b.kind, Kind::Reply(_)) && b.body.to_lowercase().contains(q)
+                    })
+                })
+            };
+            let open = self.overrides.get(&key).copied().unwrap_or(latest) || hit(&blocks[i..end]);
             let mut header = false;
             while i < end {
                 let b = blocks[i];
-                let member = work(b);
+                let member = work(b) || matches!(b.kind, Kind::Reply(_)) && Some(i) != answer;
                 if member && !header {
                     self.display.push(Display::Turn {
                         key: key.clone(),
@@ -384,7 +394,7 @@ impl Chat {
                 }
                 let key = format!("activity:{}", b.key);
                 let slice = &blocks[first..i];
-                let expanded = self.expanded.contains(&key);
+                let expanded = self.expanded.contains(&key) || hit(slice);
                 self.display.push(summary(slice, key));
                 if expanded {
                     for (offset, part) in slice.iter().enumerate() {
@@ -609,22 +619,19 @@ pub(super) fn detail(t: Theme, b: &Block, body: &str, expanded: bool, scope: Sco
             out = out.child(col().w_full().pl(22.).pr(8.).pt(4.).pb(12.).child(content))
         }
     } else {
-        let title = if b.complete { "Thought" } else { "Thinking" };
-        let mut thought = text(body.to_owned())
-            .font(TextStyle::new(12., 400.).lh(19.))
-            .color(t.muted)
-            .w(0.)
-            .grow(1.)
-            .wrap_anywhere();
+        let mut thought = text(if body.is_empty() {
+            "Thinking…".into()
+        } else {
+            body.to_owned()
+        })
+        .font(TextStyle::new(12., 400.).lh(19.))
+        .color(t.muted)
+        .w_full()
+        .wrap_anywhere();
         if !expanded {
             thought = thought.max_lines(2)
         }
-        out = out.child(
-            trigger
-                .py(5.)
-                .child(label(title, 12., 400., t.secondary))
-                .child(thought),
-        )
+        out = out.child(trigger.py(5.).child(thought))
     }
     out
 }

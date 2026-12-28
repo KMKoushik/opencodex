@@ -25,7 +25,7 @@ const none: Matches = { ids: [], starts: [], counts: [], total: 0, order: new Ma
 
 /**
  * Find in a windowed transcript. Matching runs on message data, so rows that are not
- * mounted still count; mounted rows are painted in place.
+ * mounted (or folded inside a turn) still count; mounted rows are painted in place.
  */
 export function useTimelineFind({
   sessionID,
@@ -33,6 +33,8 @@ export function useTimelineFind({
   list,
   rows,
   projected,
+  ownerOf,
+  openTurn,
   stopFollowing,
 }: {
   sessionID: string;
@@ -40,6 +42,8 @@ export function useTimelineFind({
   list: RefObject<LegendListRef | null>;
   rows: DisplayRow[];
   projected: TimelineRow[];
+  ownerOf: (id: string) => string | undefined;
+  openTurn: (id: string) => void;
   stopFollowing: () => void;
 }) {
   // Find belongs to one conversation; switching threads closes it.
@@ -52,6 +56,7 @@ export function useTimelineFind({
   const targetRef = useRef<Target | null>(null);
   const queryRef = useRef('');
   const rowsRef = useRef(rows);
+  const pending = useRef<Target | null>(null);
   const revealToken = useRef(0);
   const returnFocus = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -89,7 +94,12 @@ export function useTimelineFind({
   const reveal = async (next: Target) => {
     const token = ++revealToken.current;
     const position = rowsRef.current.findIndex((row) => row.id === next.id);
-    if (position < 0) return;
+    if (position < 0) {
+      const turn = ownerOf(next.id);
+      pending.current = turn ? next : null;
+      if (turn) openTurn(turn);
+      return;
+    }
     stopFollowing();
     const scroller = list.current?.getScrollableNode();
     if (!scroller) return;
@@ -112,6 +122,14 @@ export function useTimelineFind({
   useLayoutEffect(() => {
     actions.current = { paint, reveal };
   });
+
+  // Opening a folded turn mounts its rows; finish revealing the match inside it.
+  useEffect(() => {
+    const next = pending.current;
+    if (!next || !rows.some((row) => row.id === next.id)) return;
+    pending.current = null;
+    void actions.current.reveal(next);
+  }, [rows]);
 
   // A new query starts from the top of what the reader is looking at; streamed rows
   // that change the matches afterwards keep the current match.
@@ -170,6 +188,7 @@ export function useTimelineFind({
 
   const close = () => {
     revealToken.current++;
+    pending.current = null;
     setOpenFor(undefined);
     paintMatches(owner, []);
     const back = returnFocus.current;
