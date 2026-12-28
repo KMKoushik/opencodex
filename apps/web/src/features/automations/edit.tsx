@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { Automation, AutomationChange } from '@opencodex/contracts';
 import { Dialog } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
-import { actionBody } from './navigation';
+import { actionBody, onceAt } from './navigation';
 
 const units = { seconds: 1, minutes: 60, hours: 3600, days: 86400 };
 const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -15,6 +15,7 @@ function localTime(at: number) {
 
 function schedule(job: Automation) {
   const t = job.trigger;
+  const once = onceAt(job);
   const cron = t.type === 'cron' ? t.cron : '0 9 * * 1-5';
   const daily = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-6](?:[-,][0-6])*)$/.exec(cron);
   const days = weekdays.flatMap((_, day) =>
@@ -35,12 +36,7 @@ function schedule(job: Automation) {
     unit: interval ? `${interval[2]}s` : 'hours',
     count: interval?.[1] ?? '1',
     time: daily ? `${daily[2]!.padStart(2, '0')}:${daily[1]!.padStart(2, '0')}` : '09:00',
-    once:
-      t.type === 'at' && job.nextDueAt
-        ? localTime(job.nextDueAt)
-        : t.type === 'at' && Number.isFinite(Date.parse(t.at))
-          ? localTime(Date.parse(t.at))
-          : localTime(Date.now() + 3600000),
+    once: localTime(once != null && Number.isFinite(once) ? once : Date.now() + 3600000),
   };
 }
 

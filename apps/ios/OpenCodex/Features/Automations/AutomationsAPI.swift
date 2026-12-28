@@ -130,8 +130,15 @@ nonisolated struct Automation: Decodable, Identifiable, Equatable, Sendable {
 
   var once: Date? {
     if let nextDueAt { return Self.date(nextDueAt) }
-    guard let at = trigger.at else { return nil }
-    return try? Date(at, strategy: .iso8601)
+    guard var at = trigger.at else { return nil }
+    // OpenCode accepts minute precision and omits nextDueAt after completion.
+    if at.count >= 16, at.dropFirst(16).first != ":" {
+      at.insert(contentsOf: ":00", at: at.index(at.startIndex, offsetBy: 16))
+    }
+    if let absolute = try? Date(at, strategy: .iso8601) { return absolute }
+    guard let zone = TimeZone(identifier: trigger.tz ?? tz) else { return nil }
+    let local = Date.ISO8601FormatStyle(timeZone: zone).year().month().day().time(includingFractionalSeconds: false)
+    return try? Date(at, strategy: local)
   }
 
   static func stamp(_ time: Millis) -> String {

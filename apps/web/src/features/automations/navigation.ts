@@ -24,12 +24,33 @@ export const sessionQuery = (id: string) => ({
   retry: false,
   select: (session: Awaited<ReturnType<typeof api.session>>) => session.title || 'Untitled chat',
 });
+// Completed one-shots lose nextDueAt. A bare wall time still belongs to the
+// automation's time zone, which can differ from both the viewer and the server.
+export function onceAt(job: Automation | AutomationRow) {
+  if (job.trigger.type !== 'at') return;
+  if (job.nextDueAt != null) return job.nextDueAt;
+  const { at, tz = job.tz } = job.trigger;
+  if (/(Z|[+-]\d\d:?\d\d)$/i.test(at)) return Date.parse(at);
+  const utc = Date.parse(`${at}Z`);
+  if (!Number.isFinite(utc) || tz === 'UTC') return utc;
+  try {
+    const zone = new Intl.DateTimeFormat('en', { timeZone: tz, timeZoneName: 'longOffset' });
+    const resolve = (time: number) => {
+      const offset = zone.formatToParts(time).find((part) => part.type === 'timeZoneName')?.value;
+      return Date.parse(at + (offset?.slice(3) || 'Z'));
+    };
+    // Recheck the offset at the resolved instant in case a DST change intervened.
+    return resolve(resolve(utc));
+  } catch {
+    return;
+  }
+}
+
 export function triggerLabel(job: Automation | AutomationRow) {
   const { trigger, tz, schedule } = job;
   if (trigger.type === 'at') {
-    const at =
-      job.nextDueAt ?? (/(Z|[+-]\d\d:\d\d)$/.test(trigger.at) ? Date.parse(trigger.at) : NaN);
-    return Number.isFinite(at) ? `Once, ${localDate(at)}` : `${schedule} ${tz}`;
+    const at = onceAt(job);
+    return at != null && Number.isFinite(at) ? `Once, ${localDate(at)}` : `${schedule} ${tz}`;
   }
   return trigger.type === 'cron' && tz !== localZone && !/^Every \d+ minutes$/.test(schedule)
     ? `${schedule} ${tz}`

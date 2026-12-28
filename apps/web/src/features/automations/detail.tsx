@@ -73,7 +73,11 @@ function Source({
   text: string;
   kind: 'prompt' | 'code' | 'shell' | 'args' | 'output';
 }) {
-  const [open, setOpen] = useState(() => text.length <= 450 && text.split('\n', 10).length < 10);
+  const [open, setOpen] = useState(() =>
+    kind === 'prompt'
+      ? text.length <= 5000
+      : text.length <= 450 && text.split('\n', 10).length < 10,
+  );
   return (
     <section className="auto-source">
       <div className="auto-line">
@@ -209,7 +213,6 @@ function Runs({ job, id, open }: { job: Automation; id: string; open: OpenSessio
 
 export function AutomationDetail({
   job,
-  back,
   openSession,
   draft,
   mutate,
@@ -220,7 +223,6 @@ export function AutomationDetail({
   remove,
 }: {
   job: Automation;
-  back: ReactNode;
   openSession: OpenSession;
   draft: (directory: string, text: string) => void;
   mutate: (op: 'pause' | 'resume' | 'run') => void;
@@ -260,7 +262,7 @@ export function AutomationDetail({
   return (
     <article className="auto-panel auto-detail" aria-label={job.name}>
       <header className="auto-title">
-        {back}
+        <h1>{job.name}</h1>
         <div className="auto-controls">
           {active && trigger.type !== 'event' && (
             <Button disabled={busy || working} onClick={() => mutate('run')}>
@@ -301,24 +303,21 @@ export function AutomationDetail({
           Couldn’t open this chat.
         </p>
       )}
-      <div className="auto-intro">
-        <h1>{job.name}</h1>
-        <div className="auto-location">
-          <span title={job.directory}>
-            <HugeiconsIcon icon={Folder01Icon} size={16} />
-            {projectName(job.directory)}
-          </span>
-          {to?.subagent ? (
-            <span>New {to.subagent} subagent</span>
-          ) : (
-            destination && (
-              <span>
-                <HugeiconsIcon icon={Message01Icon} size={16} />
-                {session(destination)}
-              </span>
-            )
-          )}
-        </div>
+      <div className="auto-location">
+        <span title={job.directory}>
+          <HugeiconsIcon icon={Folder01Icon} size={16} />
+          {projectName(job.directory)}
+        </span>
+        {to?.subagent ? (
+          <span>New {to.subagent} subagent</span>
+        ) : (
+          destination && (
+            <span>
+              <HugeiconsIcon icon={Message01Icon} size={16} />
+              {session(destination)}
+            </span>
+          )
+        )}
       </div>
       <dl className="auto-facts">
         <div>

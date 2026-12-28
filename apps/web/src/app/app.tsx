@@ -818,7 +818,7 @@ export function App() {
                           : undefined
                       }
                       selected={automation}
-                      select={openAutomations}
+                      select={setAutomation}
                       directory={project?.directory ?? projects[0]?.directory}
                       openSession={openSessionByID}
                       draft={automationDraft}

@@ -326,9 +326,10 @@ private struct AutomationRow: View {
 
   var body: some View {
     let chat = job.agent.map { "\($0) subagent" } ?? title
-    VStack(alignment: .leading, spacing: 5) {
+    VStack(alignment: .leading, spacing: 3) {
       Text(job.name)
         .font(.headline)
+        .lineLimit(2)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(palette.color("text"))
       HStack(spacing: 6) {
@@ -338,7 +339,6 @@ private struct AutomationRow: View {
       Text(job.frequency)
         .font(.subheadline)
         .foregroundStyle(palette.color("text"))
-        .padding(.top, 3)
       if let expires = job.expires, job.status != "done" {
         Text("Ends \(Automation.stamp(expires).replacingOccurrences(of: "Today,", with: "today at"))")
       }
@@ -347,11 +347,10 @@ private struct AutomationRow: View {
           .fixedSize(horizontal: false, vertical: true)
         VStack(alignment: .leading, spacing: 4) { AutomationResult(job: job); timing }
       }
-      .padding(.top, 3)
     }
     .font(.footnote)
     .foregroundStyle(palette.color("text-secondary"))
-    .padding(.vertical, 6)
+    .padding(.vertical, 2)
     .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     .accessibilityElement(children: .combine)
   }
