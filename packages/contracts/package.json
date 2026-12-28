@@ -10,7 +10,7 @@
     "./remote": "./src/remote.ts"
   },
   "dependencies": {
-    "@opencode/client": "2.0.19",
+    "@opencode/client": "2.6.6",
     "zod": "^4.1.0"
   }
 }

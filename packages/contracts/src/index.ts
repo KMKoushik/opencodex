@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import type {
+  AutomationInfo,
+  ExperimentalAutomationUpdateInput,
+  PermissionRequest as NativePermissionRequest,
   ModelListOutput,
   ModelRef,
   ProviderInfo,
@@ -10,6 +13,25 @@ import type {
   VcsInfo,
   VcsFileStatus,
 } from '@opencode/client';
+
+export type Automation = Omit<AutomationInfo, 'state'> & { schedule: string };
+export type AutomationChange =
+  | 'pause'
+  | 'resume'
+  | 'run'
+  | 'delete'
+  | {
+      -readonly [
+        K in 'name' | 'trigger' | 'action' | 'expires'
+      ]?: ExperimentalAutomationUpdateInput[K];
+    };
+export type AutomationSummary = Pick<
+  Automation,
+  'id' | 'name' | 'status' | 'schedule' | 'running' | 'lastOutcome' | 'nextDueAt'
+>;
+export type PermissionRequest = NativePermissionRequest & {
+  automation?: { name: string; schedule?: string; body: string; tools: string[] };
+};
 
 export const connectionSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('connected'), version: z.string() }),
@@ -239,7 +261,6 @@ export type {
   SessionInboxUser,
   SessionActive,
   OpenCodeEvent,
-  PermissionRequest,
   PermissionReply,
   FormInfo,
   CommandInfo,

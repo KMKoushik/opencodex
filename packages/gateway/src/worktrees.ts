@@ -106,6 +106,8 @@ function worktreeFailure(error: unknown): unknown {
   for (let depth = 0; depth < 5; depth++) {
     if (isWorktreeError(cause)) return new GatewayError(cause.data.message, 409);
     if (!(cause instanceof Error)) break;
+    // Older 2.x services send the native name without the newer `_tag` discriminator.
+    if (cause.name === 'WorktreeError') return new GatewayError(cause.message, 409);
     cause = cause.cause;
   }
   return error;

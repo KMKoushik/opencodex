@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { sessionAccessSchema, sessionFullAccess } from '@opencodex/contracts';
 import type { OpenCodeBackend } from './opencode';
+import { isAutomationPermission } from './automations';
 
 export function sessionAccessRoutes(backend: OpenCodeBackend) {
   const app = new Hono();
@@ -33,6 +34,8 @@ export function sessionAccessRoutes(backend: OpenCodeBackend) {
         if (full) {
           const requests = await client.permission.list({ sessionID }, options);
           for (const request of requests) {
+            // A pending unattended grant covers future runs. Leave it for explicit review.
+            if (isAutomationPermission(request)) continue;
             try {
               await client.permission.reply(
                 { sessionID, requestID: request.id, decision: 'once' },

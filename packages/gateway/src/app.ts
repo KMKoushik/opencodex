@@ -44,6 +44,7 @@ import { globalInstructionRoutes } from './global-instructions';
 import { CANVAS_ROOT, canvasRoutes, canvasRuntimeRoutes, createCanvasWatcher } from './canvases';
 import { canvasPluginRoutes } from './canvas-plugin';
 import { Apps } from './apps';
+import { automationRoutes, describePermission } from './automations';
 import { type RemoteAccess, remoteDenial, remoteRequest, remoteRoutes } from './remote';
 import { Push, pushRoutes } from './push';
 import { appModelUpdateSchema, canvasIconUpdateSchema } from '@opencodex/contracts/canvas';
@@ -110,6 +111,7 @@ export function createApp(
   app.post('/api/connection', async (c) => c.json(await backend.connection(true)));
   app.route('/api/terminals', terminalRoutes(backend));
   app.route('/api/shells', shellRoutes(backend));
+  app.route('/api/automations', automationRoutes(backend, shutdown));
   app.route('/api/workspace', mediaRoutes(backend, shutdown));
   app.route('/api/sessions', imageRoutes(backend, shutdown));
   const writeMetadata = createMetadataWriter(backend);
@@ -187,7 +189,9 @@ export function createApp(
 
   app.get('/api/projects', async (c) =>
     c.json(
-      await backend.request(c.req.raw.signal, (client, options) => client.project.list(options)),
+      await backend.request(c.req.raw.signal, (client, options) =>
+        client.project.list(undefined, options),
+      ),
     ),
   );
 
@@ -202,7 +206,7 @@ export function createApp(
           { location: { directory: folder.directory } },
           options,
         );
-        const projects = await client.project.list(options);
+        const projects = await client.project.list(undefined, options);
         const project = projects.find((item) => item.id === location.project.id);
         if (!project)
           throw new GatewayError('The project was not found after opening its folder.', 502);
@@ -557,8 +561,10 @@ export function createApp(
   });
   app.get('/api/sessions/:id/permissions', async (c) =>
     c.json(
-      await backend.request(c.req.raw.signal, (client, options) =>
-        client.permission.list({ sessionID: c.req.param('id') }, options),
+      await backend.request(c.req.raw.signal, async (client, options) =>
+        (await client.permission.list({ sessionID: c.req.param('id') }, options)).map(
+          describePermission,
+        ),
       ),
     ),
   );

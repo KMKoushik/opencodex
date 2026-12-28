@@ -47,6 +47,18 @@ describe('gateway and the real OpenCode client', () => {
     let permissions = original;
     let pending = [
       {
+        id: 'perm_automation',
+        sessionID: 'ses_access',
+        action: 'shell',
+        resources: ['bun test'],
+        metadata: {
+          unattended: true,
+          automation: 'Build check',
+          command: 'bun test',
+          trigger: { type: 'every', every: '1 hour' },
+        },
+      },
+      {
         id: 'perm_external',
         sessionID: 'ses_access',
         action: 'external_directory',
@@ -78,7 +90,7 @@ describe('gateway and the real OpenCode client', () => {
         } else {
           expect(req.url).toBe('/api/session/ses_access/permission/perm_external/reply');
           replies.push(input);
-          pending = [];
+          pending = pending.filter((request) => request.id !== 'perm_external');
         }
         res.writeHead(204).end();
       });
@@ -99,6 +111,14 @@ describe('gateway and the real OpenCode client', () => {
     expect((await access('full')).status).toBe(200);
     expect(permissions).toEqual([...original, { action: '*', resource: '*', effect: 'allow' }]);
     expect(replies).toEqual([{ decision: 'once' }]);
+    const review = await app.request('http://localhost/api/sessions/ses_access/permissions');
+    expect(await review.json()).toMatchObject([
+      {
+        id: 'perm_automation',
+        resources: ['bun test'],
+        automation: { name: 'Build check', body: 'bun test', schedule: 'Every hour' },
+      },
+    ]);
     expect((await access('full')).status).toBe(200);
     expect(writes).toHaveLength(1);
     expect((await access('default')).status).toBe(200);

@@ -53,7 +53,7 @@ export function createTaskService(backend: OpenCodeBackend, chats: TaskChats) {
   const resolve = async (signal: AbortSignal, value: TaskProject | string | null | undefined) => {
     if (typeof value !== 'string') return value;
     const projects = await backend.request(signal, (client, options) =>
-      client.project.list(options),
+      client.project.list(undefined, options),
     );
     const project =
       projects.find((item) => item.canonical === value) ??
