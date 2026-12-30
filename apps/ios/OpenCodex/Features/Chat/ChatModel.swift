@@ -138,7 +138,7 @@ final class ChatModel {
     async let active = client.active()
     async let permissions = client.permissions(id)
     async let forms = client.forms(id)
-    async let inbox = client.inbox(id)
+    async let inbox = client.pendingPrompts(id)
     if !loaded { await hydrate(id) }
     do {
       let first = try await page
@@ -455,7 +455,7 @@ final class ChatModel {
         self.permissions = try await permissions
         self.forms = try await forms
       }
-      if what.contains(.inbox) { inbox = try await client.inbox(id) }
+      if what.contains(.inbox) { inbox = try await client.pendingPrompts(id) }
       error = nil
       persist()
     } catch let failure as GatewayError {

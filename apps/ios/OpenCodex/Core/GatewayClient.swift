@@ -128,7 +128,12 @@ nonisolated extension GatewayClient {
   func messages(_ id: String, cursor: String? = nil) async throws -> MessagePage {
     try await get("/sessions/\(id)/messages", ["cursor": cursor])
   }
-  func inbox(_ id: String) async throws -> [InboxItem] { try await get("/sessions/\(id)/inbox") }
+  func pendingPrompts(_ id: String) async throws -> [InboxItem] {
+    let items: [InboxItem] = try await get("/sessions/\(id)/inbox")
+    // OpenCode also queues internal work here, including a synthetic notice for every fork.
+    // Only user prompts belong in the transcript and its pending-message count.
+    return items.filter { $0.type == nil || $0.type == "user" }
+  }
 
   struct CreateSession: Encodable {
     var directory: String

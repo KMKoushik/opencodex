@@ -252,7 +252,7 @@ nonisolated final class TranscriptItemBuilder {
   /// Pending inbox items: sent mid-run and not yet in the history.
   func pending(_ inbox: [InboxItem], known: Set<String>) -> [TranscriptItem] {
     inbox.compactMap { item in
-      guard item.type == nil || item.type == "user", !known.contains(item.id) else { return nil }
+      guard !known.contains(item.id) else { return nil }
       let text = item.payload?["text"]?.string ?? ""
       let payloadFiles = item.payload?["files"]?.array ?? []
       // Mentioned files show in the text instead, like `MessageAttachments`.
