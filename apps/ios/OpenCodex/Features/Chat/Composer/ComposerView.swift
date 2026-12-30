@@ -89,8 +89,7 @@ private struct ComposerBody: View {
           PhotoSuggestion(
             available: !editMenuVisible && !mediaOpen && !attachSheet && draft.text.isEmpty
               && draft.attachments.isEmpty && draft.quotes.isEmpty && encoding == 0 && !sending,
-            onPaste: pasteImages,
-            onPhoto: { data in Task { await attach([data]) } })
+            onPaste: pasteImages)
           composer
         }
       }
