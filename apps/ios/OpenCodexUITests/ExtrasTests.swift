@@ -34,7 +34,7 @@ nonisolated final class ExtrasTests: XCTestCase {
     // Ask: the side chat answers with the scripted reply.
     // The main chat's composer stays under the sheet; use the side chat's.
     let input = app.descendants(matching: .any).matching(
-      NSPredicate(format: "identifier == 'composer.input' AND placeholderValue == 'Ask a side question'")
+      NSPredicate(format: "identifier == 'composer.input' AND label == 'Ask a side question'")
     ).firstMatch
     XCTAssertTrue(input.waitForExistence(timeout: 5), "The side composer asks for a side question")
     input.tap()

@@ -51,14 +51,15 @@ private struct ComposerBody: View {
   @State private var attachChoice: AttachSheet.Choice?
   @State private var importingFiles = false
   @State private var confirmFullAccess = false
-  @State private var selection: TextSelection?
+  @State private var selection: NSRange?
   @State private var dismissedMenu = false
   @State private var forkDraft: Draft.Snapshot?
   @State private var exported: ExportFile?
   @State private var mentions = MentionSearch()
   /// Room above the composer for the `/` and `@` menus.
   @State private var menuRoom: CGFloat = 280
-  @FocusState private var focused: Bool
+  @State private var focused = false
+  @State private var editMenuVisible = false
 
   private struct ExportFile: Identifiable {
     var url: URL
@@ -84,6 +85,9 @@ private struct ComposerBody: View {
           .id(form.id)
           .transition(.opacity)
       } else {
+        PhotoSuggestion(
+          available: !editMenuVisible && draft.text.isEmpty && draft.attachments.isEmpty && encoding == 0 && !sending,
+          onPaste: pasteImages)
         composer
       }
     }
@@ -201,23 +205,23 @@ private struct ComposerBody: View {
         if !expanded {
           plusMenu
         }
-        TextField(
-          "Message", text: $draft.text, selection: $selection,
-          prompt: Text(model.isSideChat ? "Ask a side question" : "Message")
-            .foregroundStyle(palette.color("text-tertiary")),
-          axis: .vertical
+        let prompt = model.isSideChat ? "Ask a side question" : "Message"
+        let font = Typography(UITraitCollection.current, chatSize: chatSize).body
+        ComposerInput(
+          text: $draft.text, selection: $selection, focused: $focused,
+          editMenuVisible: $editMenuVisible, prompt: prompt, font: font, onPaste: pasteImages
         )
-        // The transcript's prose size: the desktop's px scaled 16/14, with Dynamic Type.
-        .font(Font(Typography(UITraitCollection.current, chatSize: chatSize).body))
-        .foregroundStyle(palette.color("text"))
-        // One limit in both layouts: changing it swaps the UIKit view behind the field, which
-        // dropped focus (and the keystrokes after it) as the composer expanded.
-        .lineLimit(1...8)
-        .focused($focused)
+        .overlay(alignment: .leading) {
+          if draft.text.isEmpty {
+            Text(prompt)
+              .font(Font(font))
+              .foregroundStyle(palette.color("text-tertiary"))
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
         .disabled(mediaOpen)
-        .padding(.vertical, expanded ? 6 : 0)
         .padding(.leading, expanded ? 8 : 0)
-        .accessibilityIdentifier("composer.input")
         .onChange(of: draft.text) { dismissedMenu = false }
         if !expanded {
           if model.running { stopButton }
@@ -250,7 +254,7 @@ private struct ComposerBody: View {
       }
     }
     .onDrop(of: [.image], isTargeted: $dropTargeted) { providers in
-      dropImages(providers)
+      attachImages(providers)
     }
     .animation(.snappy(duration: 0.22), value: expanded)
     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
@@ -455,14 +459,8 @@ private struct ComposerBody: View {
 
   /// The caret as a UTF-16 offset, when nothing is selected.
   private var caret: Int {
-    let text = draft.text
-    guard let indices = selection?.indices, case .selection(let range) = indices else {
-      return text.utf16.count
-    }
-    guard range.isEmpty else { return -1 }
-    let index = range.lowerBound
-    guard index >= text.startIndex, index <= text.endIndex else { return text.utf16.count }
-    return text.utf16.distance(from: text.startIndex, to: index)
+    guard let selection else { return draft.text.utf16.count }
+    return selection.length == 0 ? min(selection.location, draft.text.utf16.count) : -1
   }
 
   private var mentionQuery: (start: Int, query: String)? {
@@ -531,13 +529,13 @@ private struct ComposerBody: View {
 
   private func focusAtEnd() {
     focused = true
-    selection = TextSelection(insertionPoint: draft.text.endIndex)
+    selection = NSRange(location: draft.text.utf16.count, length: 0)
   }
 
   private func choose(_ command: SlashCommand) {
     draft.text = "/\(command.name) "
     dismissedMenu = true
-    selection = TextSelection(insertionPoint: draft.text.endIndex)
+    focusAtEnd()
   }
 
   private func choose(_ option: MentionOption, at start: Int) {
@@ -550,8 +548,7 @@ private struct ComposerBody: View {
     let text = before + inserted + String(decoding: after, as: UTF16.self)
     draft.mention(text, option.mention)
     let offset = (before + inserted).utf16.count
-    let index = text.utf16.index(text.startIndex, offsetBy: offset)
-    selection = TextSelection(insertionPoint: index)
+    selection = NSRange(location: offset, length: 0)
   }
 
   // MARK: Derived
@@ -685,20 +682,36 @@ private struct ComposerBody: View {
     }
   }
 
-  /// Attaches dropped images, up to the attachment limit.
-  private func dropImages(_ providers: [NSItemProvider]) -> Bool {
+  private func pasteImages(_ providers: [NSItemProvider]) {
+    if draft.attachments.count >= AttachmentEncoder.maxCount {
+      attachError = "Attach up to \(AttachmentEncoder.maxCount) photos per message."
+    } else if !attachImages(providers) {
+      attachError = "The copied photo couldn’t be read."
+    }
+  }
+
+  /// Load one pasted or dropped photo at a time and block Send until the whole batch is ready.
+  private func attachImages(_ providers: [NSItemProvider]) -> Bool {
     let room = AttachmentEncoder.maxCount - draft.attachments.count
     let images = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
     guard room > 0, !images.isEmpty else { return false }
+    encoding += 1
     Task {
-      var photos: [Data] = []
+      defer { encoding -= 1 }
+      var failure: String?
       for provider in images.prefix(room) {
-        let data: Data? = await withCheckedContinuation { continuation in
-          provider.loadDataRepresentation(for: .image) { data, _ in continuation.resume(returning: data) }
+        guard let data = await provider.photoData() else {
+          failure = "A photo couldn’t be read."
+          continue
         }
-        if let data { photos.append(data) }
+        do {
+          add(try await AttachmentEncoder.encode(data: data))
+        } catch {
+          failure = error.localizedDescription
+        }
       }
-      await attach(photos)
+      if let failure { attachError = failure }
+      if images.count > room { attachError = "Attach up to \(AttachmentEncoder.maxCount) photos per message." }
     }
     return true
   }

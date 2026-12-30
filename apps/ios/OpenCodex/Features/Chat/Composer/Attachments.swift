@@ -66,6 +66,14 @@ extension DraftAttachment {
   }
 }
 
+extension NSItemProvider {
+  func photoData() async -> Data? {
+    await withCheckedContinuation { continuation in
+      _ = loadDataRepresentation(for: .image) { data, _ in continuation.resume(returning: data) }
+    }
+  }
+}
+
 /// The system photo library and camera, presented from UIKit's topmost view controller.
 ///
 /// SwiftUI's `.photosPicker` / `.fullScreenCover` silently drop the request when their host is
@@ -175,15 +183,9 @@ enum MediaPicker {
       Task {
         var images: [Data] = []
         for provider in providers {
-          if let data = await Self.imageData(provider) { images.append(data) }
+          if let data = await provider.photoData() { images.append(data) }
         }
         onPick(images)
-      }
-    }
-
-    private static func imageData(_ provider: NSItemProvider) async -> Data? {
-      await withCheckedContinuation { continuation in
-        provider.loadDataRepresentation(for: .image) { data, _ in continuation.resume(returning: data) }
       }
     }
   }
