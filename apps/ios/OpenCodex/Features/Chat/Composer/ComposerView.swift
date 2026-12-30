@@ -25,7 +25,7 @@ struct ComposerView: View {
 
 private struct ComposerBody: View {
   let model: ChatModel
-  @Bindable var draft: Draft
+  let draft: Draft
 
   @Environment(\.palette) private var palette
   @Environment(\.composerNavigation) private var navigation
@@ -51,6 +51,7 @@ private struct ComposerBody: View {
   @State private var attachChoice: AttachSheet.Choice?
   @State private var importingFiles = false
   @State private var confirmFullAccess = false
+  @State private var input = ComposerInput.Controller()
   @State private var selection: NSRange?
   @State private var dismissedMenu = false
   @State private var forkDraft: Draft.Snapshot?
@@ -211,7 +212,7 @@ private struct ComposerBody: View {
         let prompt = model.isSideChat ? "Ask a side question" : "Message"
         let font = Typography(UITraitCollection.current, chatSize: chatSize).body
         ComposerInput(
-          text: $draft.text, selection: $selection, focused: $focused,
+          draft: draft, controller: input, selection: $selection, focused: $focused,
           editMenuVisible: $editMenuVisible, prompt: prompt, font: font, onPaste: pasteImages
         )
         .overlay(alignment: .leading) {
@@ -429,9 +430,7 @@ private struct ComposerBody: View {
 
   @ViewBuilder private var sendButton: some View {
     let enabled = draft.hasContent && !sending && encoding == 0 && ready
-    Button {
-      Task { await send() }
-    } label: {
+    Button(action: send) {
       ZStack {
         if sending {
           ProgressView().controlSize(.small).tint(palette.color("on-primary"))
@@ -591,9 +590,10 @@ private struct ComposerBody: View {
     await catalogs.load(model.client, directory: directory, force: force)
   }
 
-  private func send() async {
-    guard !sending, encoding == 0, draft.hasContent, ready else { return }
-    let snapshot = draft.capture()
+  private func send() {
+    guard !sending, encoding == 0, ready else { return }
+    let snapshot = input.capture(draft)
+    guard draft.hasContent else { return }
     if snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines) == "/fork",
       snapshot.attachments.isEmpty, model.sessionID != nil
     {
@@ -601,7 +601,7 @@ private struct ComposerBody: View {
       forkDraft = snapshot
       return
     }
-    await run(snapshot)
+    Task { await run(snapshot) }
   }
 
   private func fork(before: String?) {
@@ -613,6 +613,7 @@ private struct ComposerBody: View {
   }
 
   private func run(_ snapshot: Draft.Snapshot, fork: String?? = nil) async {
+    guard !sending else { return }
     sending = true
     sent += 1
     sendError = nil
@@ -627,13 +628,13 @@ private struct ComposerBody: View {
     do {
       switch try await model.run(snapshot, model: selection, fork: fork) {
       case .sent:
-        draft.acknowledge(snapshot)
+        input.acknowledge(snapshot, in: draft)
         if creating, fullAccess { await model.setFullAccess(true) }
         // Like OpenCode's app: a message sent mid-run steers, which waits for blocking calls to
         // end, so move them to the background and let the agent read it at its next step.
         if steering, !model.blockingWork.isEmpty { await moveToBackground() }
       case .acknowledged:
-        draft.acknowledge(snapshot)
+        input.acknowledge(snapshot, in: draft)
       case .restored(let text, let attachments, let mentions):
         if draft.restore(snapshot, text: text, attachments: attachments, mentions: mentions) {
           focusAtEnd()
@@ -641,13 +642,13 @@ private struct ComposerBody: View {
       case .forkPicker:
         forkDraft = snapshot
       case .newThread:
-        draft.acknowledge(snapshot)
+        input.acknowledge(snapshot, in: draft)
         navigation.newThread?()
       case .opened(let id):
-        draft.acknowledge(snapshot)
+        input.acknowledge(snapshot, in: draft)
         navigation.openSession?(id)
       case .exported(let url):
-        draft.acknowledge(snapshot)
+        input.acknowledge(snapshot, in: draft)
         focused = false
         exported = ExportFile(url: url)
       }

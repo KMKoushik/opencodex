@@ -3,7 +3,8 @@ import UIKit
 
 /// A plain text editor that also accepts photos through the system edit menu and hardware ⌘V.
 struct ComposerInput: UIViewRepresentable {
-  @Binding var text: String
+  let draft: Draft
+  let controller: Controller
   @Binding var selection: NSRange?
   @Binding var focused: Bool
   @Binding var editMenuVisible: Bool
@@ -14,6 +15,32 @@ struct ComposerInput: UIViewRepresentable {
   @Environment(\.palette) private var palette
   @Environment(\.isEnabled) private var enabled
 
+  /// Keep UIKit and the draft in sync at both ends of a send, without dismissing the keyboard.
+  final class Controller {
+    weak var editor: Editor?
+
+    func capture(_ draft: Draft) -> Draft.Snapshot {
+      // Otherwise the keyboard can retract a marked suffix while the request is in flight.
+      if let editor, editor.input?.draft === draft, editor.markedTextRange != nil {
+        editor.unmarkText()
+        draft.text = editor.text
+      }
+      return draft.capture()
+    }
+
+    func acknowledge(_ snapshot: Draft.Snapshot, in draft: Draft) {
+      guard draft.acknowledge(snapshot) else { return }
+      guard let editor, let input = editor.input, input.draft === draft else { return }
+      // A delegate callback can arrive before SwiftUI's next updateUIView. It must already
+      // see the cleared text, even if the keyboard started marking the same text again.
+      editor.input = nil
+      if editor.markedTextRange != nil { editor.unmarkText() }
+      editor.text = ""
+      input.selection = nil
+      editor.input = input
+    }
+  }
+
   func makeUIView(context: Context) -> Editor {
     let view = Editor()
     view.backgroundColor = .clear
@@ -21,7 +48,12 @@ struct ComposerInput: UIViewRepresentable {
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.delegate = view
     view.accessibilityIdentifier = "composer.input"
+    controller.editor = view
     return view
+  }
+
+  static func dismantleUIView(_ view: Editor, coordinator: ()) {
+    view.input = nil
   }
 
   func updateUIView(_ view: Editor, context: Context) {
@@ -41,6 +73,7 @@ struct ComposerInput: UIViewRepresentable {
     }
     view.textColor = palette.ui("text")
     view.tintColor = palette.ui("accent")
+    let text = draft.text
     if view.markedTextRange == nil {
       if view.text != text { view.text = text }
       if let selection, selection != view.selectedRange, NSMaxRange(selection) <= text.utf16.count {
@@ -96,7 +129,7 @@ struct ComposerInput: UIViewRepresentable {
     }
 
     func textViewDidChange(_ textView: UITextView) {
-      input?.text = text
+      input?.draft.text = text
       input?.selection = selectedRange
     }
 

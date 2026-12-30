@@ -100,12 +100,14 @@ final class Draft {
   }
 
   /// Clears what was sent, unless the user edited the draft while it was sending.
-  func acknowledge(_ snapshot: Snapshot) {
-    guard revision == snapshot.revision else { return }
+  @discardableResult
+  func acknowledge(_ snapshot: Snapshot) -> Bool {
+    guard revision == snapshot.revision else { return false }
     text = ""
     attachments = []
     quotes = []
     mentions = []
+    return true
   }
 
   /// Puts an undone message back, unless the user edited the draft since the command was captured.

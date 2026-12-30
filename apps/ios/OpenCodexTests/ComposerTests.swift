@@ -1,9 +1,41 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import OpenCodex
 
 struct ComposerTests {
+  @Test @MainActor func sendCommitsMarkedTextAndClearsOnlyTheSentRevision() throws {
+    let draft = Draft()
+    let controller = ComposerInput.Controller()
+    let view = ComposerInput.Editor()
+    controller.editor = view
+    view.input = ComposerInput(
+      draft: draft, controller: controller, selection: .constant(nil), focused: .constant(true),
+      editMenuVisible: .constant(false), prompt: "Message", font: .systemFont(ofSize: 16), onPaste: { _ in })
+    view.delegate = view
+    view.insertText("exponent")
+    view.setMarkedText("ial", selectedRange: NSRange(location: 3, length: 0))
+    try #require(view.markedTextRange != nil)
+    let snapshot = controller.capture(draft)
+    #expect(snapshot.text == "exponential")
+    #expect(view.markedTextRange == nil)
+    // A late cancellation used to remove "ial" and advance the draft past the sent revision.
+    view.setMarkedText(nil, selectedRange: .init(location: 0, length: 0))
+    #expect(draft.text == "exponential")
+    controller.acknowledge(snapshot, in: draft)
+    view.textViewDidChange(view)
+    #expect(view.text == "")
+    #expect(draft.text == "")
+
+    view.insertText("sent")
+    let another = controller.capture(draft)
+    view.insertText(" later")
+    controller.acknowledge(another, in: draft)
+    #expect(view.text == "sent later")
+    #expect(draft.text == "sent later")
+  }
+
   private func messages(_ json: String) throws -> [SessionMessage] {
     try JSONDecoder().decode([SessionMessage].self, from: Data(json.utf8))
   }
