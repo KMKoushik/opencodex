@@ -8,6 +8,8 @@ struct TranscriptFileLinkTests {
   private let root = "/work/proj"
 
   @Test func resolvesPathsInsideAndOutsideTheChatFolder() {
+    // A trailing slash opens the folder listing at the normalized workspace path.
+    #expect(FileLinkTarget.resolve("src/", directory: root) == FileLinkTarget(directory: root, path: "src"))
     #expect(
       FileLinkTarget.resolve("/work/proj/src/math.ts", directory: root)
         == FileLinkTarget(directory: root, path: "src/math.ts"))
@@ -22,8 +24,8 @@ struct TranscriptFileLinkTests {
       FileLinkTarget.resolve("/etc/hosts", directory: root) == FileLinkTarget(directory: "/etc", path: "hosts"))
   }
 
-  @Test(arguments: ["https://example.com/a.md", "mailto:a@b.c", "#section", "//cdn/x.js", "src/", "file://host/x"])
-  func ignoresWhatIsNotAFile(_ href: String) {
+  @Test(arguments: ["https://example.com/a.md", "mailto:a@b.c", "#section", "//cdn/x.js", "file://host/x"])
+  func ignoresNonLocalLinksAndAnchors(_ href: String) {
     #expect(FileLinkTarget.resolve(href, directory: root) == nil)
   }
 }
