@@ -85,10 +85,14 @@ private struct ComposerBody: View {
           .id(form.id)
           .transition(.opacity)
       } else {
-        PhotoSuggestion(
-          available: !editMenuVisible && draft.text.isEmpty && draft.attachments.isEmpty && encoding == 0 && !sending,
-          onPaste: pasteImages)
-        composer
+        VStack(spacing: 0) {
+          PhotoSuggestion(
+            available: !editMenuVisible && !mediaOpen && !attachSheet && draft.text.isEmpty
+              && draft.attachments.isEmpty && draft.quotes.isEmpty && encoding == 0 && !sending,
+            onPaste: pasteImages,
+            onPhoto: { data in Task { await attach([data]) } })
+          composer
+        }
       }
     }
     .padding(.horizontal, 12)

@@ -36,6 +36,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(OPENCODEX_BUNDLE_ID)
         INFOPLIST_FILE: OpenCodex/Info.plist
+        PHOTO_LIBRARY_USAGE_DESCRIPTION: OpenCodex can offer to attach a screenshot you just took.
         # Push notifications (APNs).
         CODE_SIGN_ENTITLEMENTS: Config/OpenCodex.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

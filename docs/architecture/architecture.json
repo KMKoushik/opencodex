@@ -122,13 +122,14 @@
     {
       "id": "remote",
       "x": 5,
-      "y": 53,
+      "y": 52,
       "width": 65,
-      "height": 6,
+      "height": 7,
       "title": "REMOTE ACCESS (OPT-IN)",
       "color": "#f6c177",
       "align": "left",
       "lines": [
+        "iPhone: Photos or clipboard → local draft until Send",
         "Browser or iPhone app (apps/ios) → your Cloudflare hostname",
         "cloudflared child → second listener on 127.0.0.1:4317",
         "One-time code → cookie or iPhone bearer; revoke closes streams",

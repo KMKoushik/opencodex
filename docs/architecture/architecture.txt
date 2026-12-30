@@ -50,8 +50,8 @@
 ││ │                                                                        │   │
 ││ │                                                                        │   │
 ││ │                                                                        │   │        ┌──── PLAN USAGE APIS ─────┐
-││ │                                                                        │   │ HTTPS  │                          │
-││ │ ┌──────────────────── REMOTE ACCESS (OPT-IN) ────────────────────┐     │   │        │  ChatGPT, Claude, Go     │
+││ │ ┌──────────────────── REMOTE ACCESS (OPT-IN) ────────────────────┐     │   │ HTTPS  │                          │
+││ │ │ iPhone: Photos or clipboard → local draft until Send           │     │   │        │  ChatGPT, Claude, Go     │
 ││ │ │ Browser or iPhone app (apps/ios) → your Cloudflare hostname    │     │   └───────▶│  Read-only limit checks  │
 ││ │ │ cloudflared child → second listener on 127.0.0.1:4317          │     │            │                          │
 ││ └─┤ One-time code → cookie or iPhone bearer; revoke closes streams │     │            │  Local sign-ins stay in  │
