@@ -17,7 +17,21 @@ nonisolated final class HomeRowTests: XCTestCase {
     let id = try await gateway.thread(in: HomeGateway.emptyDemo, title: title)
     addTeardownBlock { await gateway.done(id) }
 
-    let app = XCUIApplication.home(["-threadView", "projects"])
+    // Fork requires a nonempty thread. Start with a read reply so the swipe offers Unread.
+    let chat = TestGateway()
+    try await gateway.prompt(id, "Say hello")
+    try await chat.waitFor { try await chat.messages(id).last?["type"] as? String == "idle" }
+    let time = try await chat.session(id)["time"] as? [String: Any]
+    let idle = try XCTUnwrap(time?["idle"] as? NSNumber)
+    try await chat.call("/sessions/\(id)/view", ["idle": idle])
+
+    // Live activity in other projects mustn't move the row during a swipe or long press.
+    let otherProjects = ["proj", "home-demo", "paging-demo", "long-transcript"]
+      .map { "\"\(HomeGateway.root)\($0)\"" }.joined(separator: ",")
+    let app = XCUIApplication.opencodex([
+      "-threadView", "projects", "-hiddenProjects:\(gateway.base.absoluteString)", "(\(otherProjects))",
+      "-collapsedProjects:\(gateway.base.absoluteString)", "()",
+    ])
     app.launch()
     let row = app.buttons["thread-\(id)"]
     XCTAssertTrue(app.scroll(to: row), "The new thread should show in its project")
@@ -91,24 +105,17 @@ nonisolated final class HomeRowTests: XCTestCase {
     row.press(forDuration: 1)
     app.buttons["Export as Markdown"].tap()
     let share = app.otherElements["ActivityListView"]
-    XCTAssertTrue(
-      share.waitForExistence(timeout: 10) || app.navigationBars["UIActivityContentView"].exists,
-      "Export should open the share sheet")
+    XCTAssertTrue(share.waitForExistence(timeout: 10), "Export should open the share sheet")
     app.snap("export")
-    let close = app.buttons.matching(NSPredicate(format: "label ==[c] 'close'")).firstMatch
-    XCTAssertTrue(close.exists)
-    close.tap()
-    XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+    share.dismissShareSheet()
 
     // Fork makes a new thread and opens it.
     XCTAssertTrue(app.scroll(to: row))
     row.press(forDuration: 1)
     app.buttons["Fork thread"].tap()
-    let home = NSPredicate(format: "hittable == false")
-    XCTAssertTrue(
-      expectation(for: home, evaluatedWith: app.buttons["new-chat"]).wait(timeout: 10),
-      "The fork's chat should open over the list")
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", renamed)).firstMatch.waitForExistence(timeout: 10))
+    let fork = app.buttons["chat.details"]
+    XCTAssertTrue(fork.waitForExistence(timeout: 10), "The fork's chat should open over the list")
+    XCTAssertTrue(fork.wait(until: "label CONTAINS '\(renamed) (fork #1)'"))
     app.snap("fork")
   }
 

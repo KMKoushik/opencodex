@@ -45,18 +45,22 @@ nonisolated final class HomeSettingsTests: XCTestCase {
     let reply = app.switches["notifications-reply"]
     XCTAssertTrue(reply.waitForExistence(timeout: 5))
     let before = reply.value as? String
-    reply.switches.firstMatch.exists ? reply.switches.firstMatch.tap() : reply.tap()
-    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    if springboard.buttons["Allow"].waitForExistence(timeout: 3) { springboard.buttons["Allow"].tap() }
-    app.tap()
-    let flipped = NSPredicate(format: "value != %@", before ?? "")
+    let toggle = reply.switches.firstMatch.exists ? reply.switches.firstMatch : reply
+    toggle.tapWhenStill()
+    let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
     let blocked = app.staticTexts["Notifications are blocked. Allow them in the Settings app, under Notifications."]
+    // The switch stays disabled until the system finishes authorization. On a paired
+    // simulator it may already be authorized, in which case there is no dialog.
+    let authorized = NSPredicate { _, _ in
+      if allow.exists { allow.tap() }
+      return reply.isEnabled && (reply.value as? String != before || blocked.exists)
+    }
     XCTAssertTrue(
-      expectation(for: flipped, evaluatedWith: reply).wait(timeout: 5) || blocked.exists,
+      expectation(for: authorized, evaluatedWith: nil).wait(timeout: 45),
       "The switch should turn on, or say iOS blocks it")
     app.snap("settings-general")
     if (reply.value as? String) != before {
-      reply.switches.firstMatch.exists ? reply.switches.firstMatch.tap() : reply.tap()
+      toggle.tap()
       XCTAssertTrue(
         expectation(for: NSPredicate(format: "value == %@", before ?? ""), evaluatedWith: reply)
           .wait(timeout: 5))

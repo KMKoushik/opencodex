@@ -84,16 +84,24 @@ nonisolated final class FlowTests: XCTestCase {
     input.typeText("Reply with exactly: \(title)")
     app.buttons["composer.send"].tap()
 
-    // The newest chat now lives in a worktree, not the project folder.
-    let gateway = TestGateway()
-    var directory: String?
-    for _ in 0..<30 where directory == nil {
-      try await Task.sleep(for: .seconds(1))
-      let page = try await gateway.call("/session-search") as? [String: Any]
-      let newest = (page?["sessions"] as? [[String: Any]])?.first
-      if let dir = newest?["directory"] as? String, dir != root { directory = dir }
+    try await TestGateway().verifyWorktree(prompt: "Reply with exactly: \(title)", root: root)
+  }
+}
+
+extension TestGateway {
+  /// Other tests create threads concurrently and remote search only checks titles.
+  /// Identify this run by its actual prompt, then check for a linked checkout's gitfile.
+  func verifyWorktree(prompt: String, root: String) async throws {
+    try await waitFor {
+      let page = try await call("/session-search") as? [String: Any]
+      for item in (page?["sessions"] as? [[String: Any]] ?? []).prefix(20) {
+        guard let id = item["id"] as? String, let dir = item["directory"] as? String, dir != root,
+          let git = try? String(contentsOfFile: dir + "/.git", encoding: .utf8),
+          git.hasPrefix("gitdir: "), try await userTexts(id).contains(prompt)
+        else { continue }
+        return true
+      }
+      return false
     }
-    let moved = try XCTUnwrap(directory, "The chat should move into a new worktree")
-    XCTAssertTrue(FileManager.default.fileExists(atPath: moved + "/.git"))
   }
 }

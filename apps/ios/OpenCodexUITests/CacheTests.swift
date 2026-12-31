@@ -12,10 +12,15 @@ nonisolated final class CacheTests: XCTestCase {
     let quick: TimeInterval = 1
     let fixture = ChatFixture()
     let id = try await fixture.chat("Cache \(UUID().uuidString.prefix(6))")
-    // The test gateway has no delete route; Done keeps test threads out of Focus.
-    addTeardownBlock { _ = try? await fixture.call("/sessions/\(id)/focus", ["action": "done"]) }
+    // A live refresh can push the cached row below Show more between lookup and tap.
+    let focus = "/sessions/\(id)/focus"
+    addTeardownBlock {
+      _ = try? await fixture.call(focus, ["action": "unpin"])
+      _ = try? await fixture.call(focus, ["action": "done"])
+    }
     try await fixture.prompt(id, "hello from the cache test")
     try await fixture.idle(id)
+    try await fixture.call(focus, ["action": "pin"])
 
     let arguments = ["-gatewayDelay", "1.5", "-threadView", "projects"]
     let app = XCUIApplication.opencodex(arguments + ["-clearLocalCache", "YES"])

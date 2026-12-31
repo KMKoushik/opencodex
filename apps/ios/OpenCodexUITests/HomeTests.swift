@@ -169,8 +169,16 @@ nonisolated final class HomeTests: XCTestCase {
     let inactive = app.buttons["inactive-toggle"]
     XCTAssertTrue(app.scroll(to: inactive))
     XCTAssertEqual(inactive.value as? String, "Collapsed")
+    // The floating search toolbar can cover the center of a partially visible row.
+    // A live insertion can push it back behind the toolbar during the scroll.
+    let visible = await Panels.waitUntil(timeout: 10) {
+      if inactive.exists, inactive.frame.maxY <= app.buttons["settings"].frame.minY { return true }
+      app.swipeUp()
+      return false
+    }
+    XCTAssertTrue(visible)
     inactive.tap()
-    XCTAssertEqual(inactive.value as? String, "Expanded")
+    XCTAssertTrue(inactive.wait(until: "value == 'Expanded'"))
     let settled = app.buttons["thread-\(old)"]
     for _ in 0..<12 where !settled.exists {
       let more = app.buttons["show-more-inactive"]
@@ -196,7 +204,7 @@ extension XCUIApplication {
     let clear = ["hiddenProjects", "focusExcluded", "collapsedProjects"].flatMap {
       ["-\($0):\(gateway)", "()"]
     }
-    return opencodex(["-notificationsAsked", "YES"] + clear + arguments)
+    return opencodex(clear + arguments)
   }
 
   /// Scrolls the thread list until the element is on screen: first one way (down, or up with

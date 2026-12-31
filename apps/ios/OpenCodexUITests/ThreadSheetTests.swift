@@ -77,8 +77,7 @@ nonisolated final class ThreadSheetTests: XCTestCase {
     let share = app.otherElements["ActivityListView"]
     XCTAssertTrue(share.waitForExistence(timeout: 15), "The share sheet should open")
     shot(app, "sheet-export")
-    closeShareSheet(app)
-    XCTAssertTrue(share.waitForNonExistence(timeout: 10))
+    share.dismissShareSheet()
 
     // Rename.
     let rename = app.buttons["Rename thread"]
@@ -184,7 +183,7 @@ nonisolated final class ThreadSheetTests: XCTestCase {
       outdated.buttons["OK"].tap()
       XCTAssertTrue(app.descendants(matching: .any)["sheet.title"].exists, "The sheet stays open")
     } else {
-      XCTAssertFalse(app.buttons["chat.actions"].exists, "Back on the threads list")
+      XCTAssertTrue(app.buttons["chat.actions"].waitForNonExistence(timeout: 10), "Back on the threads list")
       do {
         _ = try await gateway.call("/sessions/\(id)")
         XCTFail("The thread should be gone")
@@ -217,12 +216,6 @@ nonisolated final class ThreadSheetTests: XCTestCase {
       if up { list.swipeUp() } else { list.swipeDown() }
     }
     XCTAssertTrue(element.waitForExistence(timeout: 5))
-  }
-
-  private func closeShareSheet(_ app: XCUIApplication) {
-    let close = app.otherElements["ActivityListView"].buttons
-      .matching(NSPredicate(format: "label IN {'Close', 'Cancel'}")).firstMatch
-    if close.exists { close.tap() } else { app.swipeDown(velocity: .fast) }
   }
 
   private func expect(

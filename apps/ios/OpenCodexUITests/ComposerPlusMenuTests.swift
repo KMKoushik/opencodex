@@ -21,7 +21,8 @@ nonisolated final class ComposerPlusMenuTests: XCTestCase {
 
     // The system photo picker: pick the first photo and add it.
     let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
-    XCTAssertTrue(photo.waitForExistence(timeout: 15), "The photo picker shows the library")
+    // The system picker can still be loading its image grid on a cold simulator.
+    XCTAssertTrue(photo.waitForExistence(timeout: 45), "The photo picker shows the library")
     photo.tap()
     let add = app.buttons["Add"]
     if add.waitForExistence(timeout: 3) { add.tap() }

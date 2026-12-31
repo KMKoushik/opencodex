@@ -101,11 +101,17 @@ nonisolated final class ChromeTests: XCTestCase {
       (input.value as? String)?.hasPrefix("Run the tests, find the failing one") == true
     }
     XCTAssertTrue(flask)
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.dismissKeyboard()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     app.buttons["starter.book"].tap()
     let book = await Panels.waitUntil(timeout: 5) {
       (input.value as? String)?.hasPrefix("Explain how this repo is put together") == true
     }
     XCTAssertTrue(book)
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.dismissKeyboard()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     Panels.shot("new-starter")
 
     // The project picker moves the draft to another project and back.
@@ -147,23 +153,13 @@ nonisolated final class ChromeTests: XCTestCase {
 
     // Sending moves the chat into a new worktree before its first prompt.
     let composer = XCUIElement.composer(app)
-    composer.tap()
-    composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 200))
+    app.clearComposer()
+    XCTAssertEqual(composer.text, "")
     composer.typeText("Reply with exactly: \(title)")
     app.buttons["composer.send"].tap()
     XCTAssertTrue(app.buttons["chat.details"].waitForExistence(timeout: 60), "The chat starts")
 
-    let gateway = TestGateway()
-    var directory: String?
-    for _ in 0..<30 where directory == nil {
-      try await Task.sleep(for: .seconds(1))
-      // Found by its prompt: other agents create chats on this gateway too.
-      let page = try await gateway.get("/session-search", ["search": title]) as? [String: Any]
-      let match = (page?["sessions"] as? [[String: Any]])?.first
-      if let dir = match?["directory"] as? String, dir != root { directory = dir }
-    }
-    let moved = try XCTUnwrap(directory, "The chat should move into a new worktree")
-    XCTAssertTrue(FileManager.default.fileExists(atPath: moved + "/.git"))
+    try await TestGateway().verifyWorktree(prompt: "Reply with exactly: \(title)", root: root)
   }
 
   // MARK: Helpers

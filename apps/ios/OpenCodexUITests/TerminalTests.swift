@@ -47,7 +47,10 @@ nonisolated final class TerminalTests: XCTestCase {
     terminal.tap()
     XCTAssertTrue(app.buttons["terminal-key-esc"].waitForExistence(timeout: 5), "The key bar shows over the keyboard")
 
-    // Typing reaches the shell and its output comes back.
+    // Keep the echoed command on one line regardless of the host's username and hostname.
+    app.typeText("PS1='qa> '\n")
+    let ready = await Panels.waitUntil { lastLine(terminal) == "qa>" }
+    XCTAssertTrue(ready, text(terminal))
     app.typeText("clear\n")
     app.typeText("echo out-\(tag)\n")
     let printed = await Panels.waitUntil { count(terminal, "out-\(tag)") == 2 }
@@ -78,7 +81,8 @@ nonisolated final class TerminalTests: XCTestCase {
 
     // Ctrl+C interrupts a running command.
     app.typeText("sleep 30\n")
-    try await Task.sleep(for: .seconds(1))
+    let sleeping = await Panels.waitUntil { lastLine(terminal).contains("sleep 30") }
+    XCTAssertTrue(sleeping)
     app.buttons["terminal-key-ctrl"].tap()
     app.typeText("c")
     app.typeText("echo after-\(tag)\n")

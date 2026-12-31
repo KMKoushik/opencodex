@@ -72,7 +72,7 @@ extension XCUIApplication {
   /// The app on one chat, with the notifications prompt already answered and the activity
   /// tray collapsed, so every run starts from the same screen.
   static func chat(_ id: String, _ arguments: [String] = []) -> XCUIApplication {
-    opencodex(["-session", id, "-notificationsAsked", "YES", "-activityTrayOpen", "NO"] + arguments)
+    opencodex(["-session", id, "-activityTrayOpen", "NO"] + arguments)
   }
 
   var transcript: XCUIElement { collectionViews["transcript"] }
@@ -106,6 +106,12 @@ extension XCUIApplication {
 }
 
 extension XCUIElement {
+  /// The system sheet can expose either "close" or "Close" while its header loads.
+  func dismissShareSheet() {
+    buttons["header.closeButton"].tapWhenStill(timeout: 10)
+    XCTAssertTrue(waitForNonExistence(timeout: 10))
+  }
+
   /// Waits until a predicate on the element holds.
   @discardableResult
   func wait(until predicate: String, timeout: TimeInterval = 10) -> Bool {

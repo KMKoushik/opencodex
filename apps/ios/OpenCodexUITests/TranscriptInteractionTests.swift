@@ -83,7 +83,8 @@ nonisolated final class TranscriptInteractionTests: XCTestCase {
     var swipes = 0
     var probes = 0
     while !beginning.exists, swipes < 80 {
-      list.swipeDown(velocity: .fast)
+      // A fast fling can cross this entire fixture in just two swipes, skipping the probes.
+      list.swipeDown(velocity: .default)
       swipes += 1
       // Let deceleration settle, then watch one visible row through the next second, when
       // any older page lands above it.
@@ -203,8 +204,8 @@ nonisolated final class TranscriptInteractionTests: XCTestCase {
     let sheet = app.otherElements["ActivityListView"]
     XCTAssertTrue(sheet.waitForExistence(timeout: 5), "Share opens the share sheet")
     screenshot("share-sheet")
-    let close = app.buttons["Close"].exists ? app.buttons["Close"] : app.navigationBars.buttons.firstMatch
-    if close.exists { close.tap() } else { app.swipeDown() }
+    // Text shares can show a compact popover without a Close button.
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
     XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
   }
 

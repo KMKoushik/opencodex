@@ -22,11 +22,16 @@ nonisolated final class TranscriptTests: XCTestCase {
         || app.staticTexts["transcript.code"].exists)
     // The finished answer offers Copy, worded like the desktop.
     XCTAssertTrue(app.buttons["Copy response"].waitForExistence(timeout: 5))
-    // Earlier work folds under the turn header; opening it reveals the activity group.
+    // The newest turn starts expanded. Folding and reopening it restores its activity.
     let turn = app.buttons["transcript.turn"].firstMatch
     if !turn.isHittable { app.collectionViews["transcript"].swipeDown(velocity: .fast) }
     XCTAssertTrue(turn.waitForExistence(timeout: 5))
+    XCTAssertEqual(turn.value as? String, "Expanded")
     turn.tap()
+    XCTAssertTrue(turn.wait(until: "value == 'Collapsed'"))
+    XCTAssertTrue(app.buttons["transcript.activity"].firstMatch.waitForNonExistence(timeout: 5))
+    turn.tap()
+    XCTAssertTrue(turn.wait(until: "value == 'Expanded'"))
     XCTAssertTrue(app.buttons["transcript.activity"].firstMatch.waitForExistence(timeout: 5))
   }
 

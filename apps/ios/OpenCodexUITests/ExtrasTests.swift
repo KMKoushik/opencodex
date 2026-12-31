@@ -189,7 +189,16 @@ nonisolated final class ExtrasTests: XCTestCase {
     app.buttons["Delete"].tap()
     XCTAssertTrue(card(app, "Buy oat milk").waitForNonExistence(timeout: 5))
     card(app, "Call the bank").tap()
-    app.buttons["tasks.editor.delete"].tap()
+    let edit = app.navigationBars["Edit task"]
+    XCTAssertTrue(edit.waitForExistence(timeout: 5))
+    let delete = app.buttons["tasks.editor.delete"]
+    let grabber = app.buttons["Sheet Grabber"]
+    if grabber.value as? String == "Half screen" { grabber.tapWhenStill() }
+    let visible = await Panels.waitUntil(timeout: 5) {
+      delete.exists && app.frame.contains(delete.frame) && delete.isHittable
+    }
+    XCTAssertTrue(visible, "The expanded editor exposes Delete task")
+    delete.tapWhenStill()
     let confirm = app.buttons.matching(NSPredicate(format: "label == 'Delete'")).firstMatch
     XCTAssertTrue(confirm.waitForExistence(timeout: 5))
     confirm.tap()
@@ -199,7 +208,8 @@ nonisolated final class ExtrasTests: XCTestCase {
     // The project filter.
     let filter = app.buttons["tasks.filter"]
     filter.tap()
-    app.buttons["home-demo"].tap()
+    // The underlying Home list can expose its own "home-demo" group at the same time.
+    app.buttons.matching(NSPredicate(format: "label == 'home-demo' AND identifier != 'group-home-demo'")).firstMatch.tap()
     XCTAssertTrue(card(app, "Review the release checklist").waitForExistence(timeout: 5))
     XCTAssertTrue(card(app, "Write the changelog").waitForNonExistence(timeout: 5))
     XCTAssertTrue(
@@ -297,18 +307,25 @@ nonisolated final class ExtrasTests: XCTestCase {
   @MainActor private func card(_ app: XCUIApplication, _ title: String) -> XCUIElement {
     let element = app.buttons.matching(identifier: "tasks.card")
       .matching(NSPredicate(format: "label == %@", title)).firstMatch
+    reveal(element, in: app)
+    return element
+  }
+
+  @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
     let list = app.collectionViews.firstMatch
     for direction in [true, false] {
-      for _ in 0..<3 where !element.exists && list.exists {
+      for _ in 0..<3 {
+        if element.exists || !list.exists { return }
         if direction { list.swipeUp() } else { list.swipeDown() }
       }
     }
-    return element
   }
 
   /// A list's count, from its header ("Today, 3").
   @MainActor private func count(_ app: XCUIApplication, _ bucket: Bucket) -> Int {
-    let label = app.descendants(matching: .any)["tasks.column.\(bucket.rawValue)"].label
+    let header = app.descendants(matching: .any)["tasks.column.\(bucket.rawValue)"]
+    reveal(header, in: app)
+    let label = header.label
     return Int(label.split(separator: ",").last?.trimmingCharacters(in: .whitespaces) ?? "") ?? -1
   }
 

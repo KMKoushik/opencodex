@@ -38,8 +38,8 @@ nonisolated final class ComposerTests: XCTestCase {
     XCTAssertTrue(app.buttons["composer.send"].isEnabled)
 
     // Multiline text grows the input, up to eight lines.
-    input.tap()
-    input.clear()
+    app.clearComposer()
+    XCTAssertEqual(input.text, "")
     input.typeText("one")
     let oneLine = input.frame.height
     input.typeText("\ntwo\nthree")
@@ -124,11 +124,8 @@ nonisolated final class ComposerTests: XCTestCase {
     app.navigationBars.buttons.element(boundBy: 0).tap()
 
     // Back home, find the thread again by its title.
-    let search = app.buttons["search-threads"]
-    XCTAssertTrue(search.waitForExistence(timeout: 15))
-    search.tap()
-    let field = app.descendants(matching: .any)["thread-search-field"]
-    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    let field = app.searchFields.firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout: 15))
     field.tap()
     field.typeText(title)
     let row = app.buttons["search-\(session)"]
@@ -156,15 +153,7 @@ nonisolated final class ComposerTests: XCTestCase {
     let filled = NSPredicate { _, _ in !input.text.isEmpty }
     wait(for: [expectation(for: filled, evaluatedWith: nil)], timeout: 5)
     let prompt = input.text
-    // Needs NewThreadHero to call `DraftStore.shared.fill(key, text:)` (it sets `.text`, which
-    // doesn't focus); outside the composer, so reported to the lead.
-    let focused = app.keyboards.firstMatch.waitForExistence(timeout: 5)
-    guard focused else {
-      XCTExpectFailure("NewThreadHero sets the draft's text instead of calling DraftStore.fill") {
-        XCTAssertTrue(focused, "The starter focuses the input")
-      }
-      return
-    }
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "The starter focuses the input")
     input.typeText(" EXTRA")
     XCTAssertEqual(input.text, prompt + " EXTRA", "The caret is at the end")
   }
@@ -173,9 +162,9 @@ nonisolated final class ComposerTests: XCTestCase {
 // MARK: - Helpers
 
 extension XCUIApplication {
-  /// The composer's text input (a text view while it can grow, a text field otherwise).
+  /// The native text view, including when the composer is collapsed.
   var composerInput: XCUIElement {
-    descendants(matching: .any).matching(identifier: "composer.input").firstMatch
+    textViews["composer.input"].firstMatch
   }
 
   /// Dismisses the keyboard the way a person does: a swipe down over the transcript.
@@ -211,7 +200,7 @@ extension XCUIElement {
     return value == placeholderValue ? "" : value
   }
 
-  /// Selects everything and deletes it.
+  /// Deletes the draft from the end.
   func clear() {
     let count = text.count
     guard count > 0 else { return }

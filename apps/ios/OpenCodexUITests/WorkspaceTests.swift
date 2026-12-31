@@ -151,9 +151,10 @@ nonisolated final class WorkspaceTests: XCTestCase {
     let app = XCUIApplication.opencodex(["-session", session])
     app.launch()
     Panels.openChatMenu(app, "Files and changes")
-    let changes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Changes'")).firstMatch
-    XCTAssertTrue(changes.waitForExistence(timeout: 15), "The workspace should open")
-    changes.tap()
+    let changes = app.segmentedControls["workspace-view"].buttons
+      .matching(NSPredicate(format: "label BEGINSWITH 'Changes '")).firstMatch
+    XCTAssertTrue(changes.waitForExistence(timeout: 15), "The workspace should load its change count")
+    changes.tapWhenStill()
     XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
 
     // Base branch, then back to Uncommitted.
@@ -200,9 +201,10 @@ nonisolated final class WorkspaceTests: XCTestCase {
     let app = XCUIApplication.opencodex(["-session", session])
     app.launch()
     Panels.openChatMenu(app, "Files and changes")
-    let changes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Changes'")).firstMatch
+    let changes = app.segmentedControls["workspace-view"].buttons
+      .matching(NSPredicate(format: "label BEGINSWITH 'Changes '")).firstMatch
     XCTAssertTrue(changes.waitForExistence(timeout: 15))
-    changes.tap()
+    changes.tapWhenStill()
     app.buttons["Uncommitted"].tap()
     let row = app.buttons["tree-\(name)"]
     XCTAssertFalse(row.exists)
