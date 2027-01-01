@@ -7,6 +7,7 @@ import { api } from '../../lib/api';
 import { useChat } from './use-chat';
 import { PermissionCard } from './requests';
 import { Composer } from './composer';
+import { ComposerComments } from './composer-comments';
 import { Timeline, type TimelineHandle } from './timeline';
 import { useFindScope } from '../find/find-scope';
 import { ModelControls } from './model-controls';
@@ -530,8 +531,10 @@ export function ChatView({
           moving={toBackground.isPending}
           onBackground={() => toBackground.mutate()}
           onOpenSubagent={onOpenSubagent}
+          context={<ComposerComments sessionID={sessionID} />}
         >
           <Composer
+            comments={false}
             focusRequest={focusRequest}
             onFocusHandled={onFocusHandled}
             directory={chat.info.data?.location.directory}

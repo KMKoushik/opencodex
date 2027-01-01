@@ -12,13 +12,6 @@
 .composer-area > .activity-tray[data-active='true'] {
   margin: 0 14px -14px;
 }
-/* Review chips between the tray and composer need their own space. */
-.composer-area > .activity-tray[data-active='true']:has(+ .composer-context) {
-  margin-bottom: 8px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--border);
-  border-radius: 14px;
-}
 .activity-tray-status {
   position: absolute;
   width: 1px;

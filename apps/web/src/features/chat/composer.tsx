@@ -41,6 +41,7 @@ export function Composer({
   focusRequest,
   onFocusHandled,
   placeholder = 'Ask anything, or describe what to build',
+  comments = true,
 }: {
   sessionID: string;
   onSend: () => Promise<unknown>;
@@ -58,6 +59,8 @@ export function Composer({
   focusRequest?: number;
   onFocusHandled?: () => void;
   placeholder?: string;
+  /** Off when the chat dock shows the review context above its activity tray instead. */
+  comments?: boolean;
 }) {
   const store = useDraftStore();
   const draft = useStore(store, (state) => state.drafts[sessionID]?.text ?? '');
@@ -179,7 +182,7 @@ export function Composer({
   }
   return (
     <>
-      <ComposerComments sessionID={sessionID} />
+      {comments && <ComposerComments sessionID={sessionID} />}
       <form
         className="composer"
         data-dragging={dragging}

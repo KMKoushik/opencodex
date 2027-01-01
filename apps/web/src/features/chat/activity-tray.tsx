@@ -65,6 +65,7 @@ export function ChatDock({
   onBackground,
   onOpenSubagent,
   className,
+  context,
 }: {
   directory?: string;
   sessionID: string;
@@ -77,6 +78,8 @@ export function ChatDock({
   onBackground: () => void;
   onOpenSubagent: (id: string) => void;
   className?: string;
+  /** Shown above the tray, so the tray sits directly on the composer. */
+  context?: ReactNode;
 }) {
   const subagents = useSubagentActivity(sessionID, live);
   const form = forms[0] ?? subagents.forms[0];
@@ -120,6 +123,7 @@ export function ChatDock({
   };
   return (
     <>
+      {!form && context}
       <section
         className={cn('activity-tray', className)}
         data-active={visible}
